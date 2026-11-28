@@ -471,189 +471,6 @@
       if (modal) { modal.classList.remove("is-open"); modal.setAttribute("aria-hidden", "true"); }
     }
 
-    function openMarkdownAITestModal() {
-      var modal = document.getElementById("markdownAITestModal");
-      if (modal) { modal.classList.add("is-open"); modal.setAttribute("aria-hidden", "false"); }
-      populateMarkdownAILocalContext();
-      updateMarkdownAIContextBadge();
-      var payload = collectAISettingsFormData();
-      if (el.markdownAITestProvider && payload && payload.provider) el.markdownAITestProvider.value = payload.provider;
-      if (el.markdownAITestModel) {
-        var model = getSelectedAIModel(payload);
-        el.markdownAITestModel.value = model || "";
-      }
-    }
-
-    function closeMarkdownAITestModal() {
-      var modal = document.getElementById("markdownAITestModal");
-      if (modal) { modal.classList.remove("is-open"); modal.setAttribute("aria-hidden", "true"); }
-    }
-
-    function setMarkdownAITestStatus(message, mode) {
-      var el = document.getElementById("markdownAITestStatus");
-      if (el) { el.textContent = message; el.className = "status-bar" + (mode ? " " + mode : ""); }
-    }
-
-    function setMarkdownAITestOutput(message, mode) {
-      var el = document.getElementById("markdownAITestOutput");
-      if (el) { el.textContent = message; el.className = "markdown-ai-test-output" + (mode ? " " + mode : ""); }
-    }
-
-    function populateMarkdownAILocalContext() {
-      var sel = document.getElementById("markdownAILocalContextSelect");
-      if (!sel) return;
-      sel.innerHTML = "";
-      var options = [
-        { value: "", label: "No context (prompt only)" },
-        { value: "current_selection", label: "Current Selection" },
-        { value: "current_section", label: "Current H1/H2 Section" },
-        { value: "full_document", label: "Full Document" }
-      ];
-      // Add individual headings
-      var headings = getMarkdownHeadings();
-      headings.forEach(function (h) {
-        var label = h.level + ". " + (h.text || "").substring(0, 60);
-        options.push({ value: "heading::" + h.offset, label: "Section: " + label });
-      });
-      options.forEach(function (opt) {
-        var o = document.createElement("option");
-        o.value = opt.value;
-        o.textContent = opt.label;
-        if (opt.value === "full_document") o.selected = true;
-        sel.appendChild(o);
-      });
-    }
-
-    function updateMarkdownAIContextBadge() {
-      var badge = document.getElementById("markdownAITestContextBadge");
-      if (!badge) return;
-      var sel = document.getElementById("markdownAILocalContextSelect");
-      var ctxLabel = sel && sel.value ? sel.options[sel.selectedIndex].text : "No context";
-      var checked = document.querySelectorAll("#markdownAIContextSources input[type=checkbox]:checked");
-      var extra = checked.length ? " +" + checked.length + " project sources" : "";
-      badge.textContent = ctxLabel + extra;
-    }
-
-    function getSelectedMarkdownLocalContextText() {
-      var sel = document.getElementById("markdownAILocalContextSelect");
-      if (!sel || !sel.value) return "";
-      var editor = document.querySelector("[contenteditable]");
-      if (!editor) return "";
-      var fullText = editor.textContent || editor.innerText || "";
-      if (sel.value === "full_document") return fullText;
-      if (sel.value === "current_section") {
-        var headings = getMarkdownHeadings(fullText);
-        var cursorOffset = 0;
-        try {
-          var sel2 = window.getSelection();
-          if (sel2 && sel2.rangeCount) {
-            var range = sel2.getRangeAt(0);
-            var pre = range.cloneRange();
-            pre.selectNodeContents(editor);
-            pre.setEnd(range.startContainer, range.startOffset);
-            cursorOffset = pre.toString().length;
-          }
-        } catch (e) {}
-        var current = getCurrentMarkdownHeading(headings, cursorOffset);
-        if (current) {
-          return getMarkdownSectionText(fullText, current, headings);
-        }
-        return fullText.substring(0, 2000);
-      }
-      if (sel.value === "current_selection") {
-        var selText = window.getSelection ? window.getSelection().toString() : "";
-        return selText || "(no selection)";
-      }
-      if (sel.value.indexOf("heading::") === 0) {
-        var offset = Number(sel.value.split("::")[1] || 0);
-        var h2 = getMarkdownHeadings(fullText).find(function (h) { return Number(h.offset) === offset; });
-        if (h2) return getMarkdownSectionText(fullText, h2, getMarkdownHeadings(fullText));
-        return fullText.substring(0, 2000);
-      }
-      return "";
-    }
-
-    function buildMarkdownAIContext() {
-      var parts = [];
-      // Local context
-      var localText = getSelectedMarkdownLocalContextText();
-      if (localText) parts.push("=== Editor Content ===\n" + localText);
-      // Project context sources
-      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
-      if (project) {
-        var checked = document.querySelectorAll("#markdownAIContextSources input[type=checkbox]:checked");
-        checked.forEach(function (cb) {
-          var key = cb.getAttribute("data-ai-context-source");
-          if (!key) return;
-          if (key === "project_summary" && project.short_summary) {
-            parts.push("=== Project Summary ===\n" + project.short_summary);
-          } else {
-            // Resolve doc URL fields
-            var field = getGoogleDocMarkdownFieldByKey(key);
-            if (field && field.urlKey) {
-              var url = project[field.urlKey];
-              if (url) {
-                var cached = typeof getCachedDoc === "function" ? getCachedDoc(url) : null;
-                if (cached && cached.content) {
-                  parts.push("=== " + (field.label || key) + " ===\n" + (cached.content.substring(0, 3000)));
-                }
-              }
-            }
-          }
-        });
-      }
-      return parts.join("\n\n");
-    }
-
-    function previewMarkdownAITestPrompt() {
-      var systemEl = document.getElementById("markdownAITestSystemPrompt");
-      var userEl = document.getElementById("markdownAITestUserPrompt");
-      var previewEl = document.getElementById("markdownAITestPromptPreview");
-      var system = systemEl ? systemEl.value : "";
-      var user = userEl ? userEl.value : "";
-      var context = buildMarkdownAIContext();
-      var fullUser = context ? context + "\n\n" + user : user;
-      if (previewEl) previewEl.textContent = "System: " + system + "\n\nUser: " + fullUser;
-      setMarkdownAITestStatus("Prompt preview updated.", "ok");
-    }
-
-    async function runMarkdownAITest() {
-      var provider = el.markdownAITestProvider ? el.markdownAITestProvider.value : "";
-      var model = el.markdownAITestModel ? el.markdownAITestModel.value.trim() : "";
-      if (!provider) { setMarkdownAITestStatus("Select a provider first.", "error"); return; }
-      if (!model) { setMarkdownAITestStatus("Enter or select a model first.", "error"); return; }
-      var systemEl = document.getElementById("markdownAITestSystemPrompt");
-      var userEl = document.getElementById("markdownAITestUserPrompt");
-      var tempEl = document.getElementById("markdownAITestTemperature");
-      var maxEl = document.getElementById("markdownAITestMaxTokens");
-      var system = systemEl ? systemEl.value : "";
-      var user = userEl ? userEl.value : "";
-      var context = buildMarkdownAIContext();
-      var fullUser = context ? context + "\n\n" + user : user;
-      var temperature = tempEl ? Number(tempEl.value) || 0.7 : 0.7;
-      var maxTokens = maxEl ? Number(maxEl.value) || 512 : 512;
-      setMarkdownAITestStatus("Sending test prompt to " + providerLabel(provider) + "...", "warn");
-      setMarkdownAITestOutput("Waiting for AI response...", "warn");
-      try {
-        var result = await callEditorAI({
-          provider: provider,
-          model: model,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: fullUser }
-          ],
-          temperature: temperature,
-          max_tokens: maxTokens
-        });
-        var text = result && result.text ? result.text.trim() : "No response.";
-        setMarkdownAITestOutput(text, "ok");
-        setMarkdownAITestStatus("AI test complete.", "ok");
-      } catch (err) {
-        setMarkdownAITestOutput("AI test failed: " + (err.message || err), "error");
-        setMarkdownAITestStatus("AI test failed.", "error");
-      }
-    }
-
     function _getSavedAIKey(provider) {
       try {
         var raw = localStorage.getItem('writing_dashboard_ai_settings_v1');
@@ -834,7 +651,7 @@
       var fetchBtn = provider === "openrouter" ? document.getElementById("aiOpenRouterFetchModelsButton") : provider === "lmstudio" ? document.getElementById("aiLmStudioFetchModelsButton") : provider === "ollama" ? document.getElementById("aiOllamaFetchModelsButton") : document.getElementById("aiOpencodeFetchModelsButton");
       if (fetchBtn) fetchBtn.disabled = true;
 
-      // Opencode Zen API doesn't support CORS — route through local proxy
+      // Opencode Zen API doesn't support CORS ” route through local proxy
       if (provider === "opencode") {
         setAIStatus("Fetching opencode models via proxy...", "warn");
         var proxyHeaders = { "Content-Type": "application/json" };
@@ -909,8 +726,6 @@
         var input = document.getElementById(inputId);
         if (input) _buildModelDropdown(input, models);
       }
-      var testInput = document.getElementById("markdownAITestModel");
-      if (testInput) _buildModelDropdown(testInput, models);
       var countEl = document.getElementById(_providerCountId(provider));
       if (countEl) countEl.textContent = models.length + " models";
       var btn = document.getElementById(_providerButtonId(provider));
@@ -919,14 +734,6 @@
         void btn.offsetWidth;
         btn.classList.add("ai-fetch-flash");
       }
-      var testBtn = document.getElementById("markdownAITestFetchModelsButton");
-      if (testBtn && testBtn !== btn) {
-        testBtn.classList.remove("ai-fetch-flash");
-        void testBtn.offsetWidth;
-        testBtn.classList.add("ai-fetch-flash");
-      }
-      var testCount = document.getElementById("markdownAITestModelCount");
-      if (testCount) testCount.textContent = models.length + " models";
     }
 
     if (!document._aiDropdownInit) {
@@ -954,7 +761,7 @@
         toggle = document.createElement("button");
         toggle.type = "button";
         toggle.className = "ai-model-toggle";
-        toggle.textContent = "▾";
+        toggle.textContent = "–»";
         toggle.tabIndex = -1;
         wrap.appendChild(toggle);
       }

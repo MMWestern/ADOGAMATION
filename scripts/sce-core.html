@@ -1,5 +1,5 @@
     // ============================================================
-    // Story Composition Editor (SCE) â€” Core Module
+    // Story Composition Editor (SCE) ” Core Module
     // ============================================================
 
     var _sceState = {
@@ -12,6 +12,7 @@
       chapters: [],
       sceneCache: {},
       catalogue: [],
+      episodes: [],
       panelView: "ideas",
       assetScope: "book",
       assetQuery: "",
@@ -23,6 +24,7 @@
       selectedConnectionId: null,
       selectedAssetId: null,
       selectedStateId: null,
+      selectedEpisodeId: null,
       selectedCatalogueId: null,
       catalogueEditId: 0,
       catalogueFavouritesOnly: false,
@@ -103,6 +105,180 @@
       { position: 14, name: "Final Action", purpose: "What decisive action is taken on the back of the new understanding?" },
       { position: 15, name: "After and Next", purpose: "What is the new normal, and what seeds of what comes next?" }
     ];
+
+    // Format templates from Story_Planning_Template_Setups.md. Each defines
+    // episode ranges with names and purposes, plus chapter/word guidance.
+    // episodeRanges[].purpose is written to episode notes on apply so it
+    // remains editable from the inspector.
+    var SCE_FORMAT_TEMPLATES = {
+      microfiction: {
+        name: "Microfiction",
+        wordRange: "50\u2013500",
+        episodes: 1,
+        chapterRange: [1, 1],
+        scenesPerChapter: [1, 1],
+        description: "One scene containing one decisive change. Captures a single moment, reversal, realisation or image. The fifteen states remain underneath the idea, but most are compressed into a few sentences or left for the reader to infer.",
+        episodeRanges: [
+          { start: 1, end: 15, name: "The Moment", purpose: "One decisive change that implies the larger story." }
+        ]
+      },
+      flash: {
+        name: "Flash Fiction",
+        wordRange: "500\u20131,500",
+        episodes: 5,
+        chapterRange: [1, 3],
+        scenesPerChapter: [1, 1],
+        description: "One to three scenes arranged as five movements. Works best with one hook, one central need, one disruption, one turn and one payoff.",
+        episodeRanges: [
+          { start: 1, end: 2, name: "Opening image", purpose: "Establish what is true and what is wrong." },
+          { start: 3, end: 4, name: "Intrusion", purpose: "Change the situation and require a response." },
+          { start: 5, end: 8, name: "Attempt", purpose: "Let the character act and discover the truth." },
+          { start: 9, end: 12, name: "Choice", purpose: "Force a consequential decision." },
+          { start: 13, end: 15, name: "Final image", purpose: "Show the result and its changed meaning." }
+        ]
+      },
+      short: {
+        name: "Short Story",
+        wordRange: "1,500\u20137,500",
+        episodes: 5,
+        chapterRange: [3, 8],
+        scenesPerChapter: [1, 1],
+        description: "Three to eight substantial scenes arranged as five movements. Use one primary plot, one central reversal and a limited cast. Every scene should contribute directly to the final effect.",
+        episodeRanges: [
+          { start: 1, end: 2, name: "Situation", purpose: "Establish the character, desire and instability." },
+          { start: 3, end: 4, name: "Disruption", purpose: "Change the situation and force involvement." },
+          { start: 5, end: 8, name: "Attempt", purpose: "Try the first answer and discover the real problem." },
+          { start: 9, end: 12, name: "Choice", purpose: "Change approach, pay the cost and face failure." },
+          { start: 13, end: 15, name: "Resolution", purpose: "Understand, act and reveal the new state." }
+        ]
+      },
+      novelette: {
+        name: "Novelette",
+        wordRange: "7,500\u201320,000",
+        episodes: 6,
+        chapterRange: [3, 10],
+        scenesPerChapter: [1, 3],
+        description: "Four to six episodes and approximately three to ten chapters. Room for one modest subplot, two to four principal characters and one or two major set pieces.",
+        episodeRanges: [
+          { start: 1, end: 3, name: "Setup", purpose: "Establish the situation, instability and disruption." },
+          { start: 4, end: 5, name: "Involvement", purpose: "Force involvement and form the first plan." },
+          { start: 6, end: 7, name: "Progress", purpose: "Create progress and consequence." },
+          { start: 8, end: 9, name: "Revelation", purpose: "Reveal the truth and change direction." },
+          { start: 10, end: 12, name: "Crisis", purpose: "Raise the cost, force the choice and collapse the plan." },
+          { start: 13, end: 15, name: "Resolution", purpose: "Reach understanding, take action and show the aftermath." }
+        ]
+      },
+      novella: {
+        name: "Novella",
+        wordRange: "20,000\u201350,000",
+        episodes: 6,
+        chapterRange: [8, 18],
+        scenesPerChapter: [1, 3],
+        description: "Four to six episodes, approximately eight to eighteen chapters and one to three scenes per chapter. Recommended ladders: main plot, protagonist arc, central relationship, opposition or mystery, emotional movement and setup/payoff chain.",
+        episodeRanges: [
+          { start: 1, end: 3, name: "Entry", purpose: "Establish the story and deliver the disruption." },
+          { start: 4, end: 5, name: "Commitment", purpose: "Force involvement and attempt the obvious solution." },
+          { start: 6, end: 7, name: "Progress", purpose: "Gain ground and create a worse problem." },
+          { start: 8, end: 9, name: "Revelation", purpose: "Discover the real problem and change direction." },
+          { start: 10, end: 12, name: "Cost", purpose: "Escalate, choose and apparently fail." },
+          { start: 13, end: 15, name: "Resolution", purpose: "Understand, act and show the result." }
+        ]
+      },
+      shortnovel: {
+        name: "Short Novel",
+        wordRange: "50,000\u201380,000",
+        episodes: 6,
+        chapterRange: [18, 30],
+        scenesPerChapter: [1, 3],
+        description: "Five to seven episodes, approximately eighteen to thirty chapters and one to three scenes per chapter. Uses the full fifteen-state journey but keeps the cast, locations and subplots controlled.",
+        episodeRanges: [
+          { start: 1, end: 3, name: "Setup", purpose: "Establish the situation and deliver the disruption." },
+          { start: 4, end: 5, name: "Commitment", purpose: "Force involvement and attempt the obvious solution." },
+          { start: 6, end: 7, name: "Progress", purpose: "Gain ground and create a worse problem." },
+          { start: 8, end: 9, name: "Revelation", purpose: "Discover the real problem and change direction." },
+          { start: 10, end: 12, name: "Cost", purpose: "Escalate, choose and apparently fail." },
+          { start: 13, end: 15, name: "Resolution", purpose: "Understand, act and show the result." }
+        ]
+      },
+      standard: {
+        name: "Standard Novel",
+        wordRange: "80,000\u2013110,000",
+        episodes: 8,
+        chapterRange: [45, 67],
+        scenesPerChapter: [1, 4],
+        description: "Six to eight episodes, approximately twenty-five to forty chapters and one to four scenes per chapter. Normally supports one main plot, two to four substantial subplots and three to six major set pieces.",
+        episodeRanges: [
+          { start: 1, end: 4, name: "Disruption", purpose: "Establish, destabilise and involve." },
+          { start: 5, end: 5, name: "First attempt", purpose: "Pursue the obvious solution." },
+          { start: 6, end: 6, name: "Progress", purpose: "Show evidence that the plan works." },
+          { start: 7, end: 7, name: "Consequence", purpose: "Turn progress into a larger problem." },
+          { start: 8, end: 9, name: "Revelation", purpose: "Reveal the real problem and change the plan." },
+          { start: 10, end: 11, name: "Cost", purpose: "Raise the price and force the defining choice." },
+          { start: 12, end: 13, name: "Collapse", purpose: "Break the plan and discover the needed understanding." },
+          { start: 14, end: 15, name: "Resolution", purpose: "Complete the final action and show the resulting life." }
+        ]
+      },
+      longnovel: {
+        name: "Long Genre Novel",
+        wordRange: "110,000\u2013150,000",
+        episodes: 10,
+        chapterRange: [35, 50],
+        scenesPerChapter: [1, 4],
+        description: "Eight to ten episodes, approximately thirty-five to fifty chapters. A useful default for fantasy, science fiction, sprawling horror, progression fantasy and adventure novels that need more room for worldbuilding, travel or ensemble movement.",
+        episodeRanges: [
+          { start: 1, end: 1, name: "Original life", purpose: "Establish character, world and instability." },
+          { start: 2, end: 3, name: "Disruption", purpose: "Deliver the event that cannot be ignored." },
+          { start: 4, end: 4, name: "First encounter", purpose: "Create commitment and introduce genuine danger." },
+          { start: 5, end: 5, name: "Exploration", purpose: "Develop rules, relationships and possibilities." },
+          { start: 6, end: 6, name: "Early victory", purpose: "Reward effort and create confidence." },
+          { start: 7, end: 7, name: "Consequence", purpose: "Let success create a larger problem." },
+          { start: 8, end: 9, name: "Revelation", purpose: "Change what the story appears to mean." },
+          { start: 10, end: 11, name: "Cost", purpose: "Make the informed plan demand more." },
+          { start: 12, end: 13, name: "Collapse and recovery", purpose: "Produce failure followed by understanding." },
+          { start: 14, end: 15, name: "Resolution", purpose: "Complete the final action and establish the new state." }
+        ]
+      },
+      epic: {
+        name: "Epic Novel",
+        wordRange: "150,000\u2013220,000+",
+        episodes: 12,
+        chapterRange: [45, 70],
+        scenesPerChapter: [1, 4],
+        description: "Ten to fourteen episodes, approximately forty-five to seventy or more chapters. Increases capacity rather than adding a more complicated story shape. Allows more locations, factions, viewpoints and ladders, but still requires one clear book-level problem, revelation, climax and outcome.",
+        episodeRanges: [
+          { start: 1, end: 1, name: "Opening", purpose: "Establish the world and the initial situation." },
+          { start: 2, end: 2, name: "Inciting event", purpose: "Deliver the disruption that starts the story." },
+          { start: 3, end: 3, name: "Commitment", purpose: "Force involvement and set the first goal." },
+          { start: 4, end: 4, name: "Early development", purpose: "Build the world, rules and relationships." },
+          { start: 5, end: 5, name: "First trials", purpose: "Test the plan and show early progress." },
+          { start: 6, end: 6, name: "Complication", purpose: "Let progress create a larger problem." },
+          { start: 7, end: 7, name: "Deepening", purpose: "Raise the stakes and deepen the conflict." },
+          { start: 8, end: 8, name: "Midpoint revelation", purpose: "Change the meaning of the story." },
+          { start: 9, end: 10, name: "Escalation", purpose: "Raise the cost and converge the threats." },
+          { start: 11, end: 12, name: "Crisis", purpose: "Force the defining choice and suffer the loss." },
+          { start: 13, end: 13, name: "Understanding", purpose: "Discover the final truth." },
+          { start: 14, end: 15, name: "Climax and aftermath", purpose: "Take final action and show the new state." }
+        ]
+      },
+      litrpg: {
+        name: "LitRPG Novel",
+        wordRange: "120,000\u2013140,000",
+        episodes: 8,
+        chapterRange: [65, 95],
+        scenesPerChapter: [1, 4],
+        description: "Eight episodes, approximately forty chapters. Recommended ladders: levels, abilities, build decisions, equipment, System knowledge, quests, party relationships, enemy hierarchy, reputation, resources, mystery and promise/progress/payoff.",
+        episodeRanges: [
+          { start: 1, end: 2, name: "Onboarding", purpose: "Disrupt normal life and introduce the new rules. Interface, first danger, first choice and first limitation." },
+          { start: 3, end: 3, name: "First attempt", purpose: "Test the obvious approach. Quest, basic combat and improvised build." },
+          { start: 4, end: 5, name: "Progression loop", purpose: "Show effort producing measurable growth. Skills, loot, crafting, training and party formation." },
+          { start: 6, end: 7, name: "Escalation", purpose: "Let success attract a larger problem. Elite enemy, rival, ranking or faction interest." },
+          { start: 8, end: 8, name: "System revelation", purpose: "Reveal the real problem. Hidden rule, System agenda or wider-world truth." },
+          { start: 9, end: 10, name: "Build under cost", purpose: "Test the informed plan. Specialisation, sacrifice and resource pressure." },
+          { start: 11, end: 13, name: "Failure and synthesis", purpose: "Counter the established strengths. Lost equipment, defeated build or party separation." },
+          { start: 14, end: 15, name: "Boss and payoff", purpose: "Combine what the book has established. Build synthesis, team payoff, boss, reward and new hook." }
+        ]
+      }
+    };
 
     // Story spine: the blocks dropped straight onto a state row. They are a real
     // layer because sce_blocks.layer_id is NOT NULL and points at sce_layers,
@@ -268,15 +444,12 @@
     }
 
 var SCE_DEFAULT_LAYERS = [
-      { name: "Main Story", color: "#3b82f6", position: 0 },
-      { name: "Set Pieces", color: "#ef4444", position: 1 },
-      { name: "LitRPG Progression", color: "#22c55e", position: 2 },
-      { name: "Character", color: "#a855f7", position: 3 },
-      { name: "Relationships", color: "#ec4899", position: 4 },
-      { name: "Mystery and World", color: "#f59e0b", position: 5 },
-      { name: "Foreshadowing", color: "#14b8a6", position: 6 },
-      { name: "Easter Eggs and Callbacks", color: "#6366f1", position: 7 },
-      { name: "Consequences", color: "#f97316", position: 8 }
+      { name: "Sub Plot 1", color: "#3b82f6", position: 0 },
+      { name: "Sub Plot 2", color: "#ef4444", position: 1 },
+      { name: "Char 1", color: "#22c55e", position: 2 },
+      { name: "Char 2", color: "#a855f7", position: 3 },
+      { name: "Foreshadowing", color: "#f59e0b", position: 4 },
+      { name: "Easter Eggs", color: "#ec4899", position: 5 }
     ];
 
     var SCE_CONNECTION_TYPES = [
@@ -438,7 +611,7 @@ var SCE_DEFAULT_LAYERS = [
 
     function loadSCECompositionData(compositionId, seriesId) {
       var loaded = 0;
-      var total = 7;
+      var total = 8;
 
       function checkDone() {
         loaded++;
@@ -516,8 +689,365 @@ var SCE_DEFAULT_LAYERS = [
         .withFailureHandler(checkDone)
         .sceGetCatalogue();
 
+// Load episodes
+      supabaseRunner
+        .withSuccessHandler(function (json) {
+          var result = typeof json === "string" ? JSON.parse(json) : json;
+          _sceState.episodes = result.episodes || [];
+          sceEnsureAllStatesHaveEpisodes();
+          checkDone();
+        })
+        .withFailureHandler(checkDone)
+        .sceGetEpisodes(compositionId);
+
       // Load chapters and scenes
       loadSCEChaptersAndScenes(checkDone);
+    }
+
+    // Ensure every state has an episode record. States without one get a
+    // single-state episode created. Episodes are renumbered to stay sequential.
+    function sceEnsureAllStatesHaveEpisodes(onDone) {
+      var states = (_sceState.states || []).slice().sort(function (a, b) { return a.position - b.position; });
+      if (!states.length) { if (onDone) onDone(); return; }
+      var episodes = _sceState.episodes || [];
+      var compositionId = _sceState.composition ? _sceState.composition.id : 0;
+      if (!compositionId) { if (onDone) onDone(); return; }
+      var palette = ["#3b82f6","#ef4444","#f97316","#f59e0b","#22c55e","#14b8a6","#6366f1","#a855f7","#ec4899","#f43f5e","#eab308","#84cc16","#06b6d4","#d946ef"];
+
+      var toCreate = [];
+      states.forEach(function (state, si) {
+        var covered = episodes.some(function (e) {
+          return state.position >= e.start_state && state.position <= e.end_state;
+        });
+        if (!covered) {
+          toCreate.push({
+            composition_id: compositionId,
+            start_state: state.position,
+            end_state: state.position,
+            name: "",
+            color: palette[si % palette.length]
+          });
+        }
+      });
+
+      if (!toCreate.length) {
+        sceRenumberEpisodes();
+        if (onDone) onDone();
+        return;
+      }
+
+      var pending = toCreate.length;
+      toCreate.forEach(function (ep) {
+        supabaseRunner
+          .withSuccessHandler(function (json) {
+            var result = typeof json === "string" ? JSON.parse(json) : json;
+            if (result && result.episode) _sceState.episodes.push(result.episode);
+            pending--;
+            if (pending <= 0) { sceRenumberEpisodes(); if (onDone) onDone(); }
+          })
+          .withFailureHandler(function () {
+            pending--;
+            if (pending <= 0) { sceRenumberEpisodes(); if (onDone) onDone(); }
+          })
+          .sceSaveEpisode(JSON.stringify(ep));
+      });
+    }
+
+    // Renumber episodes sequentially by their start_state.
+    function sceRenumberEpisodes() {
+      var eps = (_sceState.episodes || []).slice().sort(function (a, b) {
+        return a.start_state - b.start_state;
+      });
+      eps.forEach(function (e, i) {
+        var newName = "Episode " + (i + 1);
+        if (e.name !== newName) {
+          e.name = newName;
+          supabaseRunner
+            .withSuccessHandler(function () {})
+            .withFailureHandler(function () {})
+            .sceSaveEpisode(JSON.stringify(e));
+        }
+      });
+      _sceState.episodes = eps;
+    }
+
+    // --- Reset and Templates ---
+
+    // Delete all chapters and scenes, reset episodes to 1 per state.
+    function sceResetAll() {
+      if (sceMutationBlocked("reset")) return;
+      var chapters = _sceState.chapters || [];
+      var episodes = _sceState.episodes || [];
+      var totalOps = chapters.length + episodes.length;
+
+      function afterReset() {
+        _sceState.chapters = [];
+        _sceState.sceneCache = {};
+        _sceState.episodes = [];
+        sceEnsureAllStatesHaveEpisodes(function () {
+          sceReloadAndRender();
+        });
+      }
+
+      if (totalOps === 0) {
+        afterReset();
+        return;
+      }
+
+      var pending = totalOps;
+      function onDone() {
+        pending--;
+        if (pending <= 0) afterReset();
+      }
+
+      // Delete chapters (scenes cascade via ON DELETE CASCADE).
+      chapters.forEach(function (ch) {
+        supabaseRunner
+          .withSuccessHandler(onDone)
+          .withFailureHandler(onDone)
+          .sceDeleteChapter(ch.id);
+      });
+
+      // Delete episodes (chapters are already being deleted).
+      episodes.forEach(function (ep) {
+        supabaseRunner
+          .withSuccessHandler(onDone)
+          .withFailureHandler(onDone)
+          .sceDeleteEpisode(ep.id);
+      });
+    }
+
+    // Open the template confirmation modal.
+    function sceOpenTemplateConfirm(tpl) {
+      window._scePendingTemplate = tpl;
+      var title = document.getElementById("sceTemplateModalTitle");
+      var desc = document.getElementById("sceTemplateModalDesc");
+      if (title) title.textContent = "Apply " + tpl.name;
+      if (desc) {
+        var chLabel = tpl.chapterRange
+          ? tpl.chapterRange[0] + "\u2013" + tpl.chapterRange[1] + " chapters"
+          : (tpl.chapters || "?") + " chapters";
+        var epLabel = tpl.episodeRanges ? tpl.episodeRanges.length + " episodes" : (tpl.episodes || "?") + " episodes";
+        var epNames = (tpl.episodeRanges || []).map(function (r) { return r.name; }).filter(Boolean).join(", ");
+        desc.innerHTML =
+          "Suggested length: <strong>" + (tpl.wordRange || "?") + " words</strong><br>" +
+          "Creates <strong>" + epLabel + "</strong> with <strong>" + chLabel + "</strong>.<br><br>" +
+          (epNames ? "Episodes: " + escapeHtml(epNames) + "<br><br>" : "") +
+          "<span style='color:#f87171;'>Existing chapters and scenes will be replaced.</span>";
+      }
+      var modal = document.getElementById("sceTemplateModal");
+      if (modal) modal.hidden = false;
+    }
+
+    // Show template info in a modal. If no template is selected, shows a guide.
+    function sceShowTemplateInfo(tpl) {
+      var titleEl = document.getElementById("sceTemplateInfoTitle");
+      var bodyEl = document.getElementById("sceTemplateInfoBody");
+      var modal = document.getElementById("sceTemplateInfoModal");
+      if (!modal || !bodyEl) return;
+
+      if (!tpl) {
+        if (titleEl) titleEl.textContent = "Template Guide";
+        bodyEl.innerHTML =
+          "<p><strong>How to use templates:</strong></p>" +
+          "<p>1. Select a template from the dropdown above.<br>" +
+          "2. Click this <strong>?</strong> button to read the instructions.<br>" +
+          "3. Select the template again to open the apply confirmation.</p>" +
+          "<p>Templates create episodes and chapters as a starting structure. " +
+          "You can adjust episode names, notes and chapter counts afterwards from the inspector.</p>" +
+          "<p style='margin-top:12px;color:var(--text);'><strong>Template Selection Guide:</strong></p>" +
+          "<table style='width:100%;font-size:11px;border-collapse:collapse;'>" +
+          "<tr style='color:var(--text);font-weight:600;'><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>If the story needs\u2026</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Start with\u2026</td></tr>" +
+          "<tr><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>One decisive moment</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Microfiction</td></tr>" +
+          "<tr><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>One sharp turn and final image</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Flash fiction</td></tr>" +
+          "<tr><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>One focused problem and payoff</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Short story</td></tr>" +
+          "<tr><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>A compact adventure with limited expansion</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Novelette</td></tr>" +
+          "<tr><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>A complete story with room for one or two subplots</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Novella</td></tr>" +
+          "<tr><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>A focused commercial-length book</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Short novel</td></tr>" +
+          "<tr><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>A conventional multi-threaded book</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Standard novel</td></tr>" +
+          "<tr><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>More worldbuilding, travel or progression</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Long genre novel</td></tr>" +
+          "<tr><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Multiple factions, locations or viewpoints</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Epic novel</td></tr>" +
+          "<tr><td style='padding:3px 6px;'>System progression and repeated reward cycles</td><td style='padding:3px 6px;'>LitRPG novel</td></tr>" +
+          "</table>" +
+          "<p style='margin-top:12px;font-style:italic;'>Choose the smallest template that comfortably holds the story. Expand because the story generates consequences, not because the template contains empty space.</p>";
+      } else {
+        if (titleEl) titleEl.textContent = tpl.name;
+        var html = "";
+        html += "<p><strong>Suggested length:</strong> " + escapeHtml(tpl.wordRange || "?") + " words</p>";
+        if (tpl.description) html += "<p>" + escapeHtml(tpl.description) + "</p>";
+        var epCount = tpl.episodeRanges ? tpl.episodeRanges.length : tpl.episodes;
+        var chLabel = tpl.chapterRange ? tpl.chapterRange[0] + "\u2013" + tpl.chapterRange[1] : (tpl.chapters || "?");
+        html += "<p><strong>Setup:</strong> " + epCount + " episodes, " + chLabel + " chapters";
+        if (tpl.scenesPerChapter) html += ", " + tpl.scenesPerChapter[0] + "\u2013" + tpl.scenesPerChapter[1] + " scenes per chapter";
+        html += "</p>";
+        if (tpl.episodeRanges && tpl.episodeRanges.length) {
+          html += "<p style='margin-top:10px;'><strong>Episode breakdown:</strong></p>";
+          html += "<table style='width:100%;font-size:11px;border-collapse:collapse;'>";
+          html += "<tr style='color:var(--text);font-weight:600;'><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>States</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Episode</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>Purpose</td></tr>";
+          tpl.episodeRanges.forEach(function (r) {
+            var stateLabel = r.start === r.end ? "State " + r.start : "States " + r.start + "\u2013" + r.end;
+            html += "<tr><td style='padding:3px 6px;border-bottom:1px solid var(--border);vertical-align:top;'>" + escapeHtml(stateLabel) + "</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);vertical-align:top;font-weight:600;color:var(--text);'>" + escapeHtml(r.name) + "</td><td style='padding:3px 6px;border-bottom:1px solid var(--border);'>" + escapeHtml(r.purpose) + "</td></tr>";
+          });
+          html += "</table>";
+        }
+        html += "<p style='margin-top:12px;font-style:italic;'>These are starting structures, not rigid formulas. A story can stretch, compress, combine or ignore any suggested count when the material requires it.</p>";
+        bodyEl.innerHTML = html;
+      }
+
+      modal.hidden = false;
+    }
+
+    // Open the custom template prompt.
+    function sceOpenCustomTemplateModal() {
+      var ep = prompt("How many episodes?", "8");
+      if (!ep) return;
+      var ch = prompt("How many chapters in total?", "30");
+      if (!ch) return;
+      var epCount = parseInt(ep, 10);
+      var chCount = parseInt(ch, 10);
+      if (isNaN(epCount) || epCount < 1 || epCount > 15) { alert("Episodes must be 1-15."); return; }
+      if (isNaN(chCount) || chCount < 1) { alert("Chapters must be at least 1."); return; }
+      sceOpenTemplateConfirm({ name: "Custom", episodes: epCount, chapters: chCount, wordRange: "custom" });
+    }
+
+    // Apply a template: reset first, then create episodes and chapters.
+    function sceApplyTemplate(tpl) {
+      if (sceMutationBlocked("apply template")) return;
+      // Reset first (deletes chapters/scenes and episodes).
+      var chapters = _sceState.chapters || [];
+      var episodes = _sceState.episodes || [];
+      var totalOps = chapters.length + episodes.length;
+      var pending = Math.max(1, totalOps);
+      function onResetDone() {
+        pending--;
+        if (pending <= 0) {
+          _sceState.chapters = [];
+          _sceState.sceneCache = {};
+          _sceState.episodes = [];
+          sceCreateTemplateStructure(tpl);
+        }
+      }
+      if (totalOps === 0) {
+        sceCreateTemplateStructure(tpl);
+        return;
+      }
+      chapters.forEach(function (ch) {
+        supabaseRunner.withSuccessHandler(onResetDone).withFailureHandler(onResetDone).sceDeleteChapter(ch.id);
+      });
+      episodes.forEach(function (ep) {
+        supabaseRunner.withSuccessHandler(onResetDone).withFailureHandler(onResetDone).sceDeleteEpisode(ep.id);
+      });
+    }
+
+    // Build the episode groups and chapters for a template.
+    function sceCreateTemplateStructure(tpl) {
+      var states = (_sceState.states || []).slice().sort(function (a, b) { return a.position - b.position; });
+      var compositionId = _sceState.composition ? _sceState.composition.id : 0;
+      if (!states.length || !compositionId) return;
+
+      // Rotate through the Codex palette so each episode gets a distinct colour.
+      var palette = ["#3b82f6","#ef4444","#f97316","#f59e0b","#22c55e","#14b8a6","#6366f1","#a855f7","#ec4899","#f43f5e","#eab308","#84cc16","#06b6d4","#d946ef"];
+
+      // Use the template's episodeRanges if defined; fall back to even distribution.
+      var ranges = [];
+      if (tpl.episodeRanges && tpl.episodeRanges.length) {
+        tpl.episodeRanges.forEach(function (r) {
+          ranges.push({ start: r.start, end: r.end, name: r.name || "Episode", purpose: r.purpose || "" });
+        });
+      } else {
+        var totalStates = states.length;
+        var epCount = Math.min(tpl.episodes, totalStates);
+        var statesPerEp = Math.ceil(totalStates / epCount);
+        var pos = 0;
+        for (var e = 0; e < epCount; e++) {
+          if (pos >= totalStates) break;
+          var remaining = totalStates - pos;
+          var count = (e === epCount - 1) ? remaining : statesPerEp;
+          count = Math.min(count, 5);
+          if (count < 1) count = 1;
+          if (pos + count > totalStates) count = totalStates - pos;
+          if (count < 1) break;
+          ranges.push({ start: states[pos].position, end: states[pos + count - 1].position, name: "Episode", purpose: "" });
+          pos += count;
+        }
+      }
+
+      // Create episodes.
+      var epPending = ranges.length;
+      var createdEpisodes = [];
+      function onEpDone() {
+        epPending--;
+        if (epPending <= 0) {
+          _sceState.episodes = createdEpisodes;
+          sceRenumberEpisodes();
+          // Now create chapters.
+          sceCreateTemplateChapters(tpl, ranges, compositionId);
+        }
+      }
+      ranges.forEach(function (range, ri) {
+        var ep = {
+          composition_id: compositionId,
+          start_state: range.start,
+          end_state: range.end,
+          name: range.name || "Episode",
+          color: palette[ri % palette.length],
+          notes: range.purpose || null
+        };
+        supabaseRunner
+          .withSuccessHandler(function (json) {
+            var result = typeof json === "string" ? JSON.parse(json) : json;
+            if (result && result.episode) createdEpisodes.push(result.episode);
+            onEpDone();
+          })
+          .withFailureHandler(onEpDone)
+          .sceSaveEpisode(JSON.stringify(ep));
+      });
+    }
+
+    // Create chapters distributed across the template's episodes.
+    function sceCreateTemplateChapters(tpl, ranges, compositionId) {
+      // Use the chapter range midpoint if defined, else the flat count.
+      var totalChapters;
+      if (tpl.chapterRange && tpl.chapterRange.length === 2) {
+        totalChapters = Math.round((tpl.chapterRange[0] + tpl.chapterRange[1]) / 2);
+      } else {
+        totalChapters = tpl.chapters || 10;
+      }
+      var chaptersPerEp = Math.ceil(totalChapters / ranges.length);
+      var chPending = 0;
+      var chNum = 0;
+
+      ranges.forEach(function (range) {
+        for (var i = 0; i < chaptersPerEp; i++) {
+          chNum++;
+          if (chNum > totalChapters) break;
+          chPending++;
+          var ch = {
+            composition_id: compositionId,
+            title: "Chapter " + chNum,
+            start_state: range.start,
+            end_state: range.start,
+            sort_order: i + 1,
+            notes: null,
+            color: null,
+            episode_id: null
+          };
+          supabaseRunner
+            .withSuccessHandler(function () {
+              chPending--;
+              if (chPending <= 0) sceReloadAndRender();
+            })
+            .withFailureHandler(function () {
+              chPending--;
+              if (chPending <= 0) sceReloadAndRender();
+            })
+            .sceSaveChapter(JSON.stringify(ch));
+        }
+      });
+
+      // Link chapters to their episodes.
+      // (Done after creation in sceReloadAndRender since episode_id needs the ep IDs.)
+      if (chPending === 0) sceReloadAndRender();
     }
 
     // Single source of truth for chapters + their scenes. Every mutation that
@@ -611,7 +1141,7 @@ var SCE_DEFAULT_LAYERS = [
     }
 
     function wireSCEToolbar(seriesId) {
-      // Add asset button â€” always use current project
+      // Add asset button ” always use current project
       var addBtn = document.getElementById("sceAddAssetBtn");
       if (addBtn && !addBtn._wired) {
         addBtn._wired = true;
@@ -641,7 +1171,7 @@ var SCE_DEFAULT_LAYERS = [
         });
       }
 
-      // Panel view switcher â€” Ideas / Catalogue / Story Mix
+      // Panel view switcher ” Ideas / Catalogue / Story Mix
       document.querySelectorAll(".sce-panel-view-tab").forEach(function (tab) {
         if (tab._wired) return;
         tab._wired = true;
@@ -779,6 +1309,96 @@ var SCE_DEFAULT_LAYERS = [
 
       // Update button states
       updateSCEUndoRedoButtons();
+
+      // Reset button: deletes all chapters/scenes and resets episodes to 1 per state.
+      var resetBtn = document.getElementById("sceResetBtn");
+      if (resetBtn && !resetBtn._wired) {
+        resetBtn._wired = true;
+        resetBtn.addEventListener("click", function () {
+          var modal = document.getElementById("sceResetModal");
+          if (modal) modal.hidden = false;
+        });
+      }
+      var resetCancel = document.getElementById("sceResetCancel");
+      if (resetCancel && !resetCancel._wired) {
+        resetCancel._wired = true;
+        resetCancel.addEventListener("click", function () {
+          var modal = document.getElementById("sceResetModal");
+          if (modal) modal.hidden = true;
+        });
+      }
+      var resetConfirm = document.getElementById("sceResetConfirm");
+      if (resetConfirm && !resetConfirm._wired) {
+        resetConfirm._wired = true;
+        resetConfirm.addEventListener("click", function () {
+          var modal = document.getElementById("sceResetModal");
+          if (modal) modal.hidden = true;
+          sceResetAll();
+        });
+      }
+
+      // Template dropdown
+      var tplSelect = document.getElementById("sceTemplateSelect");
+      if (tplSelect && !tplSelect._wired) {
+        tplSelect._wired = true;
+        tplSelect.addEventListener("change", function () {
+          var val = tplSelect.value;
+          if (!val) return;
+          if (val === "custom") {
+            sceOpenCustomTemplateModal();
+            tplSelect.value = "";
+            return;
+          }
+          var tpl = SCE_FORMAT_TEMPLATES[val];
+          if (!tpl) { tplSelect.value = ""; return; }
+          window._sceLastTemplateKey = val;
+          sceOpenTemplateConfirm(tpl);
+          tplSelect.value = "";
+        });
+      }
+      var tplCancel = document.getElementById("sceTemplateCancel");
+      if (tplCancel && !tplCancel._wired) {
+        tplCancel._wired = true;
+        tplCancel.addEventListener("click", function () {
+          var modal = document.getElementById("sceTemplateModal");
+          if (modal) modal.hidden = true;
+        });
+      }
+      var tplConfirm = document.getElementById("sceTemplateConfirm");
+      if (tplConfirm && !tplConfirm._wired) {
+        tplConfirm._wired = true;
+        tplConfirm.addEventListener("click", function () {
+          var modal = document.getElementById("sceTemplateModal");
+          if (modal) modal.hidden = true;
+          if (window._scePendingTemplate) {
+            sceApplyTemplate(window._scePendingTemplate);
+            window._scePendingTemplate = null;
+          }
+        });
+      }
+
+      // Template info button: shows details for the selected template.
+      var tplInfo = document.getElementById("sceTemplateInfo");
+      if (tplInfo && !tplInfo._wired) {
+        tplInfo._wired = true;
+        tplInfo.addEventListener("click", function () {
+          var sel = document.getElementById("sceTemplateSelect");
+          var key = (sel && sel.value) ? sel.value : (window._sceLastTemplateKey || "");
+          if (!key || key === "custom") {
+            sceShowTemplateInfo(null);
+            return;
+          }
+          sceShowTemplateInfo(SCE_FORMAT_TEMPLATES[key] || null);
+        });
+      }
+      var tplInfoClose = document.getElementById("sceTemplateInfoClose");
+      if (tplInfoClose && !tplInfoClose._wired) {
+        tplInfoClose._wired = true;
+        tplInfoClose.addEventListener("click", function () {
+          var modal = document.getElementById("sceTemplateInfoModal");
+          if (modal) modal.hidden = true;
+        });
+      }
     }
 
     function scePushUndo(action) {
@@ -815,7 +1435,7 @@ var SCE_DEFAULT_LAYERS = [
           var at = to.lastIndexOf(action);
           if (at !== -1) to.splice(at, 1);
           from.push(action);
-          sceFlash("Undo/redo did not complete â€” record kept so you can retry.");
+          sceFlash("Undo/redo did not complete ” record kept so you can retry.");
         }
         updateSCEUndoRedoButtons();
       };
@@ -862,7 +1482,7 @@ var SCE_DEFAULT_LAYERS = [
     function sceMutationBlocked(actionName) {
       if (!_sceState.replayBusy) return false;
       console.warn("[SCE] Ignored " + (actionName || "change") + ": an undo/redo is still in progress.");
-      sceFlash("Finishing undo/redoâ€¦");
+      sceFlash("Finishing undo/redo…");
       return true;
     }
 

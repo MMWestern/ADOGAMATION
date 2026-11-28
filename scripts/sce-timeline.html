@@ -1,35 +1,85 @@
     // ============================================================
-    // Story Composition Editor — Timeline Rendering
+    // Story Composition Editor ” Timeline Rendering
     // ============================================================
 
-    // ── State colour picker modal (top level so wirePortraitInteractions can call it) ──
+    // ””€ State colour picker modal (top level so wirePortraitInteractions can call it) ””€
 var _sceColorTargetBtn = null;
 
 function sceOpenColorModal(btn) {
   _sceColorTargetBtn = btn;
-  var overlay = document.getElementById("sceColorModal");
-  var picker = document.getElementById("sceColorPicker");
-  if (!overlay || !picker) return;
-  picker.value = btn.style.background ? sceRgbToHex(btn.style.background) : (btn.dataset.currentColor || "#3b82f6");
-  overlay.hidden = false;
+  var dd = document.getElementById("sceColorDropdown");
+  if (!dd) return;
+  // Position the dropdown next to the trigger button (like Codex).
+  dd.style.position = "fixed";
+  var rect = btn.getBoundingClientRect();
+  dd.style.top = (rect.bottom + 6) + "px";
+  dd.style.left = rect.left + "px";
+  dd.style.right = "auto";
+  dd.hidden = false;
+  // Close on any click outside.
+  setTimeout(function () {
+    document.addEventListener("click", _sceColorDDOutside, { once: true });
+  }, 0);
+}
+
+function _sceColorDDOutside(e) {
+  var dd = document.getElementById("sceColorDropdown");
+  if (dd && !dd.contains(e.target) && e.target !== _sceColorTargetBtn) {
+    dd.hidden = true;
+    _sceColorTargetBtn = null;
+  }
 }
 
 function sceCloseColorModal() {
-  var overlay = document.getElementById("sceColorModal");
-  if (overlay) overlay.hidden = true;
+  var dd = document.getElementById("sceColorDropdown");
+  if (dd) dd.hidden = true;
   _sceColorTargetBtn = null;
 }
 
-function sceApplyColorModal() {
+function sceApplyColorModal(newColor) {
   if (!_sceColorTargetBtn) { sceCloseColorModal(); return; }
-  var picker = document.getElementById("sceColorPicker");
-  var newColor = picker ? picker.value : "#3b82f6";
+
+  // Episode colour buttons set the episode's colour, not individual state colours.
+  var episodeId = Number(_sceColorTargetBtn.getAttribute("data-episode-id"));
+  if (episodeId) {
+    var episode = (_sceState.episodes || []).find(function (e) { return Number(e.id) === episodeId; });
+    if (episode) {
+      episode.color = newColor;
+      supabaseRunner
+        .withSuccessHandler(function (json) {
+          var result = typeof json === "string" ? JSON.parse(json) : json;
+          if (result && result.episode) {
+            var idx = _sceState.episodes.findIndex(function (e) { return Number(e.id) === Number(result.episode.id); });
+            if (idx >= 0) _sceState.episodes[idx] = result.episode;
+          }
+          sceCloseColorModal();
+          renderSCETimeline();
+        })
+        .withFailureHandler(function (err) {
+          console.error("[SCE] Failed to save episode colour:", err);
+          sceCloseColorModal();
+        })
+        .sceSaveEpisode(JSON.stringify(episode));
+      return;
+    }
+  }
+
   var statePos = Number(_sceColorTargetBtn.getAttribute("data-state-pos"));
+  // Persist to chapters so the colour survives across sessions.
   _sceState.chapters.forEach(function (c) {
     if (Number(c.start_state) !== statePos) return;
     c.color = newColor;
     saveSCEChapter(JSON.stringify(c));
   });
+  // Also persist to localStorage so the colour sticks even before any
+  // chapters exist in this state.
+  var compId = _sceState.composition ? _sceState.composition.id : 0;
+  try {
+    var key = "sceStateColor_" + compId;
+    var map = JSON.parse(localStorage.getItem(key) || "{}");
+    map[statePos] = newColor;
+    localStorage.setItem(key, JSON.stringify(map));
+  } catch (e) {}
   sceCloseColorModal();
   renderSCETimeline();
 }
@@ -43,15 +93,414 @@ function sceRgbToHex(rgb) {
 }
 
 (function () {
-  var saveBtn = document.getElementById("sceColorSave");
-  var cancelBtn = document.getElementById("sceColorCancel");
-  var overlay = document.getElementById("sceColorModal");
-  if (saveBtn) saveBtn.addEventListener("click", sceApplyColorModal);
-  if (cancelBtn) cancelBtn.addEventListener("click", sceCloseColorModal);
-  if (overlay) overlay.addEventListener("click", function (e) {
-    if (e.target === overlay) sceCloseColorModal();
+  var dd = document.getElementById("sceColorDropdown");
+  // Swatch clicks apply the colour immediately and close the dropdown.
+  if (dd) dd.addEventListener("click", function (e) {
+    var option = e.target && e.target.classList && e.target.classList.contains("sk-color-option") ? e.target : null;
+    if (!option) return;
+    var color = String(option.getAttribute("data-color") || "").trim() || "#3b82f6";
+    sceApplyColorModal(color);
   });
 })();
+
+// --- Episode grouping helpers ---
+
+// Groups states into episode groups and single states. Episodes are
+// contiguous ranges of state positions that share one set of chapters/scenes.
+function sceBuildEpisodeGroups(states, episodes) {
+  var groups = [];
+  var i = 0;
+  while (i < states.length) {
+    var state = states[i];
+    var episode = null;
+    for (var e = 0; e < (episodes || []).length; e++) {
+      if (state.position >= episodes[e].start_state && state.position <= episodes[e].end_state) {
+        episode = episodes[e];
+        break;
+      }
+    }
+    if (episode) {
+      var epStates = states.filter(function (s) {
+        return s.position >= episode.start_state && s.position <= episode.end_state;
+      });
+      groups.push({ type: "episode", episode: episode, states: epStates });
+      i += epStates.length;
+    } else {
+      groups.push({ type: "state", state: state });
+      i++;
+    }
+  }
+  return groups;
+}
+
+// Returns the episode that contains the given state position, or null.
+function sceEpisodeForState(statePos) {
+  var eps = _sceState.episodes || [];
+  for (var i = 0; i < eps.length; i++) {
+    if (statePos >= eps[i].start_state && statePos <= eps[i].end_state) return eps[i];
+  }
+  return null;
+}
+
+// Merge button handler: only merges the state with the one below.
+// Splitting is done via the Episode split button only.
+function sceToggleEpisodeMerge(statePos) {
+  if (sceMutationBlocked("merge episode")) return;
+  sceMergeWithBelow(statePos);
+}
+
+// Merge the given state with the state below into a new episode.
+function sceMergeWithBelow(statePos) {
+  var states = _sceState.states || [];
+  var below = states.find(function (s) { return s.position === statePos + 1; });
+  if (!below) return;
+
+  var thisEpisode = sceEpisodeForState(statePos);
+  var belowEpisode = sceEpisodeForState(statePos + 1);
+
+  if (belowEpisode && thisEpisode && Number(thisEpisode.id) === Number(belowEpisode.id)) {
+    // Already the same episode ” nothing to do.
+    return;
+  }
+
+  if (belowEpisode) {
+    // Merge this state's episode into the one below. Extend downward first.
+    if (thisEpisode) {
+      // Absorb this episode's range into the one below, then delete it.
+      var mergeStart = Math.min(thisEpisode.start_state, belowEpisode.start_state);
+      belowEpisode.start_state = mergeStart;
+      var deadId = thisEpisode.id;
+      supabaseRunner
+        .withSuccessHandler(function (json) {
+          var result = typeof json === "string" ? JSON.parse(json) : json;
+          if (result && result.episode) {
+            var idx = _sceState.episodes.findIndex(function (e) { return Number(e.id) === Number(result.episode.id); });
+            if (idx >= 0) _sceState.episodes[idx] = result.episode;
+            else _sceState.episodes.push(result.episode);
+          }
+          // Now delete the absorbed episode.
+          supabaseRunner
+            .withSuccessHandler(function () {
+              _sceState.episodes = _sceState.episodes.filter(function (e) { return Number(e.id) !== Number(deadId); });
+              sceRenumberEpisodes();
+              sceLinkChaptersToEpisode(belowEpisode);
+            })
+            .withFailureHandler(function (err) {
+              console.error("[SCE] Failed to delete absorbed episode:", err);
+              sceRenumberEpisodes();
+              sceReloadAndRender();
+            })
+            .sceDeleteEpisode(deadId);
+        })
+        .withFailureHandler(function (err) {
+          console.error("[SCE] Failed to save episode:", err);
+        })
+        .sceSaveEpisode(JSON.stringify(belowEpisode));
+      return;
+    }
+    // This state is a standalone (shouldn't happen with auto-created episodes
+    // but handle it): extend the episode below upward.
+    belowEpisode.start_state = statePos;
+    sceSaveEpisodeAndRefresh(belowEpisode);
+    return;
+  }
+
+  if (thisEpisode) {
+    // No episode below, but this state is in one: extend downward.
+    // Also absorb the below state's episode if it exists (handled above),
+    // so here the below state is standalone ” just extend.
+    thisEpisode.end_state = statePos + 1;
+    sceSaveEpisodeAndRefresh(thisEpisode);
+    return;
+  }
+
+  // Neither state has an episode (fallback ” auto-creation should prevent this).
+  var compositionId = _sceState.composition ? _sceState.composition.id : 0;
+  if (!compositionId) return;
+  var newEp = {
+    composition_id: compositionId,
+    start_state: statePos,
+    end_state: statePos + 1,
+    name: "Episode",
+    color: "#8b5cf6"
+  };
+  supabaseRunner
+    .withSuccessHandler(function (json) {
+      var result = typeof json === "string" ? JSON.parse(json) : json;
+      if (result && result.episode) {
+        _sceState.episodes.push(result.episode);
+        sceRenumberEpisodes();
+        sceLinkChaptersToEpisode(result.episode);
+      }
+    })
+    .withFailureHandler(function (err) {
+      console.error("[SCE] Failed to create episode:", err);
+    })
+    .sceSaveEpisode(JSON.stringify(newEp));
+}
+
+// Split an episode at the given state position. If the state is in the
+// middle, creates two episodes. If at the edge, just removes that state.
+function sceSplitEpisodeAt(episode, statePos) {
+  var startState = episode.start_state;
+  var endState = episode.end_state;
+  if (statePos === startState && statePos === endState) {
+    // Single state episode ” just delete it
+    sceDeleteEpisodeAndRefresh(episode);
+    return;
+  }
+  if (statePos === startState) {
+    // Split off the first state
+    episode.start_state = statePos + 1;
+    sceSaveEpisodeAndRefresh(episode);
+    return;
+  }
+  if (statePos === endState) {
+    // Split off the last state
+    episode.end_state = statePos - 1;
+    sceSaveEpisodeAndRefresh(episode);
+    return;
+  }
+  // Split in the middle: left = start..statePos-1, right = statePos..end
+  var leftEnd = statePos - 1;
+  var rightStart = statePos;
+  episode.end_state = leftEnd;
+  sceSaveEpisodeAndRefresh(episode, function () {
+    // Create the right episode
+    var compositionId = _sceState.composition ? _sceState.composition.id : 0;
+    var rightEp = {
+      composition_id: compositionId,
+      start_state: rightStart,
+      end_state: endState,
+      name: episode.name + " (part 2)",
+      color: episode.color
+    };
+    supabaseRunner
+      .withSuccessHandler(function (json) {
+        var result = typeof json === "string" ? JSON.parse(json) : json;
+        if (result && result.episode) {
+          _sceState.episodes.push(result.episode);
+          sceLinkChaptersToEpisode(result.episode);
+        }
+      })
+      .withFailureHandler(function (err) {
+        console.error("[SCE] Failed to create split episode:", err);
+      })
+      .sceSaveEpisode(JSON.stringify(rightEp));
+  });
+}
+
+// Open the split modal when the Split button is clicked.
+function sceOpenSplitModal(episodeId) {
+  var episode = (_sceState.episodes || []).find(function (e) { return Number(e.id) === Number(episodeId); });
+  if (!episode) return;
+  if (episode.start_state === episode.end_state) return;
+
+  var titleEl = document.getElementById("sceSplitModalTitle");
+  if (titleEl) titleEl.textContent = "Split \"" + (episode.name || "Episode") + "\" (States " + episode.start_state + "\u2013" + episode.end_state + ")";
+
+  var overlay = document.getElementById("sceSplitModal");
+  if (overlay) overlay.hidden = false;
+
+  // Wire the buttons (re-binding each open to capture the current episode).
+  var bottomBtn = document.getElementById("sceSplitBottom");
+  var allBtn = document.getElementById("sceSplitAll");
+  var cancelBtn = document.getElementById("sceSplitCancel");
+
+  function close() { if (overlay) overlay.hidden = true; }
+
+  if (bottomBtn) bottomBtn.onclick = function () { close(); sceSplitEpisodeBottom(episode); };
+  if (allBtn) allBtn.onclick = function () { close(); sceSplitEpisodeAll(episode); };
+  if (cancelBtn) cancelBtn.onclick = close;
+  if (overlay) overlay.onclick = function (e) { if (e.target === overlay) close(); };
+}
+
+// Split off just the bottom state: episode keeps the upper range, the last
+// state becomes its own single-state episode.
+function sceSplitEpisodeBottom(episode) {
+  var startState = episode.start_state;
+  var endState = episode.end_state;
+  if (endState - startState < 1) return;
+
+  var compositionId = _sceState.composition ? _sceState.composition.id : 0;
+  if (!compositionId) return;
+
+  // Shrink the existing episode to exclude the bottom state.
+  var bottomPos = endState;
+  episode.end_state = endState - 1;
+
+  // Unlink chapters that belong to the bottom state.
+  _sceState.chapters.forEach(function (ch) {
+    if (Number(ch.episode_id) === Number(episode.id) && ch.start_state === bottomPos) ch.episode_id = null;
+  });
+
+  // Save the shrunk episode, then create a new one for the bottom state.
+  supabaseRunner
+    .withSuccessHandler(function (json) {
+      var result = typeof json === "string" ? JSON.parse(json) : json;
+      if (result && result.episode) {
+        var idx = _sceState.episodes.findIndex(function (e) { return Number(e.id) === Number(result.episode.id); });
+        if (idx >= 0) _sceState.episodes[idx] = result.episode;
+      }
+      var singleEp = {
+        composition_id: compositionId,
+        start_state: bottomPos,
+        end_state: bottomPos,
+        name: "Episode",
+        color: "#84cc16",
+        notes: null
+      };
+      supabaseRunner
+        .withSuccessHandler(function (json2) {
+          var result2 = typeof json2 === "string" ? JSON.parse(json2) : json2;
+          if (result2 && result2.episode) _sceState.episodes.push(result2.episode);
+          sceRenumberEpisodes();
+          sceReloadAndRender();
+        })
+        .withFailureHandler(function (err) {
+          console.error("[SCE] Failed to create split episode:", err);
+          sceRenumberEpisodes();
+          sceReloadAndRender();
+        })
+        .sceSaveEpisode(JSON.stringify(singleEp));
+    })
+    .withFailureHandler(function (err) {
+      console.error("[SCE] Failed to shrink episode:", err);
+    })
+    .sceSaveEpisode(JSON.stringify(episode));
+}
+
+// Split every state into its own single-state episode.
+function sceSplitEpisodeAll(episode) {
+  var startState = episode.start_state;
+  var endState = episode.end_state;
+  if (startState === endState) return;
+
+  var compositionId = _sceState.composition ? _sceState.composition.id : 0;
+  if (!compositionId) return;
+
+  // Unlink chapters from the old episode.
+  _sceState.chapters.forEach(function (ch) {
+    if (Number(ch.episode_id) === Number(episode.id)) ch.episode_id = null;
+  });
+
+  supabaseRunner
+    .withSuccessHandler(function () {
+      _sceState.episodes = _sceState.episodes.filter(function (e) { return Number(e.id) !== Number(episode.id); });
+      var pending = endState - startState + 1;
+      var palette = ["#3b82f6","#ef4444","#f97316","#f59e0b","#22c55e","#14b8a6","#6366f1","#a855f7","#ec4899","#f43f5e","#eab308","#84cc16","#06b6d4","#d946ef"];
+      for (var pos = startState; pos <= endState; pos++) {
+        (function (p, pi) {
+          var singleEp = {
+            composition_id: compositionId,
+            start_state: p,
+            end_state: p,
+            name: "Episode",
+            color: palette[pi % palette.length],
+            notes: null
+          };
+          supabaseRunner
+            .withSuccessHandler(function (json) {
+              var result = typeof json === "string" ? JSON.parse(json) : json;
+              if (result && result.episode) _sceState.episodes.push(result.episode);
+              pending--;
+              if (pending <= 0) {
+                sceRenumberEpisodes();
+                sceReloadAndRender();
+              }
+            })
+            .withFailureHandler(function () {
+              pending--;
+              if (pending <= 0) {
+                sceRenumberEpisodes();
+                sceReloadAndRender();
+              }
+            })
+            .sceSaveEpisode(JSON.stringify(singleEp));
+        })(pos, pos - startState);
+      }
+    })
+    .withFailureHandler(function (err) {
+      console.error("[SCE] Failed to delete episode:", err);
+    })
+    .sceDeleteEpisode(episode.id);
+}
+
+// Save an episode and re-render.
+function sceSaveEpisodeAndRefresh(episode, done) {
+  supabaseRunner
+    .withSuccessHandler(function (json) {
+      var result = typeof json === "string" ? JSON.parse(json) : json;
+      if (result && result.episode) {
+        var idx = _sceState.episodes.findIndex(function (e) { return Number(e.id) === Number(result.episode.id); });
+        if (idx >= 0) _sceState.episodes[idx] = result.episode;
+        else _sceState.episodes.push(result.episode);
+        sceRenumberEpisodes();
+        sceLinkChaptersToEpisode(result.episode, done);
+      } else if (done) done();
+    })
+    .withFailureHandler(function (err) {
+      console.error("[SCE] Failed to save episode:", err);
+      if (done) done();
+    })
+    .sceSaveEpisode(JSON.stringify(episode));
+}
+
+// Delete an episode and re-render.
+function sceDeleteEpisodeAndRefresh(episode) {
+  supabaseRunner
+    .withSuccessHandler(function () {
+      _sceState.episodes = _sceState.episodes.filter(function (e) { return Number(e.id) !== Number(episode.id); });
+      _sceState.chapters.forEach(function (ch) {
+        if (Number(ch.episode_id) === Number(episode.id)) ch.episode_id = null;
+      });
+      sceRenumberEpisodes();
+      sceReloadAndRender();
+    })
+    .withFailureHandler(function (err) {
+      console.error("[SCE] Failed to delete episode:", err);
+    })
+    .sceDeleteEpisode(episode.id);
+}
+
+// Link chapters in the episode's state range to the episode.
+function sceLinkChaptersToEpisode(episode, done) {
+  var chapters = (_sceState.chapters || []).filter(function (ch) {
+    return ch.start_state >= episode.start_state && ch.start_state <= episode.end_state;
+  });
+  if (!chapters.length) {
+    sceReloadAndRender(done);
+    return;
+  }
+  var pending = chapters.length;
+  chapters.forEach(function (ch) {
+    ch.episode_id = episode.id;
+    supabaseRunner
+      .withSuccessHandler(function () {
+        pending--;
+        if (pending <= 0) sceReloadAndRender(done);
+      })
+      .withFailureHandler(function () {
+        pending--;
+        if (pending <= 0) sceReloadAndRender(done);
+      })
+      .sceSaveChapter(JSON.stringify(ch));
+  });
+}
+
+// Select an episode (show in inspector).
+function selectSCEEpisode(episodeId) {
+  _sceState.selectedEpisodeId = episodeId;
+  _sceState.selectedStateId = null;
+  _sceState.selectedBlockId = null;
+  _sceState.selectedAssetId = null;
+  _sceState.selectedConnectionId = null;
+  document.querySelectorAll(".sce-episode-cell.is-selected").forEach(function (el) { el.classList.remove("is-selected"); });
+  document.querySelectorAll(".sce-state-label.is-selected").forEach(function (el) { el.classList.remove("is-selected"); });
+  var cell = document.querySelector('.sce-episode-cell[data-episode-id="' + episodeId + '"]');
+  if (cell) cell.classList.add("is-selected");
+  renderSCEInspector();
+}
 
 function renderSCETimeline() {
       var header = document.getElementById("sceTimelineHeader");
@@ -101,9 +550,36 @@ function renderSCETimeline() {
       });
 
       var stateSlots = {};
-      states.forEach(function (state) {
-        var chs = chapters.filter(function (ch) { return ch.start_state === state.position; });
-        chs.sort(function (a, b) { return (a.sort_order || 0) - (b.sort_order || 0); });
+      var groups = sceBuildEpisodeGroups(states, _sceState.episodes || []);
+
+      // The spine column always needs room reserved. Taking a max makes
+      // including it twice harmless.
+      visibleLayers.concat(spineLayer ? [spineLayer] : []).forEach(function (layer) {
+        // Nothing to reserve ” the row sizes to its tallest cell via flexbox.
+      });
+
+      // Build slot entries for each group. For episodes, combine chapters from
+      // all states in the episode (via episode_id or start_state range).
+      groups.forEach(function (group) {
+        var chs;
+        var representativePos;
+        if (group.type === "episode") {
+          representativePos = group.episode.start_state;
+          chs = chapters.filter(function (ch) {
+            if (ch.episode_id) return Number(ch.episode_id) === Number(group.episode.id);
+            return ch.start_state >= group.episode.start_state && ch.start_state <= group.episode.end_state;
+          });
+          chs.sort(function (a, b) {
+            if (a.start_state !== b.start_state) return a.start_state - b.start_state;
+            return (a.sort_order || 0) - (b.sort_order || 0);
+          });
+        } else {
+          representativePos = group.state.position;
+          chs = chapters.filter(function (ch) {
+            return ch.start_state === group.state.position && !ch.episode_id;
+          });
+          chs.sort(function (a, b) { return (a.sort_order || 0) - (b.sort_order || 0); });
+        }
         var entries = [];
         var total = 0;
         chs.forEach(function (ch) {
@@ -112,32 +588,13 @@ function renderSCETimeline() {
           entries.push({ chapter: ch, scenes: scenes, slots: count });
           total += count;
         });
-
-        // Reserve height for the unscoped bucket. It is a plain flex stack
-        // outside the slot model, so without this the layer cell grows past the
-        // row and spills over the state below it.
-        //
-        // Two different columns reserve differently, so they are tracked apart.
-        // A layer cell's unscoped blocks sit BELOW its scene slots, so they add
-        // to that column's height. The spine cell has no scene slots at all: its
-        // blocks ARE the column. Adding them together would reserve a row tall
-        // enough for both stacked, which shows up as an empty gap under the
-        // chapters that grows with every spine block added.
-        // The spine column renders whether or not the layer is toggled visible,
-        // so its blocks always need room reserved. Taking a max makes including
-        // it twice harmless.
-        visibleLayers.concat(spineLayer ? [spineLayer] : []).forEach(function (layer) {
-          // Nothing to reserve — the row sizes to its tallest cell via flexbox.
-        });
-
-        stateSlots[state.position] = {
-          entries: entries, total: total, count: entries.length
-        };
+        stateSlots[representativePos] = { entries: entries, total: total, count: entries.length };
       });
 
       // Render header (layer columns)
       var headerHtml = "<div class='sce-layer-header-row'>";
       headerHtml += "<div class='sce-state-header-spacer'>States<div class='sce-col-resizer' data-col-key='state'></div></div>";
+      headerHtml += "<div class='sce-layer-header sce-episode-header' style='width:var(--sce-col-episode,120px);min-width:var(--sce-col-episode,120px);'>Episode<div class='sce-col-resizer' data-col-key='episode'></div></div>";
       // The spine sits immediately right of the states and before chapters:
       // blocks dropped on a state are beats of that state, not a parallel
       // storyline. It is a real layer row (sce_blocks.layer_id requires one) but
@@ -154,107 +611,162 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
       // Build body HTML
       var bodyHtml = "";
 
-      // State rows
-      states.forEach(function (state) {
-        var model = stateSlots[state.position];
-        // model.unscoped is already in px: idea cards are taller than beat cards, so a
-        // per-block multiplier would under-reserve the rows that hold them.
-        // The chapters, scenes and layer columns share the slot-based height: their
-        // unscoped blocks stack under those slots. The spine column has no slots,
-        // so its blocks stand alone. The row has to be tall enough for whichever
-        // column is taller — not both, which would leave the surplus as an empty
-        // band under the chapters.
-        // The row height is no longer computed from a character-count guess — idea
-        // cards are height:auto, so the browser knows the real height and flexbox
-        // sizes the row to the tallest cell. Only the state label needs a floor,
-        // because its purpose line must never spill over the row below.
+      // Group rows (single states and episodes)
+      groups.forEach(function (group) {
+        var isEpisode = group.type === "episode";
+        var representativePos = isEpisode ? group.episode.start_state : group.state.position;
+        var model = stateSlots[representativePos] || { entries: [], total: 0, count: 0 };
+
+        // For episodes, the row represents all merged states. For single
+        // states, just that one state.
+        var rowStates = isEpisode ? group.states : [group.state];
+        var state = isEpisode ? group.states[0] : group.state;
+        var primaryState = state;
+        // For episodes, use the episode's colour for chapters/scenes. For
+        // single states, fall back to the state colour from localStorage.
+        var groupColor = isEpisode ? (group.episode.color || "#3b82f6") : sceStateColor(state);
+
+        // Row height floor from the tallest state label. Idea cards are
+        // height:auto, so flexbox sizes the row to the tallest cell. Only the
+        // state label needs a floor, because its purpose line must never spill
+        // over the row below.
         var rowH = 40 + (state.purpose ? 34 : 0);
+        rowStates.forEach(function (s) {
+          var h = 40 + (s.purpose ? 34 : 0);
+          if (h > rowH) rowH = h;
+        });
 
-        bodyHtml += "<div class='sce-state-row' data-state='" + state.position + "' style='min-height:" + rowH + "px;'>";
+        bodyHtml += "<div class='sce-state-row'";
+        if (isEpisode) bodyHtml += " sce-episode-row";
+        bodyHtml += "' data-state='" + representativePos + "'";
+        if (isEpisode) bodyHtml += " data-episode-id='" + group.episode.id + "'";
+        bodyHtml += " style='min-height:" + rowH + "px;'>";
 
-        // State label (sticky left). Selectable, and accepts story idea and
-        // catalogue drops, which land on the shared spine layer. id is used so
-        // the column can be found again after a re-render without walking the
-        // DOM from an ancestor.
-        var labelSel = Number(_sceState.selectedStateId) === Number(state.id) ? " is-selected" : "";
-        bodyHtml += "<div class='sce-state-label" + labelSel + "' data-state-id='" + state.id + "' data-state-pos='" + state.position + "' role='button' tabindex='0' aria-pressed='" + (labelSel ? "true" : "false") + "'>";
-        bodyHtml += "<div class='sce-state-number'>" + state.position + "</div>";
-        // Colour picker for the state. Sets the colour on every chapter and
-        // scene in this state so they read as one block of the arc.
-        var stateColor = sceStateColor(state);
-        bodyHtml += "<button type='button' class='sce-state-color' data-state-id='" + state.id + "' data-state-pos='" + state.position + "' title='Set colour for chapters and scenes in this state' style='background:" + stateColor + ";'></button>";
-        bodyHtml += "<div class='sce-state-name' data-state-id='" + state.id + "'>" + escapeHtml(state.name) + "</div>";
-        if (state.purpose) {
-          bodyHtml += "<div class='sce-state-purpose'>" + escapeHtml(state.purpose) + "</div>";
+        // State labels column ” stacked for episodes, single for states
+        if (isEpisode) {
+          bodyHtml += "<div class='sce-state-labels-stacked'>";
+          // One shared controls row at the top of the group
+          var epColor = group.episode.color || "#3b82f6";
+          var hasStateBelow = states.some(function (s) { return s.position === group.episode.end_state + 1; });
+          bodyHtml += "<div class='sce-episode-label-header'>";
+          bodyHtml += "<button type='button' class='sce-state-color' data-episode-id='" + group.episode.id + "' data-state-pos='" + group.episode.start_state + "' title='Set episode colour' style='background:" + epColor + ";'></button>";
+          if (hasStateBelow) bodyHtml += "<button type='button' class='sce-state-merge-btn' data-state-pos='" + group.episode.end_state + "' title='Merge with state below'>&#x21C5;</button>";
+          bodyHtml += "</div>";
+          // Individual state labels ” number + name on the same line
+          rowStates.forEach(function (state) {
+            var labelSel = Number(_sceState.selectedStateId) === Number(state.id) ? " is-selected" : "";
+            bodyHtml += "<div class='sce-state-label" + labelSel + "' data-state-id='" + state.id + "' data-state-pos='" + state.position + "' role='button' tabindex='0' aria-pressed='" + (labelSel ? "true" : "false") + "'>";
+            bodyHtml += "<div class='sce-state-label-top'>";
+            bodyHtml += "<div class='sce-state-number'>" + state.position + "</div>";
+            bodyHtml += "<div class='sce-state-name' data-state-id='" + state.id + "'>" + escapeHtml(state.name) + "</div>";
+            bodyHtml += "</div>";
+            if (state.purpose) bodyHtml += "<div class='sce-state-purpose'>" + escapeHtml(state.purpose) + "</div>";
+            bodyHtml += "</div>";
+          });
+          bodyHtml += "</div>";
+        } else {
+          var state = group.state;
+          var labelSel = Number(_sceState.selectedStateId) === Number(state.id) ? " is-selected" : "";
+          var hasStateBelow = states.some(function (s) { return s.position === state.position + 1; });
+          bodyHtml += "<div class='sce-state-label" + labelSel + "' data-state-id='" + state.id + "' data-state-pos='" + state.position + "' role='button' tabindex='0' aria-pressed='" + (labelSel ? "true" : "false") + "'>";
+          bodyHtml += "<div class='sce-state-label-top'>";
+          bodyHtml += "<div class='sce-state-number'>" + state.position + "</div>";
+          bodyHtml += "<div class='sce-state-name' data-state-id='" + state.id + "'>" + escapeHtml(state.name) + "</div>";
+          if (hasStateBelow) bodyHtml += "<button type='button' class='sce-state-merge-btn' data-state-pos='" + state.position + "' title='Merge with state below'>&#x21C5;</button>";
+          var stateColor = sceStateColor(state);
+          bodyHtml += "<button type='button' class='sce-state-color' data-state-id='" + state.id + "' data-state-pos='" + state.position + "' title='Set colour for chapters and scenes in this state' style='background:" + stateColor + ";'></button>";
+          bodyHtml += "</div>";
+          if (state.purpose) bodyHtml += "<div class='sce-state-purpose'>" + escapeHtml(state.purpose) + "</div>";
+          bodyHtml += "</div>";
         }
-        bodyHtml += "<div class='sce-state-drop-hint'>Drop idea here</div>";
-        bodyHtml += "</div>";
 
-        // Spine cell: the state-level beats dropped on the state row. Always
-        // rendered so the column exists before the first drop creates the layer.
-        bodyHtml += "<div class='sce-layer-cell sce-spine-cell' data-layer-id='" + (spineLayer ? spineLayer.id : "") + "' data-state='" + state.position + "' style='width:var(--sce-col-spine,200px);min-width:var(--sce-col-spine,200px);'>";
-        bodyHtml += "<div class='sce-layer-unscoped' data-layer-id='" + (spineLayer ? spineLayer.id : "") + "' data-state='" + state.position + "'></div>";
+        // Episode cell
+        if (isEpisode) {
+          var epColor = group.episode.color || "#3b82f6";
+          var epName = group.episode.name || "Episode";
+          var rangeLabel = "States " + group.episode.start_state + "\u2013" + group.episode.end_state;
+          var epSel = Number(_sceState.selectedEpisodeId) === Number(group.episode.id) ? " is-selected" : "";
+          bodyHtml += "<div class='sce-episode-cell" + epSel + "' data-episode-id='" + group.episode.id + "' style='width:var(--sce-col-episode,120px);min-width:var(--sce-col-episode,120px);background:" + epColor + "22;border-right:1px solid " + epColor + "55;'>";
+          bodyHtml += "<div class='sce-episode-title-row'>";
+          bodyHtml += "<span class='sce-episode-name'>" + escapeHtml(epName) + "</span>";
+          bodyHtml += "<span class='sce-episode-range'>" + escapeHtml(rangeLabel) + "</span>";
+          if (group.episode.start_state !== group.episode.end_state) {
+            bodyHtml += "<button type='button' class='sce-episode-split-btn' data-episode-id='" + group.episode.id + "' title='Split episode'>Split</button>";
+          }
+          bodyHtml += "</div>";
+          if (group.episode.notes) {
+            bodyHtml += "<div class='sce-episode-notes'>" + escapeHtml(String(group.episode.notes).slice(0, 80)) + (String(group.episode.notes).length > 80 ? "..." : "") + "</div>";
+          }
+          bodyHtml += "</div>";
+        } else {
+          bodyHtml += "<div class='sce-episode-cell sce-episode-cell-empty' style='width:var(--sce-col-episode,120px);min-width:var(--sce-col-episode,120px);'></div>";
+        }
+
+        // Spine cell
+        bodyHtml += "<div class='sce-layer-cell sce-spine-cell' data-layer-id='" + (spineLayer ? spineLayer.id : "") + "' data-state='" + representativePos + "' style='width:var(--sce-col-spine,200px);min-width:var(--sce-col-spine,200px);--layer-color:" + (spineLayer && spineLayer.color ? spineLayer.color : '#64748b') + ";'>";
+        bodyHtml += "<div class='sce-layer-unscoped' data-layer-id='" + (spineLayer ? spineLayer.id : "") + "' data-state='" + representativePos + "'></div>";
         bodyHtml += "</div>";
 
         // Chapter cell
         if (!sceGetColHidden("chapters")) {
-        bodyHtml += "<div class='sce-state-cell sce-state-cell-chapters' data-state='" + state.position + "'>";
-        model.entries.forEach(function (entry) {
-          var chapter = entry.chapter;
-          var chColor = sceStateColor(state);
-          var chNum = getChapterNumber(chapter.id);
-          var chH = entry.slots * SLOT_H + ADD_H;
-bodyHtml += "<div class='sce-chapter-block' data-chapter-id='" + chapter.id + "' draggable='true' style='background:" + chColor + "22;border:1px solid " + chColor + "55;border-radius:4px;padding:4px 8px;cursor:grab;'>";
-        bodyHtml += "<div class='sce-chapter-title'><span style='color:" + chColor + "'>Ch" + chNum + "</span> - " + escapeHtml(chapter.title || "Untitled") + "</div>";
-        // Notes on the card face, the same way an idea card shows its
-        // description. Empty chapters say nothing rather than showing a
-        // placeholder that would just be noise.
-        if (String(chapter.notes || "").trim()) {
-          bodyHtml += "<div class='sce-block-desc'>" + escapeHtml(chapter.notes) + "</div>";
-        }
-        bodyHtml += "</div>";
-        });
-bodyHtml += "<button type='button' class='sce-chapter-add sce-chapter-drop-zone' data-state-pos='" + state.position + "' title='Add chapter to state " + state.position + "'>+</button>";
-        bodyHtml += "</div>";
-        }
-
-        // Scene cell — one dedicated group per chapter, aligned to its chapter cell
-        if (!sceGetColHidden("scenes")) {
-        bodyHtml += "<div class='sce-state-cell sce-state-cell-scenes' data-state='" + state.position + "'>";
-        model.entries.forEach(function (entry) {
-          var chapter = entry.chapter;
-          var scenes = entry.scenes;
-          var chColor = sceStateColor(state);
-          var groupH = entry.slots * SLOT_H + ADD_H;
-          bodyHtml += "<div class='sce-scene-group' data-chapter-id='" + chapter.id + "' style='min-height:" + groupH + "px;border-left:2px solid " + chColor + "55;background:" + chColor + "13;'>";
-          if (!scenes.length) {
-            bodyHtml += "<div class='sce-scene-empty' data-chapter-id='" + chapter.id + "'></div>";
-          } else {
-            scenes.forEach(function (scene, si) {
-              bodyHtml += "<div class='sce-scene-block' data-scene-id='" + scene.id + "' data-chapter-id='" + chapter.id + "' draggable='true' style='height:" + (SLOT_H - GAP) + "px;background:" + chColor + "2e;border:1px solid " + chColor + "88;border-radius:4px;padding:4px 8px;cursor:grab;font-size:10px;font-weight:600;color:" + chColor + ";white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'><span style='color:#fff;opacity:0.85'>Sc" + (si + 1) + "</span> <span style='opacity:0.9'>" + escapeHtml(scene.title || "Scene") + "</span></div>";
-            });
-          }
-bodyHtml += "<button type='button' class='sce-scene-add' data-chapter-id='" + chapter.id + "' title='Add scene to " + escapeHtml(chapter.title || "chapter") + "'>+</button>";
-        bodyHtml += "</div>";
-        });
-        bodyHtml += "</div>";
-        }
-
-        // Layer cells — subdivided into the same scene slots as the scene column
-        layerColumns.forEach(function (layer) {
-          bodyHtml += "<div class='sce-layer-cell' data-layer-id='" + layer.id + "' data-state='" + state.position + "' style='width:var(--sce-col-layer,200px);min-width:var(--sce-col-layer,200px);'>";
+          bodyHtml += "<div class='sce-state-cell sce-state-cell-chapters' data-state='" + representativePos + "'>";
           model.entries.forEach(function (entry) {
             var chapter = entry.chapter;
-            var entryColor = sceStateColor(state);
+            var chColor = groupColor;
+            var chNum = getChapterNumber(chapter.id);
+            bodyHtml += "<div class='sce-chapter-block' data-chapter-id='" + chapter.id + "' draggable='true' style='background:" + chColor + "22;border:1px solid " + chColor + "55;border-radius:4px;padding:4px 8px;cursor:grab;'>";
+            bodyHtml += "<div class='sce-chapter-title'><span style='color:" + chColor + "'>Ch" + chNum + "</span> - " + escapeHtml(chapter.title || "Untitled") + "</div>";
+            if (String(chapter.notes || "").trim()) {
+              bodyHtml += "<div class='sce-block-desc'>" + escapeHtml(chapter.notes) + "</div>";
+            }
+            bodyHtml += "</div>";
+          });
+          bodyHtml += "<button type='button' class='sce-chapter-add sce-chapter-drop-zone' data-state-pos='" + representativePos + "' title='Add chapter'>+</button>";
+          bodyHtml += "</div>";
+        }
+
+        // Scene cell
+        if (!sceGetColHidden("scenes")) {
+          bodyHtml += "<div class='sce-state-cell sce-state-cell-scenes' data-state='" + representativePos + "'>";
+          model.entries.forEach(function (entry) {
+            var chapter = entry.chapter;
+            var scenes = entry.scenes;
+            var chColor = groupColor;
+            var groupH = entry.slots * SLOT_H + ADD_H;
+            bodyHtml += "<div class='sce-scene-group' data-chapter-id='" + chapter.id + "' style='min-height:" + groupH + "px;border-left:2px solid " + chColor + "55;background:" + chColor + "13;'>";
+            if (!scenes.length) {
+              bodyHtml += "<div class='sce-scene-empty' data-chapter-id='" + chapter.id + "'></div>";
+            } else {
+              scenes.forEach(function (scene, si) {
+                bodyHtml += "<div class='sce-scene-block' data-scene-id='" + scene.id + "' data-chapter-id='" + chapter.id + "' draggable='true' style='background:" + chColor + "2e;border:1px solid " + chColor + "88;border-radius:4px;padding:4px 8px;cursor:grab;font-size:10px;font-weight:600;color:" + chColor + ";min-height:" + (SLOT_H - GAP) + "px;'>";
+                bodyHtml += "<div class='sce-scene-title'><span style='color:#fff;opacity:0.85'>Sc" + (si + 1) + "</span> <span style='opacity:0.9'>" + escapeHtml(scene.title || "Scene") + "</span></div>";
+                if (String(scene.notes || "").trim()) {
+                  bodyHtml += "<div class='sce-block-desc'>" + escapeHtml(scene.notes) + "</div>";
+                }
+                bodyHtml += "</div>";
+              });
+            }
+            bodyHtml += "<button type='button' class='sce-scene-add' data-chapter-id='" + chapter.id + "' title='Add scene'>+</button>";
+            bodyHtml += "</div>";
+          });
+          bodyHtml += "</div>";
+        }
+
+        // Layer cells
+        layerColumns.forEach(function (layer) {
+          bodyHtml += "<div class='sce-layer-cell' data-layer-id='" + layer.id + "' data-state='" + representativePos + "' style='width:var(--sce-col-layer,200px);min-width:var(--sce-col-layer,200px);--layer-color:" + (layer.color || '#3b82f6') + ";'>";
+          model.entries.forEach(function (entry) {
+            var chapter = entry.chapter;
+            var entryColor = groupColor;
             bodyHtml += "<div class='sce-slot-group' data-chapter-id='" + chapter.id + "' style='background:" + entryColor + "13;'>";
             for (var si = 0; si < entry.slots; si++) {
               var scene = entry.scenes[si];
-              bodyHtml += "<div class='sce-scene-slot' data-layer-id='" + layer.id + "' data-state='" + state.position + "' data-chapter-id='" + chapter.id + "' data-scene-id='" + (scene ? scene.id : "") + "' style='height:" + (SLOT_H - GAP) + "px;'></div>";
+              bodyHtml += "<div class='sce-scene-slot' data-layer-id='" + layer.id + "' data-state='" + representativePos + "' data-chapter-id='" + chapter.id + "' data-scene-id='" + (scene ? scene.id : "") + "' style='min-height:" + (SLOT_H - GAP) + "px;'></div>";
             }
             bodyHtml += "<div class='sce-slot-pad' style='height:" + ADD_H + "px;'></div>";
             bodyHtml += "</div>";
           });
-          bodyHtml += "<div class='sce-layer-unscoped' data-layer-id='" + layer.id + "' data-state='" + state.position + "'></div>";
+          bodyHtml += "<div class='sce-layer-unscoped' data-layer-id='" + layer.id + "' data-state='" + representativePos + "'></div>";
           bodyHtml += "</div>";
         });
 
@@ -269,26 +781,6 @@ bodyHtml += "<button type='button' class='sce-scene-add' data-chapter-id='" + ch
       // Place blocks on the timeline
       renderSCEBlocks();
 
-    // Chapter blocks are height:auto so their notes text can wrap, and scene
-    // groups hold multiple scene cards. They live in separate columns so they
-    // cannot share height naturally — force both to the taller of the two so
-    // each chapter lines up with its scenes.
-    function sceSyncSceneGroupHeights() {
-      document.querySelectorAll(".sce-state-row").forEach(function (row) {
-        var chapters = row.querySelectorAll(".sce-chapter-block");
-        var groups = row.querySelectorAll(".sce-scene-group");
-        for (var i = 0; i < chapters.length && i < groups.length; i++) {
-          // Reset to natural size first so the measurement is accurate.
-          chapters[i].style.minHeight = "";
-          groups[i].style.minHeight = "";
-          var chH = chapters[i].getBoundingClientRect().height;
-          var grH = groups[i].getBoundingClientRect().height;
-          var target = Math.max(chH, grH);
-          chapters[i].style.minHeight = target + "px";
-          groups[i].style.minHeight = target + "px";
-        }
-      });
-    }
     sceSyncSceneGroupHeights();
 
       // Render diagnostic for tracking down layout drift. Off by default;
@@ -316,8 +808,112 @@ bodyHtml += "<button type='button' class='sce-scene-add' data-chapter-id='" + ch
       // misaligned against the new layout.
       if (typeof renderSCEConnections === "function") renderSCEConnections();
     }
+    // Chapter blocks are height:auto so their notes text can wrap, and scene
+    // groups hold multiple scene cards. They live in separate columns so they
+    // cannot share height naturally ” force both to the taller of the two so
+    // each chapter lines up with its scenes.
+    function sceSyncSceneGroupHeights() {
+      // Force a layout flush so text has re-wrapped at the current column
+      // widths before we measure anything.
+      var tl = document.getElementById("sceTimeline");
+      if (tl) void tl.offsetHeight;
 
-    var SCE_COL_DEFAULTS = { state: 120, spine: 200, chapters: 150, scenes: 150 };
+      document.querySelectorAll(".sce-state-row").forEach(function (row) {
+        // Reset ALL min-heights first, then reflow, so we measure natural sizes.
+        row.querySelectorAll(".sce-scene-block, .sce-scene-slot, .sce-slot-group, .sce-chapter-block, .sce-scene-group, .sce-layer-unscoped, .sce-chapter-add, .sce-scene-add").forEach(function (el) {
+          el.style.minHeight = "";
+        });
+        void row.offsetHeight;
+
+        // Phase 1: sync each scene position across ALL columns.
+        // Every .sce-scene-slot and .sce-scene-block with the same
+        // data-scene-id must share the same height.
+        var sceneHeights = {};
+        row.querySelectorAll(".sce-scene-slot").forEach(function (slot) {
+          var sid = slot.getAttribute("data-scene-id") || "none";
+          var h = 0;
+          slot.querySelectorAll(".sce-block").forEach(function (blk) {
+            var bh = blk.getBoundingClientRect().height + 4;
+            if (bh > h) h = bh;
+          });
+          var slotH = slot.getBoundingClientRect().height;
+          if (slotH > h) h = slotH;
+          if (!sceneHeights[sid] || h > sceneHeights[sid]) sceneHeights[sid] = h;
+        });
+        // Also check scene blocks for their natural height.
+        row.querySelectorAll(".sce-scene-block").forEach(function (sb) {
+          var sid = sb.getAttribute("data-scene-id") || "none";
+          var h = sb.getBoundingClientRect().height;
+          if (!sceneHeights[sid] || h > sceneHeights[sid]) sceneHeights[sid] = h;
+        });
+
+        // Apply the tallest height to every element at each scene position.
+        row.querySelectorAll(".sce-scene-slot, .sce-scene-block").forEach(function (el) {
+          var sid = el.getAttribute("data-scene-id") || "none";
+          var h = sceneHeights[sid] || 0;
+          if (h > 0) el.style.minHeight = h + "px";
+        });
+
+        // Phase 2: sync chapter cards and slot groups to their total content.
+        var chapters = row.querySelectorAll(".sce-chapter-block");
+        var groups = row.querySelectorAll(".sce-scene-group");
+        for (var i = 0; i < chapters.length && i < groups.length; i++) {
+          var chapterId = chapters[i].getAttribute("data-chapter-id");
+          chapters[i].style.minHeight = "";
+          groups[i].style.minHeight = "";
+          void chapters[i].offsetHeight;
+
+          // Find the tallest slot-group content for this chapter.
+          var layerMaxH = 0;
+          row.querySelectorAll(".sce-slot-group[data-chapter-id='" + chapterId + "']").forEach(function (sg) {
+            sg.style.minHeight = "";
+            void sg.offsetHeight;
+            var h = sg.scrollHeight;
+            if (h > layerMaxH) layerMaxH = h;
+          });
+
+          var chH = chapters[i].getBoundingClientRect().height;
+          var grH = groups[i].getBoundingClientRect().height;
+          var target = Math.max(chH, grH, layerMaxH);
+          chapters[i].style.minHeight = target + "px";
+          groups[i].style.minHeight = target + "px";
+
+          // Sync the layer slot groups to match.
+          row.querySelectorAll(".sce-slot-group[data-chapter-id='" + chapterId + "']").forEach(function (sg) {
+            sg.style.minHeight = target + "px";
+          });
+        }
+
+        // Phase 3: sync the unscoped blocks at the bottom of the row.
+        // Only sync if there are actual unscoped blocks — empty unscoped
+        // areas have a non-zero scrollHeight from padding/gap that would
+        // add phantom space to the chapter/scene columns.
+        var hasUnscoped = false;
+        row.querySelectorAll(".sce-layer-unscoped").forEach(function (u) {
+          u.style.minHeight = "";
+          if (u.querySelector(".sce-block")) hasUnscoped = true;
+        });
+        if (hasUnscoped) {
+          void row.offsetHeight;
+          var unscopedMax = 0;
+          row.querySelectorAll(".sce-layer-unscoped").forEach(function (u) {
+            var h = u.scrollHeight;
+            if (h > unscopedMax) unscopedMax = h;
+          });
+          if (unscopedMax > 0) {
+            // Only expand unscoped areas that already have blocks — don't
+            // pad empty columns with phantom space.
+            row.querySelectorAll(".sce-layer-unscoped").forEach(function (u) {
+              if (u.querySelector(".sce-block")) {
+                u.style.minHeight = unscopedMax + "px";
+              }
+            });
+          }
+        }
+      });
+    }
+
+    var SCE_COL_DEFAULTS = { state: 150, episode: 130, spine: 200, chapters: 150, scenes: 150 };
     var SCE_COL_LAYER_DEFAULT = 200;
     var SCE_COL_MIN = 70;
 
@@ -337,12 +933,18 @@ function sceSaveColWidth(key, px) {
     try { localStorage.setItem("sce_col_widths", JSON.stringify(widths)); } catch (e) {}
     }
 
-    // Structural column visibility (chapters, scenes). Not database layers —
+    // Structural column visibility (chapters, scenes). Not database layers ”
     // their visibility is stored locally alongside the column widths so they
     // persist across refreshes without a schema change.
-    // The colour for a state's chapters and scenes. Taken from the first chapter
-    // in the state so the picker and the rendered blocks always agree.
+    // The colour for a state's chapters and scenes. Checked in order:
+    // localStorage (survives before chapters exist), then the first chapter
+    // in the state, then the default blue.
     function sceStateColor(state) {
+      var compId = _sceState.composition ? _sceState.composition.id : 0;
+      try {
+        var map = JSON.parse(localStorage.getItem("sceStateColor_" + compId) || "{}");
+        if (map[state.position]) return map[state.position];
+      } catch (e) {}
       var chs = _sceState.chapters.filter(function (c) { return Number(c.start_state) === Number(state.position); });
       return (chs.length && chs[0].color) ? chs[0].color : "#3b82f6";
     }
@@ -379,8 +981,9 @@ function sceSaveColWidth(key, px) {
       var tl = document.getElementById("sceTimeline");
       if (!tl) return;
       var widths = sceGetColWidths();
-      tl.style.setProperty("--sce-col-state", (widths.state || SCE_COL_DEFAULTS.state) + "px");
-      tl.style.setProperty("--sce-col-spine", (widths.spine || SCE_COL_DEFAULTS.spine) + "px");
+tl.style.setProperty("--sce-col-state", (widths.state || SCE_COL_DEFAULTS.state) + "px");
+    tl.style.setProperty("--sce-col-episode", (widths.episode || SCE_COL_DEFAULTS.episode) + "px");
+    tl.style.setProperty("--sce-col-spine", (widths.spine || SCE_COL_DEFAULTS.spine) + "px");
       tl.style.setProperty("--sce-col-chapters", (widths.chapters || SCE_COL_DEFAULTS.chapters) + "px");
       tl.style.setProperty("--sce-col-scenes", (widths.scenes || SCE_COL_DEFAULTS.scenes) + "px");
       tl.querySelectorAll(".sce-layer-cell, .sce-layer-header[data-layer-id]").forEach(function (el) {
@@ -419,6 +1022,10 @@ function sceSaveColWidth(key, px) {
             } else {
               tl.style.setProperty("--sce-col-" + key, w + "px");
             }
+            // Defer sync to after the browser reflows with the new width.
+            requestAnimationFrame(function () {
+              if (typeof sceSyncSceneGroupHeights === "function") sceSyncSceneGroupHeights();
+            });
             if (typeof renderSCEConnections === "function") renderSCEConnections();
           }
 
@@ -430,7 +1037,10 @@ function sceSaveColWidth(key, px) {
             handle.removeEventListener("pointercancel", onUp);
             var finalW = Math.max(SCE_COL_MIN, Math.round(startW + (ev.clientX - startX)));
             sceSaveColWidth(key, finalW);
-            if (typeof renderSCEConnections === "function") renderSCEConnections();
+            requestAnimationFrame(function () {
+              if (typeof sceSyncSceneGroupHeights === "function") sceSyncSceneGroupHeights();
+              if (typeof renderSCEConnections === "function") renderSCEConnections();
+            });
           }
 
           handle.addEventListener("pointermove", onMove);
@@ -441,13 +1051,22 @@ function sceSaveColWidth(key, px) {
     }
 
     function wirePortraitInteractions() {
-      // Wire chapter blocks for drag and click
+      // Wire chapter blocks for drag, click and double-click (inline edit)
       document.querySelectorAll(".sce-chapter-block").forEach(function (block) {
         var chapterId = Number(block.getAttribute("data-chapter-id"));
 
         block.addEventListener("click", function (e) {
           e.stopPropagation();
+          if (block.classList.contains("is-editing")) return;
           selectSCEChapter(chapterId);
+        });
+
+        block.addEventListener("dblclick", function (e) {
+          e.stopPropagation();
+          e.preventDefault();
+          if (block.classList.contains("is-editing")) return;
+          var ch = (_sceState.chapters || []).find(function (c) { return Number(c.id) === chapterId; });
+          if (ch) sceStartInlineEditChapter(block, ch);
         });
 
         block.addEventListener("dragstart", function (e) {
@@ -461,14 +1080,23 @@ function sceSaveColWidth(key, px) {
         });
       });
 
-      // Wire scene blocks for drag and click
+      // Wire scene blocks for drag, click and double-click (inline edit)
       document.querySelectorAll(".sce-scene-block").forEach(function (block) {
         var sceneId = Number(block.getAttribute("data-scene-id"));
         var chapterId = Number(block.getAttribute("data-chapter-id"));
 
         block.addEventListener("click", function (e) {
           e.stopPropagation();
+          if (block.classList.contains("is-editing")) return;
           selectSCEScene(sceneId, chapterId);
+        });
+
+        block.addEventListener("dblclick", function (e) {
+          e.stopPropagation();
+          e.preventDefault();
+          if (block.classList.contains("is-editing")) return;
+          var scene = (sceSceneCache()[chapterId] || []).find(function (s) { return Number(s.id) === sceneId; });
+          if (scene) sceStartInlineEditScene(block, scene, chapterId);
         });
 
         block.addEventListener("dragstart", function (e) {
@@ -640,7 +1268,8 @@ function sceSaveColWidth(key, px) {
         // Select the state. The name is deliberately no longer contenteditable:
         // it looked editable but had no save handler, so edits were silently
         // discarded on the next render. The inspector is the only editor now.
-        label.addEventListener("click", function () {
+        label.addEventListener("click", function (e) {
+          if (e.target.closest(".sce-state-merge-btn") || e.target.closest(".sce-state-color")) return;
           var stateId = Number(label.getAttribute("data-state-id"));
           if (!stateId) return;
           selectSCEState(stateId);
@@ -664,6 +1293,49 @@ var colorBtn = label.querySelector(".sce-state-color");
       });
     }
     });
+
+      // Wire merge/split buttons on state labels
+      document.querySelectorAll(".sce-state-merge-btn").forEach(function (btn) {
+        btn.onmousedown = function (e) {
+          e.stopPropagation();
+          e.preventDefault();
+          e.cancelBubble = true;
+          var statePos = Number(btn.getAttribute("data-state-pos"));
+          sceToggleEpisodeMerge(statePos);
+          return false;
+        };
+        btn.onclick = function (e) {
+          e.stopPropagation();
+          e.preventDefault();
+          return false;
+        };
+      });
+
+      // Wire episode colour buttons (inside .sce-episode-label-header)
+      document.querySelectorAll(".sce-episode-label-header .sce-state-color").forEach(function (btn) {
+        btn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          sceOpenColorModal(btn);
+        });
+      });
+
+      // Wire split buttons on episode cells
+      document.querySelectorAll(".sce-episode-split-btn").forEach(function (btn) {
+        btn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          var episodeId = Number(btn.getAttribute("data-episode-id"));
+          sceOpenSplitModal(episodeId);
+        });
+      });
+
+      // Wire episode cells for selection
+      document.querySelectorAll(".sce-episode-cell[data-episode-id]").forEach(function (cell) {
+        cell.addEventListener("click", function (e) {
+          e.stopPropagation();
+          var episodeId = Number(cell.getAttribute("data-episode-id"));
+          selectSCEEpisode(episodeId);
+        });
+      });
     }
 
     function renderSCEBlocks() {
@@ -680,7 +1352,12 @@ var colorBtn = label.querySelector(".sce-state-color");
           target = document.querySelector('.sce-scene-slot[data-scene-id="' + block.scene_id + '"][data-layer-id="' + block.layer_id + '"]');
         }
         if (!target) {
-          target = document.querySelector('.sce-layer-unscoped[data-state="' + block.start_state + '"][data-layer-id="' + block.layer_id + '"]');
+          // Map block start_state to the episode's representative state if the
+          // block falls within an episode range.
+          var blockState = block.start_state;
+          var blockEpisode = sceEpisodeForState(blockState);
+          if (blockEpisode) blockState = blockEpisode.start_state;
+          target = document.querySelector('.sce-layer-unscoped[data-state="' + blockState + '"][data-layer-id="' + block.layer_id + '"]');
         }
         if (!target) {
           // Blocks are placed by DOM lookup, so a missing target means the block
@@ -699,6 +1376,11 @@ var colorBtn = label.querySelector(".sce-state-color");
         blockEl.setAttribute("data-start", block.start_state);
         blockEl.setAttribute("data-end", block.end_state);
         blockEl.setAttribute("data-scene-id", block.scene_id || "");
+        // Catalogue blocks show their selected colour; other blocks inherit
+        // from the layer via --layer-color on the cell.
+        if (block.source_catalogue_id && typeof sceCatalogueColourFor === "function") {
+          blockEl.style.setProperty("--layer-color", sceCatalogueColourFor(block));
+        }
         blockEl.style.position = "relative";
         blockEl.style.left = "auto";
         var isIdea = sceIsIdeaBlock(block);
@@ -706,59 +1388,234 @@ var colorBtn = label.querySelector(".sce-state-color");
         if (block.scene_id) {
           blockEl.style.height = "100%";
           blockEl.style.marginBottom = "0";
-        } else if (isIdea) {
-          // Auto height: the card grows with its description text. The row
-          // min-height is only a floor — the browser does the rest.
-          blockEl.style.height = "auto";
-          blockEl.style.marginBottom = "2px";
         } else {
-          blockEl.style.height = sceBlockCardHeight(block) + "px";
+          // Auto height so notes on the face can wrap. The row min-height
+          // is only a floor ” the browser does the rest.
+          blockEl.style.height = "auto";
           blockEl.style.marginBottom = "2px";
         }
 
-        var title = block.short_title || "Untitled";
-        var precompIcon = block.precomp_composition_id ? "<span class='sce-block-precomp-icon' title='Has internal timeline'>■</span>" : "";
-        // An idea card carries its description on its face and is edited in the
-        // inspector, so it needs no caret. A beat still opens in place.
-        var hasMore = !isIdea && sceBlockHasTextBeyondTitle(block);
+var title = block.short_title || "Untitled";
+        var precompIcon = block.precomp_composition_id ? "<span class='sce-block-precomp-icon' title='Has internal timeline'>&#9733;</span>" : "";
+        // No expand button ” blocks show notes on their face and are edited
+        // in the inspector, like chapters and scenes.
         // Connections are a chapter-to-chapter concern. Spine blocks are story
         // ideas, so they get no connect node at all.
         var connectNode = isIdea
           ? ""
           : "<div class='sce-block-connect-node' data-block-id='" + block.id + "' title='Drag to connect'></div>";
 
-        var descHtml = isIdea
-          ? "<div class='sce-block-desc'>" + (String(block.description || "").trim()
-            ? escapeHtml(block.description)
-            : "<span class='sce-block-desc-empty'>No description yet</span>") + "</div>"
-          : "";
+        // Show notes on the block face, the same way chapters and scenes do.
+        var blockNotes = String(block.notes || "").trim();
+        var descHtml = blockNotes
+          ? "<div class='sce-block-desc'>" + escapeHtml(blockNotes) + "</div>"
+          : (String(block.description || "").trim()
+            ? "<div class='sce-block-desc'>" + escapeHtml(block.description) + "</div>"
+            : "");
 
-        blockEl.innerHTML = "<div class='sce-block-title'>" + precompIcon + escapeHtml(title) + "</div>" +
-          descHtml +
-          (hasMore ? "<button type='button' class='sce-block-expand' title='Edit this block in place' aria-expanded='false' aria-label='Expand block'>▾</button>" : "") +
-          connectNode;
+        blockEl.innerHTML =
+          "<div class='sce-block-top'>" +
+            "<div class='sce-block-title'>" + precompIcon + escapeHtml(title) + "</div>" +
+            connectNode +
+          "</div>" +
+          descHtml;
 
-        if (isIdea) blockEl.title = "Click to edit in the inspector";
+        if (isIdea) blockEl.title = "Click to edit in the inspector, double-click to edit inline";
 
         // Click to select
         blockEl.addEventListener("click", function (e) {
           e.stopPropagation();
           if (e.target.closest(".sce-block-connect-node")) return;
+          if (blockEl.classList.contains("is-editing")) return;
           selectSCEBlock(block.id);
         });
 
-        var expandBtn = blockEl.querySelector(".sce-block-expand");
-        if (expandBtn) {
-          expandBtn.addEventListener("click", function (e) {
-            // Expanding must not select: the fields are the point, and a
-            // selection redraw would tear the open editor out from under them.
-            e.stopPropagation();
-            e.preventDefault();
-            toggleSCEBlockExpand(blockEl, block);
-          });
-        }
+        // Double-click to enter inline edit mode for title and notes.
+        blockEl.addEventListener("dblclick", function (e) {
+          e.stopPropagation();
+          e.preventDefault();
+          if (blockEl.classList.contains("is-editing")) return;
+          sceStartInlineEdit(blockEl, block);
+        });
 
         target.appendChild(blockEl);
+      });
+    }
+
+    // Inline edit: double-click a block to edit its title and notes in place.
+    // Saves and closes on blur.
+    function sceStartInlineEdit(blockEl, block) {
+      if (blockEl.classList.contains("is-editing")) return;
+      blockEl.classList.add("is-editing");
+
+      var title = block.short_title || "";
+      var notes = String(block.notes || "").trim();
+      if (!notes && String(block.description || "").trim()) notes = block.description;
+
+      // Get the block's layer colour for the inline edit backgrounds.
+      var layerColor = getComputedStyle(blockEl).getPropertyValue("--layer-color").trim() || "#3b82f6";
+
+      blockEl.innerHTML =
+        "<input class='sce-inline-title' type='text' value='" + escapeHtml(title).replace(/'/g, "&#39;") + "' style='background:rgba(0, 0, 0, 0.45);' />" +
+        "<textarea class='sce-inline-notes' rows='3' style='background:" + layerColor + ";'>" + escapeHtml(notes) + "</textarea>";
+
+      var titleInput = blockEl.querySelector(".sce-inline-title");
+      var notesInput = blockEl.querySelector(".sce-inline-notes");
+      // Darken the background slightly for the notes field.
+      notesInput.style.background = "rgba(0, 0, 0, 0.45)";
+      titleInput.focus();
+      titleInput.select();
+
+      var saved = false;
+      function saveAndClose() {
+        if (saved) return;
+        saved = true;
+        document.removeEventListener("mousedown", onDocClick);
+        block.short_title = titleInput.value;
+        block.notes = notesInput.value;
+        saveSCEBlock(JSON.stringify(block));
+        blockEl.classList.remove("is-editing");
+        renderSCETimeline();
+      }
+
+      // Close on outside click.
+      function onDocClick(e) {
+        if (!blockEl.contains(e.target)) saveAndClose();
+      }
+      document.addEventListener("mousedown", onDocClick);
+
+      // Save on blur only when focus leaves the block entirely (not when
+      // tabbing/clicking between title and notes).
+      titleInput.addEventListener("blur", function (e) {
+        if (e.relatedTarget && blockEl.contains(e.relatedTarget)) return;
+        saveAndClose();
+      });
+      notesInput.addEventListener("blur", function (e) {
+        if (e.relatedTarget && blockEl.contains(e.relatedTarget)) return;
+        saveAndClose();
+      });
+      [titleInput, notesInput].forEach(function (el) {
+        el.addEventListener("keydown", function (e) {
+          if (e.key === "Escape") { e.preventDefault(); saveAndClose(); }
+          if (e.key === "Enter" && e.target === titleInput) { e.preventDefault(); notesInput.focus(); }
+          e.stopPropagation();
+        });
+      });
+    }
+
+// Inline edit: double-click a chapter to edit its title and notes in place.
+    function sceStartInlineEditChapter(blockEl, chapter) {
+      if (blockEl.classList.contains("is-editing")) return;
+      blockEl.classList.add("is-editing");
+
+      var chNum = getChapterNumber(chapter.id);
+      var title = chapter.title || "";
+      var notes = String(chapter.notes || "").trim();
+
+      var layerColor = getComputedStyle(blockEl).getPropertyValue("--layer-color").trim() || "#3b82f6";
+
+      blockEl.innerHTML =
+        "<input class='sce-inline-title' type='text' value='" + escapeHtml(title).replace(/'/g, "&#39;") + "' style='background:rgba(0, 0, 0, 0.45);' />" +
+        "<textarea class='sce-inline-notes' rows='2' style='background:" + layerColor + ";'>" + escapeHtml(notes) + "</textarea>";
+
+      var titleInput = blockEl.querySelector(".sce-inline-title");
+      var notesInput = blockEl.querySelector(".sce-inline-notes");
+      notesInput.style.background = "rgba(0, 0, 0, 0.45)";
+      titleInput.focus();
+      titleInput.select();
+
+      var saved = false;
+      function saveAndClose() {
+        if (saved) return;
+        saved = true;
+        document.removeEventListener("mousedown", onDocClick);
+        chapter.title = titleInput.value;
+        chapter.notes = notesInput.value;
+        saveSCEChapter(chapter);
+        blockEl.classList.remove("is-editing");
+        renderSCETimeline();
+      }
+
+      function onDocClick(e) {
+        if (!blockEl.contains(e.target)) saveAndClose();
+      }
+      document.addEventListener("mousedown", onDocClick);
+
+      titleInput.addEventListener("blur", function (e) {
+        if (e.relatedTarget && blockEl.contains(e.relatedTarget)) return;
+        saveAndClose();
+      });
+      notesInput.addEventListener("blur", function (e) {
+        if (e.relatedTarget && blockEl.contains(e.relatedTarget)) return;
+        saveAndClose();
+      });
+      [titleInput, notesInput].forEach(function (el) {
+        el.addEventListener("keydown", function (e) {
+          if (e.key === "Escape") { e.preventDefault(); saveAndClose(); }
+          if (e.key === "Enter" && e.target === titleInput) { e.preventDefault(); notesInput.focus(); }
+          e.stopPropagation();
+        });
+      });
+    }
+
+    // Inline edit: double-click a scene to edit its title and notes in place.
+    function sceStartInlineEditScene(blockEl, scene, chapterId) {
+      if (blockEl.classList.contains("is-editing")) return;
+      blockEl.classList.add("is-editing");
+
+      var title = scene.title || "";
+      var notes = String(scene.notes || "").trim();
+
+      var layerColor = getComputedStyle(blockEl).getPropertyValue("--layer-color").trim() || "#3b82f6";
+
+      blockEl.innerHTML =
+        "<input class='sce-inline-title' type='text' value='" + escapeHtml(title).replace(/'/g, "&#39;") + "' style='background:rgba(0, 0, 0, 0.45);' />" +
+        "<textarea class='sce-inline-notes' rows='2' style='background:" + layerColor + ";'>" + escapeHtml(notes) + "</textarea>";
+
+      var titleInput = blockEl.querySelector(".sce-inline-title");
+      var notesInput = blockEl.querySelector(".sce-inline-notes");
+      notesInput.style.background = "rgba(0, 0, 0, 0.45)";
+      titleInput.focus();
+      titleInput.select();
+
+      var saved = false;
+      function saveAndClose() {
+        if (saved) return;
+        saved = true;
+        document.removeEventListener("mousedown", onDocClick);
+        scene.title = titleInput.value;
+        scene.notes = notesInput.value;
+        supabaseRunner
+          .withSuccessHandler(function () {
+            blockEl.classList.remove("is-editing");
+            loadSCEChaptersAndScenes(function () { renderSCETimeline(); });
+          })
+          .withFailureHandler(function () {
+            blockEl.classList.remove("is-editing");
+            renderSCETimeline();
+          })
+          .sceSaveScene(JSON.stringify(scene));
+      }
+
+      function onDocClick(e) {
+        if (!blockEl.contains(e.target)) saveAndClose();
+      }
+      document.addEventListener("mousedown", onDocClick);
+
+      titleInput.addEventListener("blur", function (e) {
+        if (e.relatedTarget && blockEl.contains(e.relatedTarget)) return;
+        saveAndClose();
+      });
+      notesInput.addEventListener("blur", function (e) {
+        if (e.relatedTarget && blockEl.contains(e.relatedTarget)) return;
+        saveAndClose();
+      });
+      [titleInput, notesInput].forEach(function (el) {
+        el.addEventListener("keydown", function (e) {
+          if (e.key === "Escape") { e.preventDefault(); saveAndClose(); }
+          if (e.key === "Enter" && e.target === titleInput) { e.preventDefault(); notesInput.focus(); }
+          e.stopPropagation();
+        });
       });
     }
 
@@ -878,14 +1735,14 @@ var colorBtn = label.querySelector(".sce-state-color");
         if (existing) existing.remove();
         blockEl.classList.remove("is-expanded");
         blockEl.style.zIndex = "";
-        blockEl.style.height = block.scene_id ? "100%" : (sceIsIdeaBlock(block) ? "auto" : sceBlockCardHeight(block) + "px");
+        blockEl.style.height = block.scene_id ? "100%" : "auto";
       }
 
       var btn = blockEl.querySelector(".sce-block-expand");
       if (btn) {
         var nowOpen = blockEl.classList.contains("is-expanded");
         btn.setAttribute("aria-expanded", nowOpen ? "true" : "false");
-        btn.textContent = nowOpen ? "▴" : "▾";
+        btn.textContent = nowOpen ? "–´" : "–»";
       }
     }
 
@@ -957,6 +1814,13 @@ var colorBtn = label.querySelector(".sce-state-color");
       _sceState.selectedConnectionId = null;
       _sceState.selectedAssetId = null;
       _sceState.selectedStateId = null;
+      _sceState.selectedEpisodeId = null;
+      // Update selection highlights in the DOM.
+      document.querySelectorAll(".sce-chapter-block.is-selected").forEach(function (el) { el.classList.remove("is-selected"); });
+      document.querySelectorAll(".sce-scene-block.is-selected").forEach(function (el) { el.classList.remove("is-selected"); });
+      document.querySelectorAll(".sce-block.is-selected").forEach(function (el) { el.classList.remove("is-selected"); });
+      var chEl = document.querySelector('.sce-chapter-block[data-chapter-id="' + chapterId + '"]');
+      if (chEl) chEl.classList.add("is-selected");
       var chapter = _sceState.chapters.find(function (c) { return Number(c.id) === chapterId; });
       if (chapter) {
         renderSCEInspectorChapter(chapter);
@@ -967,6 +1831,13 @@ var colorBtn = label.querySelector(".sce-state-color");
       _sceState.selectedBlockId = null;
       _sceState.selectedAssetId = null;
       _sceState.selectedStateId = null;
+      _sceState.selectedEpisodeId = null;
+      // Update selection highlights in the DOM.
+      document.querySelectorAll(".sce-chapter-block.is-selected").forEach(function (el) { el.classList.remove("is-selected"); });
+      document.querySelectorAll(".sce-scene-block.is-selected").forEach(function (el) { el.classList.remove("is-selected"); });
+      document.querySelectorAll(".sce-block.is-selected").forEach(function (el) { el.classList.remove("is-selected"); });
+      var scEl = document.querySelector('.sce-scene-block[data-scene-id="' + sceneId + '"]');
+      if (scEl) scEl.classList.add("is-selected");
       var chapter = _sceState.chapters.find(function (c) { return Number(c.id) === chapterId; });
       if (!chapter) return;
       var scenes = sceSceneCache()[chapterId] || [];

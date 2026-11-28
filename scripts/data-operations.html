@@ -1,4 +1,4 @@
-    // --- Images ---
+﻿    // --- Images ---
     _sbDefine('listProjectImagesJsonFromClient', function () {
       return sbClient.from('image_assets').select('*').order('created_at', { ascending: false }).limit(5000)
         .then(function (res) {
@@ -1007,6 +1007,7 @@
         provider: saved.provider || defaults.provider,
         openrouter: {
           model: (saved.openrouter && saved.openrouter.model) || defaults.openrouter.model,
+          apiKey: (saved.openrouter && saved.openrouter.apiKey) || '',
           hasApiKey: !!(saved.openrouter && saved.openrouter.apiKey)
         },
         lmstudio: {
@@ -1195,40 +1196,6 @@
       } catch (e) {
         return Promise.resolve(JSON.stringify({ ok: false, error: e.message || 'callAICompletion failed' }));
       }
-    });
-
-    // --- Book Creator Pockets ---
-    _sbDefine('getBookCreatorPocketsJsonFromClient', function () {
-      return sbClient.from('book_creator_pockets').select('id,category,pocket_key,label,content_text,source_type,source_label,is_active,sort_order,legacy_row_number,updated_at,created_at')
-        .eq('is_active', true).order('category', { ascending: true }).order('sort_order', { ascending: true }).order('pocket_key', { ascending: true }).limit(5000)
-        .then(function (res) {
-          if (res.error) throw res.error;
-          var rows = res.data || [];
-          var pockets = rows.map(function (row) {
-            var category = String(row.category || '').trim();
-            var key = String(row.pocket_key || '').trim();
-            return {
-              category: category,
-              key: key,
-              label: String(row.label || row.pocket_key || '').trim(),
-              text: String(row.content_text || '').trim(),
-              sourceType: String(row.source_type || 'supabase').trim(),
-              sourceLabel: String(row.source_label || row.label || row.pocket_key || 'Supabase').trim(),
-              rowNumber: Number(row.legacy_row_number || row.sort_order || row.id || 0) || null
-            };
-          }).filter(function (p) { return p.category && p.key && p.text; });
-          return JSON.stringify({ ok: true, backend: 'supabase', pockets: pockets });
-        });
-    });
-
-    // --- Story Seed Engine ---
-    _sbDefine('getStorySeedEngineJsonFromClient', function () {
-      return fetch('/data/story_seed_engine.json').then(function (response) {
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        return response.text();
-      }).then(function (text) {
-        return text || JSON.stringify({ ok: true, options: {}, engine: {}, sourceData: {}, rowCount: 0 });
-      });
     });
 
     // --- Override callAppsScriptJson to try Supabase first ---

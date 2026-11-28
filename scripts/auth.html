@@ -1,6 +1,9 @@
 // --- Auth state ---
     var _authUser = null;
     var _authReady = false;
+    // True while the login screen is up (or a session just dropped): the next
+    // sign-in should land the user straight on HOME.
+    var _pendingPostLogin = false;
 
     function _showLoginScreen() {
       var overlay = document.getElementById('authOverlay');
@@ -43,14 +46,23 @@
         _authReady = true;
         if (!_authUser) {
           _showLoginScreen();
+          _pendingPostLogin = true;
         }
         sbClient.auth.onAuthStateChange(function (event, session) {
           _authUser = session ? session.user : null;
           if (_authUser) {
             _hideLoginScreen();
             if (event !== 'TOKEN_REFRESHED' && typeof loadProjects === 'function' && (!appState || !appState.projects || !appState.projects.length)) loadProjects();
+            // Fresh login (or first session after the login screen): land on HOME.
+            // Token refreshes must never move the user off the tab they are on.
+            if (_pendingPostLogin && event !== 'TOKEN_REFRESHED') {
+              _pendingPostLogin = false;
+              if (typeof loadAISettings === "function") loadAISettings();
+              if (typeof initHub === "function") initHub();
+            }
           } else {
             _showLoginScreen();
+            _pendingPostLogin = true;
           }
         });
         return _authUser;

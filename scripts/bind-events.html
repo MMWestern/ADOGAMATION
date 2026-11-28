@@ -1,12 +1,12 @@
     function bindEvents() {
-      [el.mainTabWriting, el.mainTabLifecycle, el.mainTabPlan, el.mainTabSce, el.mainTabWorkspace, el.mainTabPublishing, el.mainTabMarketing, el.mainTabResources, el.mainTabCodex, el.mainTabChat].forEach(function (btn) {
+      [el.mainTabWriting, el.mainTabLifecycle, el.mainTabPlan, el.mainTabSce, el.mainTabWorkspace, el.mainTabCodex, el.mainTabChat].forEach(function (btn) {
         if (!btn) return;
         bindUiOnce(btn, "main-tab-switch", "click", function () {
           switchMainTab(btn.getAttribute("data-main-tab"));
         });
       });
 
-      [el.hubTabHome, el.hubTabStudio, el.hubTabHandbook, el.hubTabInbox, el.hubTabSettings].forEach(function (btn) {
+      [el.hubTabHome, el.hubTabStudio, el.hubTabInbox, el.hubTabPublishing, el.hubTabMarketing, el.hubTabResources].forEach(function (btn) {
         if (!btn) return;
         bindUiOnce(btn, "hub-tab-switch", "click", function () {
           switchHubTab(btn.getAttribute("data-hub-tab"));
@@ -388,6 +388,38 @@
       bindUiOnce(el.writingFormatNormal, "writing-format-normal", "click", function () { applyWritingWorkspaceFormat("formatBlock", "P"); });
       bindUiOnce(el.writingFormatQuote, "writing-format-quote", "click", function () { applyWritingWorkspaceFormat("formatBlock", "BLOCKQUOTE"); });
 
+      if (el.writingFormatImage) {
+        bindUiOnce(el.writingFormatImage, "writing-format-image", "click", function () {
+          if (!el.writingWorkspaceEditor) return;
+          // Remember where the caret was in the editor before the modal steals focus
+          var sel = window.getSelection();
+          appState.writingWorkspace._savedRange = (sel && sel.rangeCount && el.writingWorkspaceEditor.contains(sel.getRangeAt(0).commonAncestorContainer))
+            ? sel.getRangeAt(0).cloneRange()
+            : null;
+          appState.imagePicker.targetMode = "writingEditor";
+          openImagePickerModal("all");
+        });
+      }
+
+      if (el.writingFormatHeaderImage) {
+        bindUiOnce(el.writingFormatHeaderImage, "writing-format-header-image", "click", function () {
+          if (!appState.writingWorkspace || !Array.isArray(appState.writingWorkspace.segments) || !appState.writingWorkspace.segments.length) {
+            setStatus("Load a manuscript with at least one chapter first.", "error");
+            return;
+          }
+          appState.imagePicker.targetMode = "writingHeader";
+          openImagePickerModal("all");
+        });
+      }
+
+      if (el.writingWorkspaceChapterArt) {
+        bindUiOnce(el.writingWorkspaceChapterArt, "writing-chapter-art", "click", function (e) {
+          if (e.target && e.target.classList && e.target.classList.contains("writing-chapter-art-remove")) {
+            removeWritingWorkspaceChapterArt_();
+          }
+        });
+      }
+
       if (el.writingWorkspaceFocusButton) {
         bindUiOnce(el.writingWorkspaceFocusButton, "writing-focus-toggle", "click", function () {
           var next = !document.body.classList.contains("writing-focus-mode");
@@ -396,20 +428,7 @@
         });
       }
 
-      if (el.writingWorkspaceSpellcheckToggle) {
-        bindUiOnce(el.writingWorkspaceSpellcheckToggle, "writing-spellcheck-toggle", "click", toggleWritingWorkspaceSpellcheck);
-      }
-
-      if (el.writingWorkspaceAutocompleteToggle) {
-        bindUiOnce(el.writingWorkspaceAutocompleteToggle, "writing-autocomplete-toggle", "click", toggleWritingWorkspaceAutocomplete);
-      }
-
-      if (el.writingWorkspaceAutocorrectToggle) {
-        bindUiOnce(el.writingWorkspaceAutocorrectToggle, "writing-autocorrect-toggle", "click", toggleWritingWorkspaceAutocorrect);
-      }
-
       if (el.writingWorkspaceEditor) {
-        bindUiOnce(el.writingWorkspaceEditor, "writing-editor-focus", "focus", applyWritingWorkspaceSpellcheck);
         bindUiOnce(el.writingWorkspaceEditor, "writing-editor-input", "input", function () {
           refreshWritingWorkspaceStructureFromEditor();
           scheduleWritingWorkspaceAutoSave();
@@ -425,9 +444,6 @@
         });
       }
 
-      if (el.topbarAITestButton) bindUiOnce(el.topbarAITestButton, "topbar-ai-test", "click", openMarkdownAITestModal);
-      if (el.topbarBookCreatorButton) bindUiOnce(el.topbarBookCreatorButton, "topbar-book-creator", "click", openBookCreatorModal);
-      if (el.topbarStorySeedButton) bindUiOnce(el.topbarStorySeedButton, "topbar-story-seed", "click", openStorySeedModal);
 
       bindUiOnce(el.resourceTreeContainer, "resource-tree-select", "click", function (event) {
         var item = event.target && event.target.closest(".tree-resource");
@@ -658,105 +674,9 @@
         if (typeof saveManager !== "undefined") { saveManager.saveImmediate("projectDetails", { isAutosave: false }); return; }
         saveSelectedProject(false);
       });
-      if (el.markdownBookCreatorButton) {
-        el.markdownBookCreatorButton.addEventListener("click", openBookCreatorModal);
-      }
       if (el.markdownNewChapterButton) {
         el.markdownNewChapterButton.addEventListener("click", createNewDraftChapter);
       }
-      if (el.markdownStorySeedButton) {
-        el.markdownStorySeedButton.addEventListener("click", openStorySeedModal);
-      }
-      if (el.bookCreatorPreviewButton) {
-        el.bookCreatorPreviewButton.addEventListener("click", previewBookCreatorPrompt);
-      }
-      if (el.bookCreatorPreviewExpandButton) {
-        el.bookCreatorPreviewExpandButton.addEventListener("click", toggleBookCreatorPreviewExpanded);
-      }
-      if (el.bookCreatorRefreshPocketsButton) {
-        el.bookCreatorRefreshPocketsButton.addEventListener("click", refreshBookCreatorPocketLibrary);
-      }
-      if (el.bookCreatorRunButton) {
-        el.bookCreatorRunButton.addEventListener("click", runBookCreatorOutlineChain);
-      }
-      if (el.bookCreatorCloseButton) {
-        el.bookCreatorCloseButton.addEventListener("click", closeBookCreatorModal);
-      }
-      if (el.bookCreatorModal) {
-        el.bookCreatorModal.addEventListener("click", function (event) {
-          if (event.target === el.bookCreatorModal) closeBookCreatorModal();
-        });
-      }
-      if (el.storySeedRefreshButton) {
-        el.storySeedRefreshButton.addEventListener("click", refreshStorySeedLibrary);
-      }
-      if (el.storySeedBuildBriefButton) {
-        el.storySeedBuildBriefButton.addEventListener("click", buildStorySeedBrief);
-      }
-      if (el.storySeedGenerateButton) {
-        el.storySeedGenerateButton.addEventListener("click", generateStorySeed);
-      }
-      if (el.storySeedCloseButton) {
-        el.storySeedCloseButton.addEventListener("click", closeStorySeedModal);
-      }
-      if (el.storySeedModal) {
-        el.storySeedModal.addEventListener("click", function (event) {
-          if (event.target === el.storySeedModal) closeStorySeedModal();
-        });
-      }
-      [
-        el.storySeedPrimaryGenre,
-        el.storySeedSecondaryGenre
-      ].forEach(function (node) {
-        if (!node) return;
-        node.addEventListener("change", function () {
-          updateStorySeedDependentSelects(true);
-        });
-      });
-      [
-        el.bookCreatorAutomationType,
-        el.bookCreatorBookType,
-        el.bookCreatorTitle,
-        el.bookCreatorGenre,
-        el.bookCreatorBookSeries,
-        el.bookCreatorVoice,
-        el.bookCreatorKnowledgePack,
-        el.bookCreatorEmotionGraph,
-        el.bookCreatorRenderContract,
-        el.bookCreatorUseExistingOutline,
-        el.bookCreatorUseExistingChapterBreakdown,
-        el.bookCreatorChapterCount,
-        el.bookCreatorBrainDump,
-        el.bookCreatorTemperature,
-        el.bookCreatorStepMaxTokens,
-        el.bookCreatorFinalMaxTokens,
-        el.bookCreatorContextSources
-      ].forEach(function (node) {
-        if (!node) return;
-        node.addEventListener(node.tagName === "SELECT" || node.id === "bookCreatorContextSources" ? "change" : "input", function () {
-          if (node === el.bookCreatorAutomationType) {
-            updateBookCreatorAutomationUi();
-            setBookCreatorOutput(getBookCreatorOutputEmptyText(getSelectedBookCreatorAutomationKey()));
-          }
-          if (node === el.bookCreatorBookType || node === el.bookCreatorBookSeries) {
-            updateBookCreatorChapterCountHint();
-          }
-          if (node === el.bookCreatorVoice) {
-            const nextVoice = String(el.bookCreatorVoice.value || "").trim();
-            const activePockets = getActiveBookCreatorPockets();
-            if (el.bookCreatorKnowledgePack && activePockets.knowledge && activePockets.knowledge[nextVoice]) el.bookCreatorKnowledgePack.value = nextVoice;
-            if (el.bookCreatorEmotionGraph && activePockets.emotionGraphs && activePockets.emotionGraphs[nextVoice]) el.bookCreatorEmotionGraph.value = nextVoice;
-          }
-          if (node === el.bookCreatorUseExistingOutline && el.bookCreatorContextSources) {
-            const outlineInput = el.bookCreatorContextSources.querySelector("input[data-book-creator-context='outline_doc_url']");
-            if (outlineInput && !outlineInput.disabled) outlineInput.checked = String(el.bookCreatorUseExistingOutline.value || "").toLowerCase() === "yes";
-          }
-          updateBookCreatorContextControls();
-          markBookCreatorPreviewStale();
-        });
-      });
-
-
 
       el.workspaceButton.addEventListener("click", function () {
         if (areRequiredProjectLinksFilled()) {
@@ -806,14 +726,6 @@
         });
       }
 
-      if (el.sidebarMenuAiConnections) {
-        el.sidebarMenuAiConnections.addEventListener("click", function () {
-          if (typeof openAISettingsModal === "function") openAISettingsModal();
-          el.sidebarAccountPopover.classList.remove("is-open");
-          el.sidebarAvatarButton.setAttribute("aria-expanded", "false");
-        });
-      }
-
       if (el.sidebarMenuSettings) {
         el.sidebarMenuSettings.addEventListener("click", function () {
           if (typeof openAISettingsModal === "function") openAISettingsModal();
@@ -850,46 +762,7 @@
         });
       }
 
-      if (el.sidebarAiTestButton) {
-        el.sidebarAiTestButton.addEventListener("click", function () {
-          if (typeof openMarkdownAITestModal === "function") openMarkdownAITestModal();
-          el.sidebarAiPopover.classList.remove("is-open");
-          el.sidebarAiButton.setAttribute("aria-expanded", "false");
-        });
-      }
-
-      if (el.sidebarSettingsButton) {
-        el.sidebarSettingsButton.addEventListener("click", function () {
-          if (typeof openSettingsModal === "function") openSettingsModal("tab-ai");
-          el.sidebarAiPopover.classList.remove("is-open");
-          el.sidebarAiButton.setAttribute("aria-expanded", "false");
-        });
-      }
-
-      if (el.sidebarBookCreatorButton) {
-        el.sidebarBookCreatorButton.addEventListener("click", function () {
-          if (typeof openBookCreatorModal === "function") openBookCreatorModal();
-          el.sidebarAiPopover.classList.remove("is-open");
-          el.sidebarAiButton.setAttribute("aria-expanded", "false");
-        });
-      }
-
-      if (el.sidebarStorySeedButton) {
-        el.sidebarStorySeedButton.addEventListener("click", function () {
-          if (typeof openStorySeedModal === "function") openStorySeedModal();
-          el.sidebarAiPopover.classList.remove("is-open");
-          el.sidebarAiButton.setAttribute("aria-expanded", "false");
-        });
-      }
-
-      if (el.sidebarImageGenButton) {
-        el.sidebarImageGenButton.addEventListener("click", function () {
-          if (typeof openImageGeneratorModal === "function") openImageGeneratorModal();
-          el.sidebarAiPopover.classList.remove("is-open");
-          el.sidebarAiButton.setAttribute("aria-expanded", "false");
-        });
-      }
-
+      
       document.addEventListener("click", function (e) {
         if (el.sidebarAccountPopover && el.sidebarAvatarButton) {
           if (el.sidebarAccountPopover.classList.contains("is-open") && !el.sidebarAccountPopover.contains(e.target) && !el.sidebarAvatarButton.contains(e.target)) {
@@ -921,7 +794,7 @@
       if (el.aiLmStudioFetchModelsButton) el.aiLmStudioFetchModelsButton.addEventListener("click", function () { fetchAIModels("lmstudio"); });
       if (el.aiOllamaFetchModelsButton) el.aiOllamaFetchModelsButton.addEventListener("click", function () { fetchAIModels("ollama"); });
       if (el.aiOpencodeFetchModelsButton) el.aiOpencodeFetchModelsButton.addEventListener("click", function () { fetchAIModels("opencode"); });
-      [el.aiOpenRouterModel, el.aiOpencodeModel, el.aiLmStudioModel, el.aiOllamaModel, el.markdownAITestModel].forEach(function (inp) {
+      [el.aiOpenRouterModel, el.aiOpencodeModel, el.aiLmStudioModel, el.aiOllamaModel].forEach(function (inp) {
         if (inp) {
           inp.addEventListener("click", function (e) {
             var wrap = this.closest(".ai-model-field-wrap");
@@ -992,15 +865,6 @@
           return;
         }
 
-
-        if (event.key === "Escape" && el.bookCreatorModal && el.bookCreatorModal.classList.contains("is-open")) {
-          closeBookCreatorModal();
-          return;
-        }
-        if (event.key === "Escape" && el.storySeedModal && el.storySeedModal.classList.contains("is-open")) {
-          closeStorySeedModal();
-          return;
-        }
         if (event.key === "Escape" && el.writingCodexModal && el.writingCodexModal.classList.contains("is-open")) {
           if (el.imagePickerModal && el.imagePickerModal.classList.contains("is-open")) return;
           closeWritingCodexModal();
@@ -1094,9 +958,6 @@
         });
       }
 
-      if (el.generationPromptsButton) el.generationPromptsButton.addEventListener("click", openGenerationPromptsModal);
-      if (el.generationPromptsCloseButton) el.generationPromptsCloseButton.addEventListener("click", closeGenerationPromptsModal);
-      if (el.generationPromptsSaveButton) el.generationPromptsSaveButton.addEventListener("click", saveGenerationPrompts);
       if (el.generationPromptNewButton) el.generationPromptNewButton.addEventListener("click", newGenerationPrompt);
       if (el.generationPromptDeleteButton) el.generationPromptDeleteButton.addEventListener("click", deleteGenerationPrompt);
       if (el.generationPromptChannelSelect) el.generationPromptChannelSelect.addEventListener("change", renderGenerationPromptList);
@@ -1401,7 +1262,7 @@
 
       el.clearFiltersButton.addEventListener("click", clearFilters);
 
-      [el.mainTabWriting, el.mainTabPlan, el.mainTabWorkspace, el.mainTabPublishing, el.mainTabMarketing, el.mainTabResources, el.mainTabCodex, el.mainTabChat].forEach(function (btn) {
+      [el.mainTabWriting, el.mainTabPlan, el.mainTabWorkspace, el.mainTabResources, el.mainTabCodex, el.mainTabChat].forEach(function (btn) {
         if (!btn) return;
         bindUiOnce(btn, "main-tab-switch", "click", function () {
           switchMainTab(btn.getAttribute("data-main-tab"));
@@ -1975,7 +1836,7 @@
           var panel = el.chatHideButton.closest(".chat-panel");
           if (panel) {
             var isCollapsed = panel.classList.toggle("collapsed");
-            el.chatHideButton.textContent = isCollapsed ? "⌄ SHOW" : "⌄ HIDE";
+            el.chatHideButton.textContent = isCollapsed ? "☰ SHOW" : "☰ HIDE";
             if (el.chatContextMenu) el.chatContextMenu.hidden = true;
           }
         });
@@ -2105,10 +1966,11 @@
               el.chatContextButton.textContent = "+ Context";
               el.chatContextMenu.hidden = true;
               if (typeof renderChatContextPills === "function") renderChatContextPills();
+      if (typeof updateChatContextSize === "function") updateChatContextSize();
             } else if (val === "full-novel" || val === "full-outline") {
               appState.chatContext = { type: val, selected: [] };
               var label = item.querySelector(".context-title");
-              el.chatContextButton.textContent = (label ? label.textContent.trim() : val) + " ▾";
+              el.chatContextButton.textContent = (label ? label.textContent.trim() : val) + " »";
               el.chatContextMenu.hidden = true;
               if (typeof renderChatContextPills === "function") renderChatContextPills();
             } else if (val === "acts" || val === "chapters" || val === "scenes" || val === "codex") {
@@ -2215,7 +2077,7 @@
         if (appState.chatContext && appState.chatContext.multi && appState.chatContext.multi[type]) {
           selected = appState.chatContext.multi[type] || [];
         }
-        var html = "<div class='context-back' data-context='back'><span>←</span> Back</div>";
+        var html = "<div class='context-back' data-context='back'><span>⇒</span> Back</div>";
         // Add "Select All" option for codex
         if (type === "codex" && items.length > 0) {
           html += "<div class='context-sub-item context-select-all' data-sub-type='codex-select-all' style='border-bottom:1px solid #2a2a36;font-weight:600;'>" +
@@ -2225,7 +2087,7 @@
         html += items.map(function (item) {
           var checked = selected.indexOf(item.id) !== -1;
           return "<div class='context-sub-item" + (checked ? " is-checked" : "") + "' data-sub-id='" + item.id + "' data-sub-type='" + type + "'>" +
-            "<span class='check'>" + (checked ? "✓" : "") + "</span>" +
+            "<span class='check'>" + (checked ? "☰" : "") + "</span>" +
             "<span>" + escapeHtml(item.label) + "</span></div>";
         }).join("");
         if (!items.length) {
@@ -2277,7 +2139,7 @@
               appState.chatContext = null;
               el.chatContextButton.textContent = "+ Context";
             } else {
-              el.chatContextButton.textContent = "Context (" + totalSelected + " selected) ▾";
+              el.chatContextButton.textContent = "Context (" + totalSelected + " selected) »";
             }
             
             if (typeof renderChatContextPills === "function") renderChatContextPills();
@@ -2293,7 +2155,14 @@
         }
       }
 
-      var homeContent = document.getElementById("hubContentHome");
+                bindUiOnce(document.getElementById("homeLibrarySeriesFilter"), "home-library-series-filter", "change", function () {
+        if (typeof renderHomeDashboard === "function") renderHomeDashboard();
+      });
+      bindUiOnce(document.getElementById("homeLibrarySearch"), "home-library-search", "input", function () {
+            if (typeof renderHomeDashboard === "function") renderHomeDashboard();
+          });
+
+var homeContent = document.getElementById("hubContentHome");
       if (homeContent) {
         homeContent.addEventListener("click", function (e) {
           var btn = e.target.closest("[data-home-action]");
@@ -2301,16 +2170,29 @@
           e.preventDefault();
           var action = btn.getAttribute("data-home-action");
           if (action === "new-project") {
-            switchHubTab("studio");
-            switchMainTab("writing");
-            setTimeout(function () {
+            // Keep the user on the HOME tab; the New Project modal opens over it.
+            if (typeof openNewProjectModal === "function") {
+              openNewProjectModal();
+            } else {
               var nb = document.getElementById("newButton");
               if (nb) nb.click();
-            }, 100);
+            }
           } else if (action === "inbox") {
             switchHubTab("inbox");
-          } else if (action === "handbook") {
-            switchHubTab("handbook");
+          } else if (action === "workspace") {
+            var wsProject = (typeof getSelectedProject === "function" ? getSelectedProject() : null) ||
+              (appState.projects || []).find(function (p) { return Number(p.series_id || 0) > 0; }) || null;
+            if (!wsProject || !Number(wsProject.series_id || 0)) {
+              if (typeof setStatus === "function") setStatus("No series found yet — give a project a series first.", "warn");
+              return;
+            }
+            if (typeof openSeriesWorkspace === "function") {
+              openSeriesWorkspace(Number(wsProject.series_id), wsProject.series || "");
+            }
+          } else if (action === "new-series") {
+            if (typeof openSeriesEditModal === "function") openSeriesEditModal(null);
+          } else if (action === "manage-series") {
+            if (typeof openSeriesManager === "function") openSeriesManager();
           } else if (action === "studio") {
             switchHubTab("studio");
           }
@@ -2379,7 +2261,7 @@
       }
     }
 
-    // ── Idea Notes (INBOX tab) ──
+    // —— Idea Notes (INBOX tab) ——
     (function () {
       var searchTimer = null;
       var searchInput = document.getElementById("ideaNotesSearch");
@@ -2391,14 +2273,17 @@
           }, 300);
         });
       }
-      var selS = document.getElementById("ideaNotesSeriesFilter");
-      if (selS) bindUiOnce(selS, "idea-notes-series-filter", "change", function () {
-        if (typeof renderIdeaNotes === "function") renderIdeaNotes();
-      });
-      var selP = document.getElementById("ideaNotesProjectFilter");
-      if (selP) bindUiOnce(selP, "idea-notes-project-filter", "change", function () {
-        if (typeof renderIdeaNotes === "function") renderIdeaNotes();
-      });
+var selS = document.getElementById("ideaNotesSeriesFilter");
+    if (selS) bindUiOnce(selS, "idea-notes-series-filter", "change", function () {
+      // Series change rebuilds the project dropdown (cascade) then reloads.
+      if (typeof renderIdeaNotes === "function") renderIdeaNotes();
+    });
+    var selP = document.getElementById("ideaNotesProjectFilter");
+    if (selP) bindUiOnce(selP, "idea-notes-project-filter", "change", function () {
+      // Project change only reloads notes — rebuilding the dropdown here
+      // would wipe and recreate the options, losing the selection.
+      if (typeof loadIdeaNotesList === "function") loadIdeaNotesList();
+    });
       document.querySelectorAll(".idea-notes-chip").forEach(function (chip) {
         bindUiOnce(chip, "idea-notes-chip-" + chip.getAttribute("data-filter"), "click", function () {
           document.querySelectorAll(".idea-notes-chip").forEach(function (c) {
@@ -2407,4 +2292,595 @@
           if (typeof renderIdeaNotes === "function") renderIdeaNotes();
         });
       });
+      var resetBtn = document.getElementById("ideaNotesReset");
+      if (resetBtn) bindUiOnce(resetBtn, "idea-notes-reset", "click", function () {
+        var ss = document.getElementById("ideaNotesSeriesFilter");
+        var sp = document.getElementById("ideaNotesProjectFilter");
+        var si = document.getElementById("ideaNotesSearch");
+        if (ss) ss.value = "";
+        if (sp) sp.value = "";
+        if (si) si.value = "";
+        document.querySelectorAll(".idea-notes-chip").forEach(function (c) {
+          c.classList.toggle("is-active", c.getAttribute("data-filter") === "all");
+        });
+        if (typeof renderIdeaNotes === "function") renderIdeaNotes();
+      });
+
+      // IDEABOX sub-tabs: INBOX / SORTED / ARCHIVED
+      document.querySelectorAll(".ideabox-sub-tab").forEach(function (btn) {
+        bindUiOnce(btn, "ideabox-subtab-" + btn.getAttribute("data-tab"), "click", function () {
+          var tab = btn.getAttribute("data-tab");
+          document.querySelectorAll(".ideabox-sub-tab").forEach(function (b) {
+            b.classList.toggle("is-active", b.getAttribute("data-tab") === tab);
+          });
+          document.querySelectorAll(".ideabox-sub-tab-content").forEach(function (panel) {
+            panel.hidden = panel.getAttribute("data-tab-content") !== tab;
+          });
+          if (typeof setIdeaActiveTab === "function") setIdeaActiveTab(tab);
+        });
+      });
+
+      // IDEABOX bulk action bar (inbox -> sorted -> archived triage)
+      bindUiOnce(document.getElementById("ideaBulkInbox"), "idea-bulk-inbox", "click", function () {
+        if (typeof bulkIdeaSetStatus === "function") bulkIdeaSetStatus("inbox");
+      });
+      bindUiOnce(document.getElementById("ideaBulkSorted"), "idea-bulk-sorted", "click", function () {
+        if (typeof bulkIdeaSetStatus === "function") bulkIdeaSetStatus("sorted");
+      });
+      bindUiOnce(document.getElementById("ideaBulkArchive"), "idea-bulk-archive", "click", function () {
+        if (typeof bulkIdeaSetStatus === "function") bulkIdeaSetStatus("archived");
+      });
+      bindUiOnce(document.getElementById("ideaBulkAssign"), "idea-bulk-assign", "click", function () {
+        if (typeof bulkIdeaAssign === "function") bulkIdeaAssign();
+      });
+      bindUiOnce(document.getElementById("ideaBulkDelete"), "idea-bulk-delete", "click", function () {
+        if (typeof bulkIdeaDelete === "function") bulkIdeaDelete();
+      });
+      bindUiOnce(document.getElementById("ideaBulkSeries"), "idea-bulk-series", "change", function () {
+        if (typeof populateIdeaBulkSelects === "function") populateIdeaBulkSelects();
+      });
+
+      // Series Workspace entry point in the project inspector.
+      bindUiOnce(document.getElementById("detailProjectWorkspaceButton"), "detail-project-workspace", "click", function () {
+        var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+        if (!project || !Number(project.rowNumber || 0)) {
+          if (typeof setStatus === "function") setStatus("Select a project first.", "warn");
+          return;
+        }
+        if (typeof openProjectWorkspace === "function") openProjectWorkspace(Number(project.rowNumber));
+      });
+      bindUiOnce(document.getElementById("detailSeriesInspectorButton"), "detail-series-inspector", "click", function () {
+        if (typeof switchToSeriesInspector === "function") switchToSeriesInspector();
+      });
+      bindUiOnce(document.getElementById("detailMoveSeriesButton"), "detail-move-series", "click", function () {
+        if (typeof openMoveSeriesModal === "function") openMoveSeriesModal();
+      });
+      bindUiOnce(document.getElementById("moveSeriesCancelButton"), "move-series-cancel", "click", function () {
+        if (typeof closeMoveSeriesModal === "function") closeMoveSeriesModal();
+      });
+      bindUiOnce(document.getElementById("moveSeriesConfirmButton"), "move-series-confirm", "click", function () {
+        if (typeof confirmMoveSeries === "function") confirmMoveSeries();
+      });
+      bindUiOnce(document.getElementById("moveSeriesModeExisting"), "move-series-mode-existing", "click", function () {
+        if (typeof setMoveSeriesMode === "function") setMoveSeriesMode("existing");
+      });
+      bindUiOnce(document.getElementById("moveSeriesModeNew"), "move-series-mode-new", "click", function () {
+        if (typeof setMoveSeriesMode === "function") setMoveSeriesMode("new");
+      });
+      bindUiOnce(document.getElementById("projectInspectorOpenButton"), "project-inspector-open", "click", function () {
+        if (typeof studioFlowOpen === "function") studioFlowOpen();
+      });
+      bindUiOnce(document.getElementById("studioBackButton"), "studio-back", "click", function () {
+        if (typeof studioFlowBack === "function") studioFlowBack();
+      });
+      bindUiOnce(document.getElementById("detailSeriesWorkspaceButton"), "detail-series-workspace", "click", function () {
+        var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+        if (!project || !Number(project.series_id || 0)) {
+          if (typeof setStatus === "function") setStatus("This project does not have a series yet.", "warn");
+          return;
+        }
+        if (typeof openSeriesWorkspace === "function") {
+          openSeriesWorkspace(Number(project.series_id), project.series || "");
+        }
+      });
+
+      // IDEABOX split handle: drag to resize list/preview columns.
+      var splitHandle = document.getElementById("ideaNotesSplitHandle");
+      var splitEl = document.getElementById("ideaNotesSplit");
+      if (splitHandle && splitEl) {
+        // Restore saved width.
+        try {
+          var savedW = localStorage.getItem("ideaNotesListWidth");
+          if (savedW) splitEl.style.setProperty("--idea-list-w", savedW + "px");
+        } catch (e) {}
+
+        splitHandle.addEventListener("pointerdown", function (e) {
+          e.preventDefault();
+          splitHandle.classList.add("is-active");
+          try { splitHandle.setPointerCapture(e.pointerId); } catch (err) {}
+          var startX = e.clientX;
+          var startW = splitEl.querySelector(".idea-notes-list").getBoundingClientRect().width;
+
+          function onMove(ev) {
+            var w = Math.max(200, Math.min(600, startW + (ev.clientX - startX)));
+            splitEl.style.setProperty("--idea-list-w", w + "px");
+          }
+          function onUp(ev) {
+            splitHandle.classList.remove("is-active");
+            try { splitHandle.releasePointerCapture(ev.pointerId); } catch (err) {}
+            splitHandle.removeEventListener("pointermove", onMove);
+            splitHandle.removeEventListener("pointerup", onUp);
+            splitHandle.removeEventListener("pointercancel", onUp);
+            var finalW = Math.max(200, Math.min(600, startW + (ev.clientX - startX)));
+            try { localStorage.setItem("ideaNotesListWidth", finalW); } catch (e) {}
+          }
+          splitHandle.addEventListener("pointermove", onMove);
+          splitHandle.addEventListener("pointerup", onUp);
+          splitHandle.addEventListener("pointercancel", onUp);
+        });
+      }
     })();
+    // --- New Idea entry modal ---
+    function updateIdeaProjectOptions() {
+      var seriesSel = document.getElementById("newIdeaSeries");
+      var projectSel = document.getElementById("newIdeaProject");
+      if (!projectSel) return;
+      var sid = seriesSel ? seriesSel.value : "";
+      projectSel.innerHTML = "<option value=''>Select project...</option>";
+      var projects = (typeof appState !== "undefined" && appState.projects) ? appState.projects : [];
+      projects.forEach(function (p) {
+        if (sid && String(p.series_id) !== String(sid)) return;
+        var label = p["b#"] ? "Book " + p["b#"] + " \u2013 " + p.title : p.title;
+        projectSel.innerHTML += "<option value='" + p.rowNumber + "'>" + escapeHtml(label) + "</option>";
+      });
+    }
+
+    function openNewIdeaModal() {
+      var modal = document.getElementById("newIdeaModal");
+      if (!modal) return;
+      modal.hidden = false;
+      try {
+        var seriesSel = document.getElementById("newIdeaSeries");
+        if (seriesSel && typeof appState !== "undefined" && appState.seriesMetaById) {
+          seriesSel.innerHTML = "<option value=''>Select series...</option>";
+          Object.keys(appState.seriesMetaById).forEach(function (k) {
+            var s = appState.seriesMetaById[k];
+            seriesSel.innerHTML += "<option value='" + s.id + "'>" + escapeHtml(s.name || "") + "</option>";
+          });
+        }
+        updateIdeaProjectOptions();
+        document.querySelectorAll("#newIdeaCats .idea-entry-cat").forEach(function (b) {
+          b.classList.toggle("is-active", b.getAttribute("data-cat") === "general_idea");
+        });
+        document.getElementById("newIdeaTitle").value = "";
+        document.getElementById("newIdeaContent").value = "";
+      } catch (e) {
+        console.error("[NewIdea] setup error:", e);
+      }
+    }
+
+    // Wire the New Idea button using the standard pattern.
+    bindUiOnce(document.getElementById("newIdeaBtn"), "new-idea-btn", "click", function () {
+      openNewIdeaModal();
+    });
+
+    // Series change filters project dropdown
+    bindUiOnce(document.getElementById("newIdeaSeries"), "new-idea-series", "change", function () {
+      updateIdeaProjectOptions();
+    });
+
+    // Category buttons
+    bindUiOnce(document.getElementById("newIdeaCats"), "new-idea-cats", "click", function (e) {
+      var btn = e.target && e.target.classList && e.target.classList.contains("idea-entry-cat") ? e.target : null;
+      if (!btn) return;
+      document.querySelectorAll("#newIdeaCats .idea-entry-cat").forEach(function (b) { b.classList.remove("is-active"); });
+      btn.classList.add("is-active");
+    });
+
+    // Cancel / click outside
+    bindUiOnce(document.getElementById("newIdeaCancel"), "new-idea-cancel", "click", function () {
+      document.getElementById("newIdeaModal").hidden = true;
+    });
+    bindUiOnce(document.getElementById("newIdeaModal"), "new-idea-overlay", "click", function (e) {
+      if (e.target === e.currentTarget) e.currentTarget.hidden = true;
+    });
+
+    // Save idea
+    bindUiOnce(document.getElementById("newIdeaSave"), "new-idea-save", "click", function () {
+      var content = document.getElementById("newIdeaContent").value;
+      if (!content.trim()) { alert("Please enter a note."); return; }
+      var catBtn = document.querySelector("#newIdeaCats .idea-entry-cat.is-active");
+      var note = {
+        series_id: document.getElementById("newIdeaSeries").value ? Number(document.getElementById("newIdeaSeries").value) : null,
+        project_id: document.getElementById("newIdeaProject").value ? Number(document.getElementById("newIdeaProject").value) : null,
+        category: catBtn ? catBtn.getAttribute("data-cat") : "general_idea",
+        title: document.getElementById("newIdeaTitle").value || null,
+        content: content
+      };
+      supabaseRunner
+        .withSuccessHandler(function () {
+          document.getElementById("newIdeaModal").hidden = true;
+          if (typeof renderIdeaNotes === "function") renderIdeaNotes();
+          else if (typeof rebuildIdeaNotesArt === "function") rebuildIdeaNotesArt();
+        })
+        .withFailureHandler(function (err) {
+          console.error("[IdeaNotes] Failed to save:", err);
+          alert("Failed to save idea.");
+        })
+        .saveIdeaNote(JSON.stringify(note));
+    });
+
+    // --- New Series mini-modal ---
+    bindUiOnce(document.getElementById("newIdeaNewSeries"), "new-series-open", "click", function () {
+      document.getElementById("newSeriesName").value = "";
+      document.getElementById("newSeriesModal").hidden = false;
+    });
+    bindUiOnce(document.getElementById("newSeriesCancel"), "new-series-cancel", "click", function () {
+      document.getElementById("newSeriesModal").hidden = true;
+    });
+    bindUiOnce(document.getElementById("newSeriesModal"), "new-series-overlay", "click", function (e) {
+      if (e.target === e.currentTarget) e.currentTarget.hidden = true;
+    });
+    bindUiOnce(document.getElementById("newSeriesSave"), "new-series-save", "click", function () {
+      var name = document.getElementById("newSeriesName").value.trim();
+      if (!name) { alert("Enter a series name."); return; }
+      supabaseRunner
+        .withSuccessHandler(function (json) {
+          var result = typeof json === "string" ? JSON.parse(json) : json;
+          document.getElementById("newSeriesModal").hidden = true;
+          if (result && result.series) {
+            if (typeof appState !== "undefined") {
+              appState.seriesMetaById = appState.seriesMetaById || {};
+              appState.seriesMetaById[result.series.id] = result.series;
+            }
+            openNewIdeaModal();
+            document.getElementById("newIdeaSeries").value = result.series.id;
+            updateIdeaProjectOptions();
+          }
+        })
+        .withFailureHandler(function (err) {
+          console.error("[IdeaNotes] Failed to create series:", err);
+          alert("Failed to create series.");
+        })
+        .createSeriesJsonFromClient(name, "", "", "", "", "", "");
+    });
+
+    // --- New Project mini-modal ---
+    bindUiOnce(document.getElementById("newIdeaNewProject"), "new-project-open", "click", function () {
+      document.getElementById("newProjectBookNum").value = "";
+      document.getElementById("newProjectTitle").value = "";
+      document.getElementById("newProjectEntryModal").hidden = false;
+    });
+    bindUiOnce(document.getElementById("newProjectEntryCancel"), "new-project-cancel", "click", function () {
+      document.getElementById("newProjectEntryModal").hidden = true;
+    });
+    bindUiOnce(document.getElementById("newProjectEntryModal"), "new-project-overlay", "click", function (e) {
+      if (e.target === e.currentTarget) e.currentTarget.hidden = true;
+    });
+    bindUiOnce(document.getElementById("newProjectEntrySave"), "new-project-save", "click", function () {
+      var bookNum = document.getElementById("newProjectBookNum").value.trim();
+      var title = document.getElementById("newProjectTitle").value.trim();
+      if (!title) { alert("Enter a project title."); return; }
+      var seriesSel = document.getElementById("newIdeaSeries");
+      var seriesId = seriesSel && seriesSel.value ? Number(seriesSel.value) : 0;
+      var seriesName = "";
+      if (seriesId && typeof appState !== "undefined" && appState.seriesMetaById) {
+        var s = appState.seriesMetaById[seriesId];
+        if (s) seriesName = s.name || "";
+      }
+      supabaseRunner
+        .withSuccessHandler(function (json) {
+          var result = typeof json === "string" ? JSON.parse(json) : json;
+          document.getElementById("newProjectEntryModal").hidden = true;
+          if (result && result.id) {
+            supabaseRunner
+              .withSuccessHandler(function (pj) {
+                var pr = typeof pj === "string" ? JSON.parse(pj) : pj;
+                if (typeof appState !== "undefined") {
+                  appState.projects = (pr && pr.rows) ? pr.rows : [];
+                }
+                openNewIdeaModal();
+                if (seriesId) document.getElementById("newIdeaSeries").value = seriesId;
+                updateIdeaProjectOptions();
+                document.getElementById("newIdeaProject").value = result.id;
+              })
+              .withFailureHandler(function () {
+                openNewIdeaModal();
+              })
+              .getProjectsJsonForClient();
+          }
+        })
+        .withFailureHandler(function (err) {
+          console.error("[IdeaNotes] Failed to create project:", err);
+          alert("Failed to create project.");
+        })
+        .createProjectJsonFromClient(JSON.stringify({
+          title: title,
+          'b#': bookNum || null,
+          series: seriesName
+        }));
+    });
+
+    // --- Export modal ---
+    bindUiOnce(document.getElementById("exportContentButton"), "export-open", "click", function () {
+      if (typeof openExportModal === "function") openExportModal();
+      // Close the AI popover
+      var aiPop = document.getElementById("sidebarAiPopover");
+      var aiBtn = document.getElementById("sidebarAiButton");
+      if (aiPop) aiPop.classList.remove("is-open");
+      if (aiBtn) aiBtn.setAttribute("aria-expanded", "false");
+    });
+    bindUiOnce(document.getElementById("exportCancelBtn"), "export-cancel", "click", function () {
+      if (typeof closeExportModal === "function") closeExportModal();
+    });
+    bindUiOnce(document.getElementById("exportGoBtn"), "export-go", "click", function () {
+      if (typeof runExport === "function") runExport();
+    });
+    bindUiOnce(document.getElementById("exportModal"), "export-overlay-close", "click", function (e) {
+      if (e.target === e.currentTarget && typeof closeExportModal === "function") closeExportModal();
+    });
+
+    // --- Book Previewer (device simulation) ---
+    if (el.writingWorkspacePreviewButton) {
+      bindUiOnce(el.writingWorkspacePreviewButton, "writing-preview-open", "click", function () {
+        if (typeof openWritingPreviewer_ === "function") openWritingPreviewer_();
+      });
+    }
+    if (el.previewerCloseButton) {
+      bindUiOnce(el.previewerCloseButton, "previewer-close", "click", function () {
+        if (typeof closeWritingPreviewer_ === "function") closeWritingPreviewer_();
+      });
+    }
+    if (el.previewerModal) {
+      bindUiOnce(el.previewerModal, "previewer-overlay-close", "click", function (e) {
+        if (e.target === e.currentTarget && typeof closeWritingPreviewer_ === "function") closeWritingPreviewer_();
+      });
+    }
+    if (el.previewerPrevChapter) {
+      bindUiOnce(el.previewerPrevChapter, "previewer-prev", "click", function () {
+        if (typeof previewerPrevChapter_ === "function") previewerPrevChapter_();
+      });
+    }
+    if (el.previewerNextChapter) {
+      bindUiOnce(el.previewerNextChapter, "previewer-next", "click", function () {
+        if (typeof previewerNextChapter_ === "function") previewerNextChapter_();
+      });
+    }
+    if (el.previewerDevice) {
+      bindUiOnce(el.previewerDevice, "previewer-device", "change", function () {
+        if (typeof getWritingPreviewerState_ !== "function") return;
+        getWritingPreviewerState_().device = el.previewerDevice.value;
+        renderWritingPreviewer_();
+      });
+    }
+    if (el.previewerFont) {
+      bindUiOnce(el.previewerFont, "previewer-font", "change", function () {
+        if (typeof getWritingPreviewerState_ !== "function") return;
+        getWritingPreviewerState_().font = el.previewerFont.value;
+        renderWritingPreviewer_();
+      });
+    }
+    if (el.previewerTocButton) {
+      bindUiOnce(el.previewerTocButton, "previewer-toc", "click", function () {
+        if (typeof previewerGoToToc_ === "function") previewerGoToToc_();
+      });
+    }
+    if (el.previewerFrontButton) {
+      bindUiOnce(el.previewerFrontButton, "previewer-front", "click", function () {
+        if (typeof previewerGoToFront_ === "function") previewerGoToFront_();
+      });
+    }
+    if (el.previewerPrevChapterJump) {
+      bindUiOnce(el.previewerPrevChapterJump, "previewer-ch-prev", "click", function () {
+        if (typeof previewerJumpChapter_ === "function") previewerJumpChapter_(-1);
+      });
+    }
+    if (el.previewerNextChapterJump) {
+      bindUiOnce(el.previewerNextChapterJump, "previewer-ch-next", "click", function () {
+        if (typeof previewerJumpChapter_ === "function") previewerJumpChapter_(1);
+      });
+    }
+    if (el.previewerFontUp) {
+      bindUiOnce(el.previewerFontUp, "previewer-font-up", "click", function () {
+        if (typeof getWritingPreviewerState_ !== "function") return;
+        setPreviewerFontSize_(getWritingPreviewerState_().fontSizeStep + 1);
+      });
+    }
+    // --- Book setup (copyright page + typography) ---
+    if (el.previewerBookSetupButton) {
+      bindUiOnce(el.previewerBookSetupButton, "book-setup-open", "click", function () {
+        var modal = document.getElementById("bookSetupModal");
+        if (modal && modal.classList.contains("is-open")) {
+          // Toggling off keeps what you see (same as the ×)
+          if (typeof saveBookSetupModal_ === "function") saveBookSetupModal_();
+        } else if (typeof openBookSetupModal_ === "function") {
+          openBookSetupModal_();
+        }
+      });
+    }
+    // --- Print guides overlay (margins/gutter/heads/folios on the page) ---
+    var previewerGuidesBtn = document.getElementById("previewerGuidesBtn");
+    if (previewerGuidesBtn) {
+      bindUiOnce(previewerGuidesBtn, "previewer-guides", "click", function () {
+        if (typeof togglePreviewerGuides_ === "function") togglePreviewerGuides_();
+      });
+    }
+    // --- Two-page spread (facing verso/recto with mirrored gutters) ---
+    var previewerSpreadBtn = document.getElementById("previewerSpreadBtn");
+    if (previewerSpreadBtn) {
+      bindUiOnce(previewerSpreadBtn, "previewer-spread", "click", function () {
+        if (typeof togglePreviewerSpread_ === "function") togglePreviewerSpread_();
+      });
+    }
+    // --- Print hint follows the fields as they are edited ---
+    ["bookSetupPrintTrim", "bookSetupPrintPaper", "bookSetupPrintGutter"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      ["change", "input"].forEach(function (evt) {
+        bindUiOnce(el, "print-hint-" + id + "-" + evt, evt, function () {
+          if (typeof updateBookSetupPrintHint_ === "function") updateBookSetupPrintHint_();
+        });
+      });
+    });
+    if (el.bookSetupCloseButton) {
+      bindUiOnce(el.bookSetupCloseButton, "book-setup-close", "click", function () {
+        // Keep what you see (already applied live) and close
+        if (typeof saveBookSetupModal_ === "function") saveBookSetupModal_();
+      });
+    }
+    if (el.bookSetupCancelBtn) {
+      bindUiOnce(el.bookSetupCancelBtn, "book-setup-cancel", "click", function () {
+        if (typeof cancelBookSetupModal_ === "function") cancelBookSetupModal_();
+      });
+    }
+    if (el.bookSetupSaveBtn) {
+      bindUiOnce(el.bookSetupSaveBtn, "book-setup-save", "click", function () {
+        if (typeof saveBookSetupModal_ === "function") saveBookSetupModal_();
+      });
+    }
+    var bookSetupLogoBtn = document.getElementById("bookSetupLogoButton");
+    if (bookSetupLogoBtn) {
+      bindUiOnce(bookSetupLogoBtn, "book-setup-logo-pick", "click", function () {
+        appState.imagePicker.targetMode = "bookImprint";
+        openImagePickerModal("all");
+      });
+    }
+    var bookSetupLogoRemove = document.getElementById("bookSetupLogoRemove");
+    if (bookSetupLogoRemove) {
+      bindUiOnce(bookSetupLogoRemove, "book-setup-logo-remove", "click", function () {
+        if (typeof setBookImprintLogo_ === "function") setBookImprintLogo_("");
+      });
+    }
+    if (el.bookSetupModal) {
+      // Live preview: every tweak re-flows the book instantly
+      bindUiOnce(el.bookSetupModal, "book-setup-live", "input", function (e) {
+        if (e.target && e.target.tagName && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) {
+          if (typeof applyBookSetupLive_ === "function") applyBookSetupLive_();
+        }
+      });
+      bindUiOnce(el.bookSetupModal, "book-setup-live-change", "change", function (e) {
+        if (e.target && e.target.tagName && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) {
+          if (typeof applyBookSetupLive_ === "function") applyBookSetupLive_();
+        }
+      });
+    }
+    // --- Theme picker (built-in presets + series library) ---
+    var bookThemeSelect = document.getElementById("bookThemeSelect");
+    if (bookThemeSelect) {
+      bindUiOnce(bookThemeSelect, "book-theme-select", "change", function () {
+        var id = bookThemeSelect.value;
+        if (id === "custom") {
+          // Detach the theme but keep the current settings
+          var s = (typeof getBookSettings_ === "function") ? getBookSettings_() : null;
+          if (s) { s.themeId = ""; s.themeName = ""; s.themeVersion = 0; }
+          if (typeof renderBookThemeHint_ === "function") renderBookThemeHint_();
+          return;
+        }
+        if (typeof findBookTheme_ === "function" && typeof applyBookTheme_ === "function") {
+          applyBookTheme_(findBookTheme_(id));
+        }
+      });
+    }
+    var bookThemeSaveAsBtn = document.getElementById("bookThemeSaveAs");
+    if (bookThemeSaveAsBtn) {
+      bindUiOnce(bookThemeSaveAsBtn, "book-theme-save-as", "click", function () {
+        if (typeof saveBookThemeAs_ === "function") saveBookThemeAs_();
+      });
+    }
+    var bookThemeUpdateBtn = document.getElementById("bookThemeUpdate");
+    if (bookThemeUpdateBtn) {
+      bindUiOnce(bookThemeUpdateBtn, "book-theme-update", "click", function () {
+        if (typeof updateBookTheme_ === "function") updateBookTheme_();
+      });
+    }
+    var bookThemeDupBtn = document.getElementById("bookThemeDuplicate");
+    if (bookThemeDupBtn) {
+      bindUiOnce(bookThemeDupBtn, "book-theme-duplicate", "click", function () {
+        if (typeof duplicateBookTheme_ === "function") duplicateBookTheme_();
+      });
+    }
+    var bookThemeDelBtn = document.getElementById("bookThemeDelete");
+    if (bookThemeDelBtn) {
+      bindUiOnce(bookThemeDelBtn, "book-theme-delete", "click", function () {
+        if (typeof deleteBookTheme_ === "function") deleteBookTheme_();
+      });
+    }
+    var bookSetupDc = document.getElementById("bookSetupDropCaps");
+    if (bookSetupDc) {
+      bindUiOnce(bookSetupDc, "book-setup-dropcaps", "change", function () {
+        var sizeRow = document.getElementById("bookSetupDropCapRow");
+        if (sizeRow) sizeRow.style.opacity = bookSetupDc.checked ? "1" : "0.45";
+      });
+    }
+    if (el.previewerFontDown) {
+      bindUiOnce(el.previewerFontDown, "previewer-font-down", "click", function () {
+        if (typeof getWritingPreviewerState_ !== "function") return;
+        setPreviewerFontSize_(getWritingPreviewerState_().fontSizeStep - 1);
+      });
+    }
+    if (el.previewerPage) {
+      // TOC entries jump to the chapter's first page (without scrolling the host app)
+      bindUiOnce(el.previewerPage, "previewer-toc-links", "click", function (e) {
+        var t = e.target;
+        var a = t && t.closest ? t.closest("a[href^='#pvw-']") : null;
+        if (!a) return;
+        e.preventDefault();
+        var sec = document.getElementById(String(a.getAttribute("href") || "").slice(1));
+        if (sec && typeof previewerGoToPageEl_ === "function") previewerGoToPageEl_(sec);
+      });
+      bindUiOnce(el.previewerPage, "previewer-scroll", "scroll", function () {
+        if (typeof updatePreviewerPageLabel_ === "function") updatePreviewerPageLabel_();
+      });
+      bindUiOnce(el.previewerPage, "previewer-wheel", "wheel", function () {
+        if (typeof previewerClearAnchor_ === "function") previewerClearAnchor_();
+      });
+      // Swipe/drag flips the page like a real device
+      var previewerDragX = null;
+      var previewerDragScroll = 0;
+      bindUiOnce(el.previewerPage, "previewer-drag-start", "pointerdown", function (e) {
+        previewerDragX = e.clientX;
+        previewerDragScroll = el.previewerPage.scrollLeft;
+        if (typeof previewerClearAnchor_ === "function") previewerClearAnchor_();
+      });
+      bindUiOnce(el.previewerPage, "previewer-drag-end", "pointerup", function (e) {
+        if (previewerDragX === null) return;
+        var dx = e.clientX - previewerDragX;
+        previewerDragX = null;
+        if (Math.abs(dx) < 40) return; // plain click (e.g. TOC link)
+        // A native pan already scrolled the pages: let the snap-align handle it
+        if (Math.abs(el.previewerPage.scrollLeft - previewerDragScroll) > 8) return;
+        if (dx < 0 && typeof previewerNextChapter_ === "function") previewerNextChapter_();
+        else if (dx > 0 && typeof previewerPrevChapter_ === "function") previewerPrevChapter_();
+      });
+      bindUiOnce(el.previewerPage, "previewer-drag-cancel", "pointercancel", function () {
+        previewerDragX = null;
+      });
+    }
+    bindUiOnce(window, "previewer-resize", "resize", function () {
+      var modal = document.getElementById("previewerModal");
+      if (!modal || !modal.classList.contains("is-open")) return;
+      if (typeof layoutPreviewerPages_ === "function") layoutPreviewerPages_();
+      if (typeof updatePreviewerPageLabel_ === "function") updatePreviewerPageLabel_();
+    });
+    // Reader keyboard: arrow keys flip pages, Esc closes
+    bindUiOnce(document, "previewer-keys", "keydown", function (e) {
+      var modal = document.getElementById("previewerModal");
+      if (!modal || !modal.classList.contains("is-open")) return;
+      var tag = (e.target && e.target.tagName) || "";
+      if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        if (typeof previewerPrevChapter_ === "function") previewerPrevChapter_();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        if (typeof previewerNextChapter_ === "function") previewerNextChapter_();
+      } else if (e.key === "PageUp") {
+        e.preventDefault();
+        if (typeof previewerJumpChapter_ === "function") previewerJumpChapter_(-1);
+      } else if (e.key === "PageDown") {
+        e.preventDefault();
+        if (typeof previewerJumpChapter_ === "function") previewerJumpChapter_(1);
+      } else if (e.key === "Escape") {
+        if (typeof closeWritingPreviewer_ === "function") closeWritingPreviewer_();
+      }
+    });

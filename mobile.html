@@ -263,16 +263,20 @@
       transition: border-color 0.15s;
     }
     .note-card:active { border-color: var(--accent); }
-    .note-card-title {
-      font-size: 15px; font-weight: 600; margin-bottom: 4px;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+.note-card-title {
+    font-size: 15px; font-weight: 600; margin-bottom: 4px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     .note-card-title.is-empty {
-      color: var(--muted); font-style: italic; font-weight: 400;
+    color: var(--muted); font-style: italic; font-weight: 400;
+    }
+    .note-card-location {
+    font-size: 13px; color: var(--text); opacity: 0.85;
+    margin-bottom: 4px;
     }
     .note-card-meta {
-      font-size: 12px; color: var(--muted);
-      display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    font-size: 11px; color: var(--muted);
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
     }
     .note-card-badge {
       display: inline-block; padding: 2px 8px;
@@ -430,6 +434,16 @@
 
     <!-- Saved screen -->
     <div class="screen" id="savedScreen" hidden>
+      <div class="artwork-banner" id="savedArtworkBanner" hidden>
+        <div class="artwork-thumbs">
+          <img class="artwork-thumb" id="savedArtworkSeries" alt="Series" hidden />
+          <img class="artwork-thumb" id="savedArtworkProject" alt="Project" hidden />
+        </div>
+        <div class="artwork-details">
+          <div class="artwork-title" id="savedArtworkTitle"></div>
+          <div class="artwork-subtitle" id="savedArtworkSubtitle"></div>
+        </div>
+      </div>
       <input class="search-bar" id="searchInput" type="search" placeholder="Search notes…" />
       <div style="display:flex;gap:8px;margin-bottom:10px;">
         <select class="field-select" id="filterSeries" style="flex:1;padding:8px 12px;font-size:14px;">
@@ -656,20 +670,20 @@
         });
     }
 
+    // Extract the numeric book number from any format ("1", "Book 1", "#1", etc.).
+    function bookNum(p) {
+      var m = String(p.book_number || "").match(/\d+/);
+      return m ? parseInt(m[0], 10) : Infinity;
+    }
+
     function loadProjects() {
       var seriesId = $('selSeries').value;
-      console.log('[Projects] loadProjects seriesId:', seriesId);
       var q = sb.from('projects').select('id, title, series_id, project_image_url, genre, pen_name, format, book_number').order('title').limit(200);
       if (seriesId) q = q.eq('series_id', Number(seriesId));
       return q.then(function (res) {
         if (res.error) return;
         projectList = (res.data || []).sort(function (a, b) {
-          // book_number is TEXT in the schema, so sort it as a number to get
-          // Book 2 before Book 10 rather than the other way round.
-          var na = parseInt(a.book_number, 10);
-          var nb = parseInt(b.book_number, 10);
-          if (!isNaN(na) && !isNaN(nb)) return na - nb;
-          return (a.title || '').localeCompare(b.title || '');
+          return bookNum(a) - bookNum(b);
         });
         var sel = $('selProject');
         var current = sel.value;
@@ -743,10 +757,7 @@
         .then(function (res) {
           if (res.error) return;
           _allProjects = (res.data || []).sort(function (a, b) {
-            var na = parseInt(a.book_number, 10);
-            var nb = parseInt(b.book_number, 10);
-            if (!isNaN(na) && !isNaN(nb)) return na - nb;
-            return (a.title || '').localeCompare(b.title || '');
+            return bookNum(a) - bookNum(b);
           });
           updateFilterProjectDropdown();
         });
@@ -823,13 +834,13 @@ var location = '';
       }
       if (!location) location = '<span class="note-card-badge badge-inbox">Inbox</span>';
 
-        html += '<div class="note-card" data-note-id="' + note.id + '">';
-        html += '<div class="note-card-title' + (title ? '' : ' is-empty') + '">' + escHtml(title || 'Untitled note') + '</div>';
-        html += '<div class="note-card-meta">';
-        html += '<span class="note-card-badge ' + badgeClass + '">' + escHtml(catLabel) + '</span>';
-        html += '<span>' + location + '</span>';
-        html += '<span>' + date + '</span>';
-        html += '</div>';
+html += '<div class="note-card" data-note-id="' + note.id + '">';
+      html += '<div class="note-card-title' + (title ? '' : ' is-empty') + '">' + escHtml(title || 'Untitled note') + '</div>';
+      if (location) html += '<div class="note-card-location">' + location + '</div>';
+      html += '<div class="note-card-meta">';
+      html += '<span class="note-card-badge ' + badgeClass + '">' + escHtml(catLabel) + '</span>';
+      html += '<span>' + date + '</span>';
+      html += '</div>';
         if (preview) {
           html += '<div class="note-card-preview">' + escHtml(preview) + '</div>';
         }
@@ -970,7 +981,10 @@ var location = '';
       document.querySelectorAll('.tab-btn').forEach(function (btn) {
         btn.classList.toggle('is-active', btn.getAttribute('data-tab') === tab);
       });
-      if (tab === 'saved') loadNotes();
+      if (tab === 'saved') {
+      updateSavedArtworkBanner();
+      loadNotes();
+    }
     }
 
     // ── Utilities ──
@@ -1028,6 +1042,38 @@ var tags = [];
       // Show the card if there's anything to show.
       var hasContent = !seriesImg.hidden || !projectImg.hidden || title.textContent || tags.length;
       $('artworkBanner').hidden = !hasContent;
+    }
+
+    function updateSavedArtworkBanner() {
+      var fsId = $('filterSeries').value;
+      var fpId = $('filterProject').value;
+      var series = fsId ? seriesList.find(function (s) { return String(s.id) === String(fsId); }) : null;
+      var project = fpId ? _allProjects.find(function (p) { return String(p.id) === String(fpId); }) : null;
+
+      var sImg = $('savedArtworkSeries');
+      var pImg = $('savedArtworkProject');
+      sImg.hidden = !(series && series.series_image_url);
+      if (!sImg.hidden) sImg.src = series.series_image_url;
+      pImg.hidden = !(project && project.project_image_url);
+      if (!pImg.hidden) pImg.src = project.project_image_url;
+
+      var title = $('savedArtworkTitle');
+      var subtitle = $('savedArtworkSubtitle');
+      if (project) {
+        title.textContent = project.title || 'Untitled';
+        var sub = series ? series.name : '';
+        if (project.book_number) sub += (sub ? ' · ' : '') + 'Book ' + project.book_number;
+        subtitle.textContent = sub;
+      } else if (series) {
+        title.textContent = series.name;
+        subtitle.textContent = '';
+      } else {
+        title.textContent = '';
+        subtitle.textContent = '';
+      }
+
+      var has = !sImg.hidden || !pImg.hidden || title.textContent;
+      $('savedArtworkBanner').hidden = !has;
     }
 
     function timeAgo(dateStr) {
@@ -1105,9 +1151,13 @@ var tags = [];
     });
     $('filterSeries').addEventListener('change', function () {
       updateFilterProjectDropdown();
+      updateSavedArtworkBanner();
       loadNotes();
     });
-    $('filterProject').addEventListener('change', loadNotes);
+    $('filterProject').addEventListener('change', function () {
+      updateSavedArtworkBanner();
+      loadNotes();
+    });
 
     // Edit modal.
     $('modalClose').addEventListener('click', closeEditModal);

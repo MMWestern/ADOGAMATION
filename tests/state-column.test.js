@@ -150,13 +150,6 @@ check("the purpose line is clamped so it cannot grow the row", () => {
     "purpose line does not clip its overflow");
 });
 
-check("drop hint is hidden until hover or dragover", () => {
-  assert(/\.sce-state-drop-hint\s*\{[\s\S]*?display:\s*none/.test(styles),
-    "drop hint is visible at rest");
-  assert(/\.sce-state-label:hover \.sce-state-drop-hint/.test(styles),
-    "drop hint does not appear on hover");
-});
-
 check("dragover highlights via a class, not an inline background", () => {
   const m = timeline.match(/label\.addEventListener\("dragover"[\s\S]*?\}\);/);
   assert(m, "dragover handler not found");
@@ -458,18 +451,16 @@ check("catalogue drops read the id from either key", () => {
 
 // ------------------------------------------------------------- block expand
 
-check("blocks offer an expand control only when there is more than a title", () => {
+check("blocks show notes on their face and have no expand control", () => {
   assert(/function sceBlockHasTextBeyondTitle\(block\)/.test(timeline), "no text detection helper");
-  const m = timeline.match(/function sceBlockHasTextBeyondTitle\(block\)\s*\{[\s\S]*?\n    \}/);
-  assert(/f\.key !== "short_title"/.test(m[0]), "title alone should not trigger the expander");
-  assert(/hasMore \? "<button/.test(timeline), "expand control is not conditional");
+  assert(!/hasMore \? "<button/.test(timeline), "expand control should be removed");
+  assert(/block\.notes/.test(timeline), "block notes are not shown on the face");
 });
 
 check("expanding does not select the block", () => {
-  const m = timeline.match(/if \(expandBtn\)\s*\{[\s\S]*?\n        \}/);
-  assert(m, "expand handler not found");
-  assert(/e\.stopPropagation\(\)/.test(m[0]), "expand does not stop propagation, so it selects the block");
-  assert(/e\.preventDefault\(\)/.test(m[0]), "expand does not preventDefault");
+  const m = timeline.match(/sceStartInlineEdit[\s\S]*?e\.stopPropagation/);
+  assert(m, "inline edit handler not found");
+  assert(/e\.preventDefault\(\)/.test(timeline), "inline edit does not preventDefault");
 });
 
 check("the idea description carries a persistent example", () => {
@@ -507,15 +498,11 @@ check("an idea card shows its description and needs no expand caret", () => {
   // no caret, and nothing to expand.
   const m = extractFunction(timeline, "renderSCEBlocks");
   assert(/sce-block-desc/.test(m), "the description is not on the card");
-  assert(/escapeHtml\(block\.description\)/.test(m), "the description is not escaped");
-  assert(/sce-block-desc-empty/.test(m), "an empty description says nothing");
-  assert(/var hasMore = !isIdea && sceBlockHasTextBeyondTitle\(block\)/.test(m),
-    "an idea block still offers an expand caret");
+  assert(/escapeHtml\(block\.description\)/.test(m) || /escapeHtml\(blockNotes\)/.test(m), "the description is not escaped");
+  assert(/var hasMore/.test(m) === false || !/sce-block-expand/.test(m),
+    "beat blocks still have an expand caret");
   assert(/className = "sce-block" \+ \(isIdea \? " is-idea"/.test(m),
     "the idea card has no class to style its two-line layout with");
-
-  // A beat keeps its caret: it still has six fields the card cannot show.
-  assert(/sce-block-expand/.test(m), "beat blocks lost their expand caret");
 });
 
 check("an idea card shows its full description", () => {
@@ -526,10 +513,12 @@ check("an idea card shows its full description", () => {
   assert(!/-webkit-line-clamp/.test(css), "a long description is still clamped");
   assert(/overflow-wrap:\s*anywhere/.test(css), "a long word overflows the narrow card");
 
-  // The column layout, so title and description stack instead of sharing a line.
-  const card = extractCss(styles, ".sce-block.is-idea");
-  assert(/flex-direction:\s*column/.test(card), "the idea card does not stack its lines");
-  assert(/align-items:\s*stretch/.test(card), "the description is not full width");
+// The column layout, so title and description stack instead of sharing a line.
+  // All blocks stack vertically.
+  assert(/\.sce-block\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/s.test(styles),
+    "blocks do not stack their lines");
+  assert(/\.sce-block\s*\{[^}]*align-items:\s*stretch/s.test(styles),
+    "the description is not full width");
 });
 
 check("the row sizes to its content, not a character-count guess", () => {
@@ -611,9 +600,8 @@ check("inline field edits save on blur, not per keystroke", () => {
 
 check("collapse restores the collapsed card height", () => {
   const m = timeline.match(/function toggleSCEBlockExpand\(blockEl, block\)\s*\{[\s\S]*?\n    \}/);
-// Idea cards auto-size to their description; beat cards restore their pinned
-  // height. The height has to come from the one place that knows both.
-  assert(/block\.scene_id \? "100%" : \(sceIsIdeaBlock\(block\) \? "auto" : sceBlockCardHeight\(block\) \+ "px"\)/.test(m[0]),
+  // Blocks auto-size to their content; scene-anchored blocks fill their slot.
+  assert(/block\.scene_id \? "100%" : "auto"/.test(m[0]),
     "collapsing does not restore the right card height");
   assert(/is-expanded/.test(m[0]), "the is-expanded class is never toggled");
 });

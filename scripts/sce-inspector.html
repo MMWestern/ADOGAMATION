@@ -1,5 +1,5 @@
     // ============================================================
-    // Story Composition Editor — Inspector Panel
+    // Story Composition Editor ” Inspector Panel
     // ============================================================
 
     // Chapters in the order the grid shows them. getChapterNumber sorts the
@@ -185,6 +185,34 @@
       timeline.scrollTo({ top: top, left: left, behavior: reduce ? "auto" : "smooth" });
     }
 
+    // Auto-resize textareas to fit their content so they're never truncated
+    // when re-opening an inspector.
+    function sceAutoResizeTextarea(ta) {
+      if (!ta || ta.tagName !== "TEXTAREA") return;
+      ta.style.height = "auto";
+      ta.style.height = Math.max(26, ta.scrollHeight) + "px";
+    }
+    function sceAutoResizeAllTextareas(root) {
+      (root || document).querySelectorAll(".sce-inspector-textarea").forEach(sceAutoResizeTextarea);
+    }
+
+    // Auto-resize on typing and on content changes.
+    (function () {
+      var inspector = document.getElementById("sceInspectorContent");
+      if (!inspector) return;
+      // Resize on input as the user types.
+      inspector.addEventListener("input", function (e) {
+        if (e.target.classList && e.target.classList.contains("sce-inspector-textarea")) {
+          sceAutoResizeTextarea(e.target);
+        }
+      });
+      // Resize whenever the inspector content is replaced.
+      var observer = new MutationObserver(function () {
+        sceAutoResizeAllTextareas(inspector);
+      });
+      observer.observe(inspector, { childList: true, subtree: true });
+    })();
+
     function renderSCEInspector() {
       var content = document.getElementById("sceInspectorContent");
       if (!content) return;
@@ -201,6 +229,14 @@
         var state = _sceState.states.find(function (s) { return Number(s.id) === _sceState.selectedStateId; });
         if (state) {
           renderSCEInspectorState(state);
+          return;
+        }
+      }
+
+      if (_sceState.selectedEpisodeId) {
+        var episode = (_sceState.episodes || []).find(function (e) { return Number(e.id) === Number(_sceState.selectedEpisodeId); });
+        if (episode) {
+          renderSCEInspectorEpisode(episode);
           return;
         }
       }
@@ -293,6 +329,60 @@
       }
     }
 
+    function renderSCEInspectorEpisode(episode) {
+      var content = document.getElementById("sceInspectorContent");
+      if (!content) return;
+
+      var chapters = (_sceState.chapters || []).filter(function (ch) {
+        return Number(ch.episode_id) === Number(episode.id);
+      });
+      var states = (_sceState.states || []).filter(function (s) {
+        return s.position >= episode.start_state && s.position <= episode.end_state;
+      });
+
+      var html = "";
+      html += "<div class='sce-inspector-section'>";
+      html += "<div class='sce-inspector-label'>Episode</div>";
+      html += "<input type='text' class='sce-inspector-input' id='sceEpName' value='" + escapeHtml(episode.name || "") + "' placeholder='Episode name' />";
+      html += "</div>";
+
+      html += "<div class='sce-inspector-section'>";
+      html += "<div class='sce-inspector-label'>Range</div>";
+      html += "<div class='sce-inspector-value'>States " + episode.start_state + " \u2013 " + episode.end_state + " (" + states.length + " states)</div>";
+      html += "</div>";
+
+      html += "<div class='sce-inspector-section'>";
+      html += "<div class='sce-inspector-label'>Notes</div>";
+      html += "<textarea class='sce-inspector-textarea' id='sceEpNotes' rows='4' placeholder='Episode notes...'>" + escapeHtml(episode.notes || "") + "</textarea>";
+      html += "</div>";
+
+      html += "<button id='sceEpSave' type='button' class='sce-inspector-btn primary'>Save</button> ";
+      html += "<button id='sceEpSplit' type='button' class='sce-inspector-btn' style='color:#f87171;'>Split Episode</button>";
+
+      content.innerHTML = html;
+
+      var saveBtn = document.getElementById("sceEpSave");
+      if (saveBtn) saveBtn.addEventListener("click", function () {
+        var nameEl = document.getElementById("sceEpName");
+        var notesEl = document.getElementById("sceEpNotes");
+        episode.name = nameEl ? nameEl.value : episode.name;
+        episode.notes = notesEl ? notesEl.value : episode.notes;
+        supabaseRunner
+          .withSuccessHandler(function () {
+            sceReloadAndRender();
+          })
+          .withFailureHandler(function (err) {
+            console.error("[SCE] Failed to save episode:", err);
+          })
+          .sceSaveEpisode(JSON.stringify(episode));
+      });
+
+      var splitBtn = document.getElementById("sceEpSplit");
+      if (splitBtn) splitBtn.addEventListener("click", function () {
+        sceOpenSplitModal(episode.id);
+      });
+    }
+
     function renderSCEInspectorBlock(block) {
       var content = document.getElementById("sceInspectorContent");
       if (!content) return;
@@ -364,8 +454,18 @@
       }
 
       html += "<div class='sce-inspector-section'>";
+      html += "<label class='sce-inspector-label'>Before</label>";
+      html += "<textarea id='sceBlockBefore' class='sce-inspector-textarea' rows='1'>" + escapeHtml(block.before_text || "") + "</textarea>";
+      html += "</div>";
+
+      html += "<div class='sce-inspector-section'>";
       html += "<label class='sce-inspector-label'>What Happens</label>";
       html += "<textarea id='sceBlockWhat' class='sce-inspector-textarea' rows='3'>" + escapeHtml(block.what_happens || "") + "</textarea>";
+      html += "</div>";
+
+      html += "<div class='sce-inspector-section'>";
+      html += "<label class='sce-inspector-label'>After</label>";
+      html += "<textarea id='sceBlockAfter' class='sce-inspector-textarea' rows='1'>" + escapeHtml(block.after_text || "") + "</textarea>";
       html += "</div>";
 
       html += "<div class='sce-inspector-section'>";
@@ -549,7 +649,9 @@
           // never leaves the in-memory block out of step with the database.
           block.short_title = document.getElementById("sceBlockTitle").value;
           block.description = document.getElementById("sceBlockDesc").value;
+          block.before_text = document.getElementById("sceBlockBefore").value;
           block.what_happens = document.getElementById("sceBlockWhat").value;
+          block.after_text = document.getElementById("sceBlockAfter").value;
           block.notes = document.getElementById("sceBlockNotes").value;
 
           if (placementChanged) {
@@ -812,17 +914,6 @@
       html += "<input id='sceChapterTitle' type='text' class='sce-inspector-input' value='" + escapeHtml(chapter.title || "") + "' placeholder='Chapter title...' />";
       html += "</div>";
 
-      // Color picker
-      var chapterColors = ["#3b82f6","#ef4444","#22c55e","#f59e0b","#8b5cf6","#ec4899","#06b6d4","#f97316","#14b8a6","#6366f1","#84cc16","#e11d48","#0ea5e9","#a855f7","#d946ef","#facc15","#fb923c","#2dd4bf","#4ade80","#c084fc"];
-      html += "<div class='sce-inspector-section'>";
-      html += "<label class='sce-inspector-label'>Color</label>";
-      html += "<div id='sceChapterColor' style='display:flex;flex-wrap:wrap;gap:4px;'>";
-      chapterColors.forEach(function (c) {
-        var sel = (chapter.color || '#3b82f6') === c;
-        html += "<div data-color='" + c + "' style='width:18px;height:18px;border-radius:3px;background:" + c + ";cursor:pointer;border:2px solid " + (sel ? '#fff' : 'transparent') + ";box-shadow:0 0 0 1px var(--border);'></div>";
-      });
-      html += "</div></div>";
-
       html += "<div class='sce-inspector-row'>";
       html += "<div class='sce-inspector-section' style='flex:1;'>";
       html += "<label class='sce-inspector-label'>Start State</label>";
@@ -844,7 +935,27 @@
 
       html += "<div class='sce-inspector-section'>";
       html += "<label class='sce-inspector-label'>Notes</label>";
-      html += "<textarea id='sceChapterNotes' class='sce-inspector-textarea' rows='2'>" + escapeHtml(chapter.notes || "") + "</textarea>";
+      html += "<textarea id='sceChapterNotes' class='sce-inspector-textarea' rows='3'>" + escapeHtml(chapter.notes || "") + "</textarea>";
+      html += "</div>";
+
+      html += "<div class='sce-inspector-section'>";
+      html += "<label class='sce-inspector-label'>Before</label>";
+      html += "<textarea id='sceChapterBefore' class='sce-inspector-textarea' rows='1' placeholder='What is the situation before this chapter...'>" + escapeHtml(chapter.before_text || "") + "</textarea>";
+      html += "</div>";
+
+      html += "<div class='sce-inspector-section'>";
+      html += "<label class='sce-inspector-label'>What Happens</label>";
+      html += "<textarea id='sceChapterWhat' class='sce-inspector-textarea' rows='3' placeholder='What happens in this chapter...'>" + escapeHtml(chapter.what_happens || "") + "</textarea>";
+      html += "</div>";
+
+      html += "<div class='sce-inspector-section'>";
+      html += "<label class='sce-inspector-label'>After</label>";
+      html += "<textarea id='sceChapterAfter' class='sce-inspector-textarea' rows='1' placeholder='What changed after this chapter...'>" + escapeHtml(chapter.after_text || "") + "</textarea>";
+      html += "</div>";
+
+      html += "<div class='sce-inspector-section'>";
+      html += "<label class='sce-inspector-label'>Next</label>";
+      html += "<textarea id='sceChapterNext' class='sce-inspector-textarea' rows='1' placeholder='What happens next...'>" + escapeHtml(chapter.next_text || "") + "</textarea>";
       html += "</div>";
 
       // Scenes list
@@ -861,23 +972,6 @@
 
       content.innerHTML = html;
 
-      // Wire color picker
-      var colorPicker = document.getElementById("sceChapterColor");
-      if (colorPicker) {
-        colorPicker.addEventListener("click", function (e) {
-          var swatch = e.target.closest("[data-color]");
-          if (!swatch) return;
-          if (sceMutationBlocked("chapter colour")) return;
-          chapter.color = swatch.getAttribute("data-color");
-          // Update selection visual
-          colorPicker.querySelectorAll("[data-color]").forEach(function (el) {
-            el.style.borderColor = el.getAttribute("data-color") === chapter.color ? "#fff" : "transparent";
-          });
-          saveSCEChapter(chapter);
-          renderSCETimeline();
-        });
-      }
-
       // Load scenes
       loadSCEChapterScenes(chapter.id);
 
@@ -889,6 +983,10 @@
           chapter.title = document.getElementById("sceChapterTitle").value;
           chapter.start_state = Number(document.getElementById("sceChapterStart").value);
           chapter.end_state = Number(document.getElementById("sceChapterEnd").value);
+          chapter.before_text = document.getElementById("sceChapterBefore").value;
+          chapter.what_happens = document.getElementById("sceChapterWhat").value;
+          chapter.after_text = document.getElementById("sceChapterAfter").value;
+          chapter.next_text = document.getElementById("sceChapterNext").value;
           chapter.notes = document.getElementById("sceChapterNotes").value;
           saveSCEChapter(chapter);
           renderSCETimeline();
@@ -1002,23 +1100,28 @@
       html += "</div>";
 
       html += "<div class='sce-inspector-section'>";
+      html += "<label class='sce-inspector-label'>Notes</label>";
+      html += "<textarea id='sceSceneNotes' class='sce-inspector-textarea' rows='2' placeholder='Notes for this scene...'>" + escapeHtml(scene.notes || "") + "</textarea>";
+      html += "</div>";
+
+      html += "<div class='sce-inspector-section'>";
       html += "<label class='sce-inspector-label'>Before</label>";
-      html += "<textarea id='sceSceneBefore' class='sce-inspector-textarea' rows='2' placeholder='What is the situation before this scene...'>" + escapeHtml(scene.before_text || "") + "</textarea>";
+      html += "<textarea id='sceSceneBefore' class='sce-inspector-textarea' rows='1' placeholder='What is the situation before this scene...'>" + escapeHtml(scene.before_text || "") + "</textarea>";
       html += "</div>";
 
       html += "<div class='sce-inspector-section'>";
       html += "<label class='sce-inspector-label'>What Happens</label>";
-      html += "<textarea id='sceSceneWhat' class='sce-inspector-textarea' rows='2' placeholder='What happens in this scene...'>" + escapeHtml(scene.what_happens || "") + "</textarea>";
+      html += "<textarea id='sceSceneWhat' class='sce-inspector-textarea' rows='1' placeholder='What happens in this scene...'>" + escapeHtml(scene.what_happens || "") + "</textarea>";
       html += "</div>";
 
       html += "<div class='sce-inspector-section'>";
       html += "<label class='sce-inspector-label'>After</label>";
-      html += "<textarea id='sceSceneAfter' class='sce-inspector-textarea' rows='2' placeholder='What changed after this scene...'>" + escapeHtml(scene.after_text || "") + "</textarea>";
+      html += "<textarea id='sceSceneAfter' class='sce-inspector-textarea' rows='1' placeholder='What changed after this scene...'>" + escapeHtml(scene.after_text || "") + "</textarea>";
       html += "</div>";
 
       html += "<div class='sce-inspector-section'>";
       html += "<label class='sce-inspector-label'>Next</label>";
-      html += "<textarea id='sceSceneNext' class='sce-inspector-textarea' rows='2' placeholder='What happens next...'>" + escapeHtml(scene.next_text || "") + "</textarea>";
+      html += "<textarea id='sceSceneNext' class='sce-inspector-textarea' rows='1' placeholder='What happens next...'>" + escapeHtml(scene.next_text || "") + "</textarea>";
       html += "</div>";
 
       html += "<div class='sce-inspector-actions'>";
@@ -1047,10 +1150,11 @@
           scene.what_happens = document.getElementById("sceSceneWhat").value;
           scene.after_text = document.getElementById("sceSceneAfter").value;
           scene.next_text = document.getElementById("sceSceneNext").value;
+          scene.notes = document.getElementById("sceSceneNotes").value;
           supabaseRunner
             .withSuccessHandler(function () {
-              var chapter = _sceState.chapters.find(function (c) { return Number(c.id) === chapterId; });
-              if (chapter) renderSCEInspectorChapter(chapter);
+              // Stay on the scene inspector after saving.
+              renderSCEInspectorScene(scene, chapterId);
               renderSCETimeline();
             })
             .withFailureHandler(function (err) {

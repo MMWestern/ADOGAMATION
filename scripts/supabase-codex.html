@@ -21,6 +21,8 @@
       if (f.project_id === null) q = q.is('project_id', null);
       else if (f.project_id) q = q.eq('project_id', f.project_id);
       if (f.category) q = q.eq('category', f.category);
+      if (f.status) q = q.eq('status', f.status);
+      if (Array.isArray(f.status_in) && f.status_in.length) q = q.in('status', f.status_in);
       if (f.search) {
         q = q.or('title.ilike.%' + f.search + '%,content.ilike.%' + f.search + '%');
       }
@@ -60,6 +62,7 @@
           title: note.title || null,
           content: note.content
         };
+        if (note.status) updates.status = note.status;
         return sbClient.from('idea_notes')
           .update(updates)
           .eq('id', note.id)
@@ -76,6 +79,7 @@
         character_id: note.character_id || null,
         category: note.category || 'general_idea',
         title: note.title || null,
+        status: note.status || (note.project_id ? 'sorted' : 'inbox'),
         original_content: note.content,
         content: note.content
       };
@@ -97,6 +101,35 @@
         .then(function (res) {
           if (res.error) throw res.error;
           return JSON.stringify({ ok: true });
+        });
+    });
+
+    // Bulk triage update for IDEABOX: patch status / series / project / category
+    // for many notes in one call. Used by the bulk action bar and quick actions.
+    _sbDefine('bulkUpdateIdeaNotes', function (idsJson, patchJson) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var ids = [];
+      var patch = {};
+      try { ids = JSON.parse(idsJson || "[]"); } catch (e) {}
+      try { patch = JSON.parse(patchJson || "{}"); } catch (e) {}
+      if (!Array.isArray(ids) || !ids.length) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "No notes selected" }));
+      }
+      var updates = {};
+      if (patch.status) updates.status = patch.status;
+      if (Object.prototype.hasOwnProperty.call(patch, 'series_id')) updates.series_id = patch.series_id || null;
+      if (Object.prototype.hasOwnProperty.call(patch, 'project_id')) updates.project_id = patch.project_id || null;
+      if (patch.category) updates.category = patch.category;
+      if (!Object.keys(updates).length) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "Nothing to update" }));
+      }
+      return sbClient.from('idea_notes')
+        .update(updates)
+        .in('id', ids)
+        .select('id')
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, updated: (res.data || []).length });
         });
     });
 
@@ -1788,7 +1821,12 @@
         end_state: Number(parsed.end_state || 1),
         sort_order: Number(parsed.sort_order || 0),
         notes: parsed.notes ? String(parsed.notes).trim() : null,
-        color: parsed.color || null
+        color: parsed.color || null,
+        episode_id: parsed.episode_id != null && String(parsed.episode_id).trim() !== '' ? Number(parsed.episode_id) : null,
+        before_text: parsed.before_text ? String(parsed.before_text).trim() : null,
+        what_happens: parsed.what_happens ? String(parsed.what_happens).trim() : null,
+        after_text: parsed.after_text ? String(parsed.after_text).trim() : null,
+        next_text: parsed.next_text ? String(parsed.next_text).trim() : null
       };
       if (chapterId) payload.id = chapterId;
       // Upsert rather than update: a plain update() against a row that no
@@ -1843,6 +1881,43 @@
       var safeId = Number(sceneId || 0);
       if (!safeId) throw new Error('Scene id is required.');
       return sbClient.from('sce_scenes').delete().eq('id', safeId)
+        .then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true }); });
+    });
+
+    // --- Episodes ---
+
+    _sbDefine('sceGetEpisodes', function (compositionId) {
+      var safeId = Number(compositionId || 0);
+      if (!safeId) throw new Error('Composition id is required.');
+      return sbClient.from('sce_episodes').select('*').eq('composition_id', safeId).order('start_state')
+        .then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true, episodes: res.data || [] }); });
+    });
+
+    _sbDefine('sceSaveEpisode', function (episodeJson) {
+      var parsed = typeof episodeJson === 'string' ? JSON.parse(episodeJson) : (episodeJson || {});
+      var episodeId = Number(parsed.id || 0);
+      var payload = {
+        composition_id: Number(parsed.composition_id || 0),
+        start_state: Number(parsed.start_state || 1),
+        end_state: Number(parsed.end_state || 1),
+        name: String(parsed.name || 'Episode').trim(),
+        color: parsed.color || '#3b82f6',
+        notes: parsed.notes ? String(parsed.notes).trim() : null
+      };
+      if (episodeId) payload.id = episodeId;
+      var op = episodeId ? sbClient.from('sce_episodes').upsert(payload).select().single()
+        : sbClient.from('sce_episodes').insert([payload]).select().single();
+      return op.then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true, episode: res.data }); });
+    });
+
+    _sbDefine('sceDeleteEpisode', function (episodeId) {
+      var safeId = Number(episodeId || 0);
+      if (!safeId) throw new Error('Episode id is required.');
+      // Unlink chapters first so they fall back to their start_state row.
+      return sbClient.from('sce_chapters').update({ episode_id: null }).eq('episode_id', safeId)
+        .then(function () {
+          return sbClient.from('sce_episodes').delete().eq('id', safeId);
+        })
         .then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true }); });
     });
 

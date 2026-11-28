@@ -23,10 +23,17 @@
         });
     });
 
-    var SUPABASE_SERIES_META_SELECT = ["id", "name", "summary", "series_image_url", "genre", "pen_name", "format", "codex_template"];
+    var SUPABASE_SERIES_META_SELECT = ["id", "name", "summary", "series_image_url", "genre", "pen_name", "format", "codex_template", "themes"];
 
     _sbDefine('getSupabaseSeriesMetaJsonFromClient', function () {
       return sbClient.from('series').select(SUPABASE_SERIES_META_SELECT.join(',')).limit(500)
+        .then(function (res) {
+          if (res.error) {
+            // themes column may not be migrated yet - retry without it
+            return sbClient.from('series').select(SUPABASE_SERIES_META_SELECT.slice(0, -1).join(',')).limit(500);
+          }
+          return res;
+        })
         .then(function (res) {
           if (res.error) throw res.error;
           return JSON.stringify({ ok: true, rows: res.data || [] });
@@ -39,6 +46,89 @@
         .then(function (res) {
           if (res.error) throw res.error;
           return JSON.stringify({ ok: true });
+        });
+    });
+
+    // Move a project into another series. Series-specific fields on the project
+    // (author name, genre, format) are overwritten with the target series values;
+    // the book number is left untouched.
+    _sbDefine('moveProjectToSeriesJsonFromClient', function (projectId, seriesId) {
+      var pid = Number(projectId || 0);
+      var sid = Number(seriesId || 0);
+      if (!pid || !sid) return JSON.stringify({ ok: false, error: 'moveProjectToSeriesJsonFromClient requires projectId and seriesId.' });
+      return sbClient.from('series').select('id,name,pen_name,genre,format,summary,series_image_url').eq('id', sid).maybeSingle()
+        .then(function (res) {
+          if (res.error) throw res.error;
+          var series = res.data;
+          if (!series) throw new Error('Target series not found.');
+          var patch = {
+            series_id: sid,
+            pen_name: String(series.pen_name || '').trim(),
+            genre: String(series.genre || '').trim(),
+            format: String(series.format || '').trim()
+          };
+          return sbClient.from('projects').update(patch).eq('id', pid)
+            .then(function (upd) {
+              if (upd.error) throw upd.error;
+              return JSON.stringify({
+                ok: true,
+                seriesId: sid,
+                seriesName: String(series.name || '').trim(),
+                seriesSummary: String(series.summary || '').trim(),
+                seriesImageUrl: String(series.series_image_url || '').trim(),
+                pen_name: patch.pen_name,
+                genre: patch.genre,
+                format: patch.format
+              });
+            });
+        });
+    });
+
+    // Create a new series and move a project into it in one step. The new series
+    // takes the given name/author/genre/format/codex template, and the project's
+    // series-specific fields are copied from it; the book number is untouched.
+    _sbDefine('createSeriesAndMoveProjectJsonFromClient', function (projectId, seriesJson) {
+      var pid = Number(projectId || 0);
+      var payload = typeof seriesJson === 'string' ? JSON.parse(seriesJson) : (seriesJson || {});
+      var name = String(payload.name || '').trim();
+      if (!pid || !name) return JSON.stringify({ ok: false, error: 'createSeriesAndMoveProjectJsonFromClient requires projectId and a series name.' });
+      return sbClient.from('series').select('id').eq('name', name).limit(1)
+        .then(function (res) {
+          if (res.error) throw res.error;
+          if ((res.data || []).length) throw new Error('A series named "' + name + '" already exists.');
+          var row = {
+            name: name,
+            pen_name: String(payload.pen_name || '').trim(),
+            genre: String(payload.genre || '').trim(),
+            format: String(payload.format || '').trim(),
+            codex_template: String(payload.codex_template || 'standard_fantasy').trim()
+          };
+          return sbClient.from('series').insert(row).select('id,name,pen_name,genre,format,summary,series_image_url,codex_template').single()
+            .then(function (ins) {
+              if (ins.error) throw ins.error;
+              var series = ins.data || {};
+              var patch = {
+                series_id: Number(series.id),
+                pen_name: String(series.pen_name || '').trim(),
+                genre: String(series.genre || '').trim(),
+                format: String(series.format || '').trim()
+              };
+              return sbClient.from('projects').update(patch).eq('id', pid)
+                .then(function (upd) {
+                  if (upd.error) throw upd.error;
+                  return JSON.stringify({
+                    ok: true,
+                    created: true,
+                    seriesId: Number(series.id),
+                    seriesName: String(series.name || '').trim(),
+                    seriesSummary: String(series.summary || '').trim(),
+                    seriesImageUrl: String(series.series_image_url || '').trim(),
+                    pen_name: patch.pen_name,
+                    genre: patch.genre,
+                    format: patch.format
+                  });
+                });
+            });
         });
     });
 
@@ -59,7 +149,7 @@
       var payload = JSON.parse(payloadJson);
       var record = {
         title: payload.title,
-        book_number: payload['b#'],
+        book_number: payload['b#'] != null && String(payload['b#']).trim() !== '' ? payload['b#'] : null,
         pen_name: payload.pen_name,
         genre: payload.genre,
         format: payload.format,
@@ -76,8 +166,11 @@
         schedule_milestones: Array.isArray(payload.schedule_milestones) ? JSON.stringify(payload.schedule_milestones) : null,
         campaigns: Array.isArray(payload.campaigns) ? JSON.stringify(payload.campaigns) : null
       };
+      // Field edits are activity too: bump recency for the HOME lists.
+      record.updated_at = new Date().toISOString();
       var seriesName = String(payload.series || '').trim();
-      var chain = Promise.resolve(Number(payload.series_id) || 0);
+      var sidRaw = payload.series_id;
+      var chain = Promise.resolve(sidRaw != null && String(sidRaw).trim() !== '' ? Number(sidRaw) : null);
       if (seriesName) {
         chain = resolveSeriesIdByName_(seriesName);
       }
@@ -128,7 +221,39 @@
         });
     });
 
-    _sbDefine('saveSupabaseProjectSectionDocumentJsonFromClient', function (projectId, docType, title, sectionsJson) {
+    // Best-effort: bump projects.updated_at so the HOME "recent writing" lists
+    // (sorted by last_updated) reflect where the user actually worked. Recency
+    // is cosmetic - a failure here must never fail the content save.
+    function touchProjectUpdatedAt_(projectId) {
+      var raw = String(projectId == null ? '' : projectId).trim();
+      if (!raw) return Promise.resolve(null);
+      var now = new Date().toISOString();
+      var done = function () { return null; };
+      var fail = function () { return null; };
+      var byLegacy = function () {
+        return sbClient.from('projects').update({ updated_at: now }).eq('legacy_project_id', raw);
+      };
+      if (/^\d+$/.test(raw)) {
+        return sbClient.from('projects').update({ updated_at: now }).eq('id', Number(raw)).select('id')
+          .then(function (res) {
+            if (res.error) throw res.error;
+            if (res.data && res.data.length) return done();
+            return byLegacy().then(done);
+          })
+          .catch(fail);
+      }
+      return byLegacy().then(done).catch(fail);
+    }
+
+    // Client-driven recency bump for save paths that do not write the project
+    // row themselves (codex entries, plot grid, chapter notes).
+    _sbDefine('touchProjectActivityJsonFromClient', function (projectId) {
+      return touchProjectUpdatedAt_(projectId).then(function () {
+        return JSON.stringify({ ok: true });
+      });
+    });
+
+    _sbDefine('saveSupabaseProjectSectionDocumentJsonFromClient', function (projectId, docType, title, sectionsJson, recencyProjectId) {
       var sections = JSON.parse(sectionsJson);
       var upsertRows = sections.map(function (s) {
         return {
@@ -144,7 +269,9 @@
       return sbClient.from('document_sections').upsert(upsertRows, { onConflict: 'project_id,doc_type,section_key' })
         .then(function (res) {
           if (res.error) throw res.error;
-          return JSON.stringify({ ok: true });
+          return touchProjectUpdatedAt_(recencyProjectId || projectId).then(function () {
+            return JSON.stringify({ ok: true });
+          });
         });
     });
 
@@ -165,12 +292,41 @@
     });
 
     _sbDefine('saveSupabaseProjectDocumentJsonFromClient', function (projectId, docType, title, markdownText) {
-      return sbClient.from('documents').upsert({
-        project_id: projectId, doc_type: docType, title: title, markdown_content: markdownText, word_count: (markdownText || '').split(/\s+/).filter(function (w) { return w.length > 0; }).length
-      }, { onConflict: 'project_id,doc_type' })
+      var payload = {
+        project_id: projectId,
+        doc_type: docType,
+        title: title || '',
+        markdown_content: markdownText || '',
+        word_count: (markdownText || '').split(/\s+/).filter(function (w) { return w.length > 0; }).length
+      };
+      // Atomic upsert where the (project_id, doc_type) unique constraint
+      // exists - but some databases do not have it, and PostgREST rejects the
+      // ON CONFLICT clause outright ("no unique or exclusion constraint
+      // matching"). Fall back to select-then-write like the plot grid save,
+      // so book-level documents always save.
+      return sbClient.from('documents').upsert(payload, { onConflict: 'project_id,doc_type' })
         .then(function (res) {
           if (res.error) throw res.error;
-          return JSON.stringify({ ok: true });
+          return touchProjectUpdatedAt_(projectId).then(function () {
+            return JSON.stringify({ ok: true });
+          });
+        })
+        .catch(function () {
+          return sbClient.from('documents').select('id')
+            .eq('project_id', projectId).eq('doc_type', docType).limit(1)
+            .then(function (check) {
+              if (check.error) throw check.error;
+              if (check.data && check.data.length) {
+                return sbClient.from('documents').update(payload).eq('id', check.data[0].id);
+              }
+              return sbClient.from('documents').insert([payload]);
+            })
+            .then(function (res2) {
+              if (res2.error) throw res2.error;
+              return touchProjectUpdatedAt_(projectId).then(function () {
+                return JSON.stringify({ ok: true });
+              });
+            });
         });
     });
 
@@ -270,6 +426,49 @@
         });
     });
 
+    // --- Plot grid storage (atomic upsert; avoids the select/insert race) ---
+    var _plotTypesRegistered = {};
+    _sbDefine('savePlotGridJsonFromClient', function (scopeKey, scopeId, docType, text) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var payload = {
+        doc_type: docType,
+        title: "Plot Grid",
+        markdown_content: text || "",
+        word_count: String(text || "").split(/\s+/).filter(function (w) { return w.length > 0; }).length
+      };
+      if (String(scopeKey) === "series") payload.series_id = Number(scopeId);
+      else payload.project_id = Number(scopeId);
+      var onConflict = String(scopeKey) === "series" ? "series_id,doc_type" : "project_id,doc_type";
+      // Make sure the doc type is registered (some databases validate doc types).
+      var ensureType = _plotTypesRegistered[docType]
+        ? Promise.resolve()
+        : sbClient.from('document_types').upsert([{ type_key: docType, label: docType, icon: '', sort_order: 999 }], { onConflict: 'type_key' })
+            .then(function () { _plotTypesRegistered[docType] = true; })
+            .catch(function () {});
+      return ensureType.then(function () {
+        return sbClient.from('documents').upsert(payload, { onConflict: onConflict }).select('id').single();
+      }).then(function (res) {
+        if (res.error) throw res.error;
+        return JSON.stringify({ ok: true });
+      }).catch(function (err) {
+        // Fallback for databases without the matching unique constraint:
+        // look up the row first, then update or insert.
+        return sbClient.from('documents').select('id')
+          .eq(String(scopeKey) === "series" ? 'series_id' : 'project_id', Number(scopeId))
+          .eq('doc_type', docType).limit(1)
+          .then(function (check) {
+            if (check.data && check.data.length) {
+              return sbClient.from('documents').update(payload).eq('id', check.data[0].id).select('id');
+            }
+            return sbClient.from('documents').insert([payload]).select('id');
+          })
+          .then(function (res2) {
+            if (res2.error) throw res2.error;
+            return JSON.stringify({ ok: true });
+          });
+      });
+    });
+
     // --- Series-level documents ---
     _sbDefine('getSupabaseSeriesDocumentJsonFromClient', function (seriesId, docType) {
       return sbClient.from('documents').select('id,series_id,doc_type,title,markdown_content,word_count,updated_at,created_at')
@@ -317,12 +516,13 @@
     _sbDefine('saveSupabaseSeriesLegacyDocUrlJsonFromClient', function (seriesId, docType, url) {
       return sbClient.from('documents').select('id').eq('series_id', seriesId).eq('doc_type', docType).limit(1)
         .then(function (check) {
+          // The URL lives in legacy_google_doc_url; markdown_content is reserved
+          // for the real document content written by the Series Workspace editors.
           var payload = {
             series_id: seriesId,
             doc_type: docType,
             title: docType,
-            markdown_content: url || '',
-            word_count: 0
+            legacy_google_doc_url: url || ''
           };
           if (check.data && check.data.length) {
             return sbClient.from('documents').update(payload).eq('id', check.data[0].id).select('id,updated_at').single()
@@ -331,6 +531,8 @@
                 return JSON.stringify({ ok: true, title: docType, legacyUrl: url || '', savedAt: res.data.updated_at || '' });
               });
           } else {
+            payload.markdown_content = '';
+            payload.word_count = 0;
             return sbClient.from('documents').insert([payload]).select('id,created_at').single()
               .then(function (res) {
                 if (res.error) throw res.error;

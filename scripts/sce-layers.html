@@ -33,19 +33,19 @@ function renderSCELayerControls() {
     // The spine is pinned beside the states in the timeline, so it is not
     // offered here. Listing it would read as a second story layer to toggle.
     if (sceIsSpineLayer(layer)) return;
-    html += "<div class='sce-layer-control' data-layer-id='" + layer.id + "' style='--layer-color:" + (layer.color || '#3b82f6') + ";'>";
+    html += "<div class='sce-layer-control" + (layer.is_locked ? " is-locked" : "") + "' data-layer-id='" + layer.id + "' draggable='true' style='--layer-color:" + (layer.color || '#3b82f6') + ";'>";
+    html += "<div class='sce-layer-drag-handle' title='Drag to reorder'>&#9776;</div>";
     html += "<div class='sce-layer-color-dot' style='background:" + (layer.color || '#3b82f6') + ";'></div>";
     html += "<span class='sce-layer-name'>" + escapeHtml(layer.name) + "</span>";
     html += "<div class='sce-layer-actions'>";
+    html += "<button type='button' class='sce-layer-btn sce-layer-rename-btn' data-layer-id='" + layer.id + "' title='Rename layer'>&#9998;</button>";
     html += "<button type='button' class='sce-layer-btn sce-layer-hide-btn" + (layer.is_hidden ? " is-off" : "") + "' data-layer-id='" + layer.id + "' title='" + (layer.is_hidden ? "Show" : "Hide") + "'>&#128065;</button>";
     html += "<button type='button' class='sce-layer-btn sce-layer-solo-btn' data-layer-id='" + layer.id + "' title='Solo' style='" + (layer.is_solo ? "color:#f59e0b;" : "") + "'>&#9679;</button>";
-    html += "<button type='button' class='sce-layer-btn sce-layer-lock-btn' data-layer-id='" + layer.id + "' title='" + (layer.is_locked ? "Unlock" : "Lock") + "'>" + (layer.is_locked ? "&#128275;" : "&#128274;") + "</button>";
+    html += "<button type='button' class='sce-layer-btn sce-layer-lock-btn" + (layer.is_locked ? " is-locked" : "") + "' data-layer-id='" + layer.id + "' title='" + (layer.is_locked ? "Unlock" : "Lock") + "' style='" + (layer.is_locked ? "color:#f59e0b;" : "") + "'>" + (layer.is_locked ? "&#128274;" : "&#128275;") + "</button>";
     html += "<button type='button' class='sce-layer-btn sce-layer-delete-btn' data-layer-id='" + layer.id + "' title='Delete layer'>&times;</button>";
     html += "</div>";
     html += "</div>";
     });
-
-    html += "<button type='button' class='sce-layer-add-btn' id='sceAddLayerBtn'>+ Add Layer</button>";
 
     container.innerHTML = html;
 
@@ -109,6 +109,23 @@ function wireSCELayerControls() {
         });
       });
 
+      // Rename buttons
+      document.querySelectorAll(".sce-layer-rename-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var layerId = Number(btn.getAttribute("data-layer-id"));
+          var layer = (_sceState.layers || []).find(function (l) { return Number(l.id) === layerId; });
+          if (!layer) return;
+          var newName = prompt("Rename layer:", layer.name);
+          if (newName === null) return;
+          newName = String(newName).trim();
+          if (!newName || newName === layer.name) return;
+          layer.name = newName;
+          saveSCELayer(layer);
+          renderSCETimeline();
+          renderSCELayerControls();
+        });
+      });
+
       // Lock buttons
       document.querySelectorAll(".sce-layer-lock-btn").forEach(function (btn) {
         btn.addEventListener("click", function () {
@@ -125,6 +142,72 @@ function wireSCELayerControls() {
         });
       });
 
+      // Drag-to-reorder layers
+      var dragLayerId = null;
+      document.querySelectorAll(".sce-layer-control[draggable]").forEach(function (el) {
+        el.addEventListener("dragstart", function (e) {
+          dragLayerId = Number(el.getAttribute("data-layer-id"));
+          el.classList.add("is-dragging");
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(dragLayerId));
+        });
+        el.addEventListener("dragend", function () {
+          el.classList.remove("is-dragging");
+          dragLayerId = null;
+          document.querySelectorAll(".sce-layer-control").forEach(function (c) {
+            c.classList.remove("drag-above", "drag-below");
+          });
+        });
+        el.addEventListener("dragover", function (e) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          var rect = el.getBoundingClientRect();
+          var mid = rect.top + rect.height / 2;
+          el.classList.toggle("drag-above", e.clientY < mid);
+          el.classList.toggle("drag-below", e.clientY >= mid);
+        });
+        el.addEventListener("dragleave", function () {
+          el.classList.remove("drag-above", "drag-below");
+        });
+        el.addEventListener("drop", function (e) {
+          e.preventDefault();
+          el.classList.remove("drag-above", "drag-below");
+          if (!dragLayerId) return;
+          var targetId = Number(el.getAttribute("data-layer-id"));
+          if (dragLayerId === targetId) return;
+          var rect = el.getBoundingClientRect();
+          var insertBefore = e.clientY < rect.top + rect.height / 2;
+
+          // Reorder _sceState.layers and persist positions.
+          var layers = _sceState.layers || [];
+          var dragIdx = layers.findIndex(function (l) { return Number(l.id) === dragLayerId; });
+          var targetIdx = layers.findIndex(function (l) { return Number(l.id) === targetId; });
+          if (dragIdx < 0 || targetIdx < 0) return;
+
+          var dragged = layers.splice(dragIdx, 1)[0];
+          // Recalculate target index after removal.
+          targetIdx = layers.findIndex(function (l) { return Number(l.id) === targetId; });
+          var insertAt = insertBefore ? targetIdx : targetIdx + 1;
+          layers.splice(insertAt, 0, dragged);
+
+          // Assign sequential positions.
+          layers.forEach(function (l, i) { l.position = i; });
+
+          // Persist all changed layers.
+          layers.forEach(function (l) {
+            supabaseRunner
+              .withSuccessHandler(function () {})
+              .withFailureHandler(function (err) {
+                console.error("[SCE] Failed to save layer position:", err);
+              })
+              .sceSaveLayer(JSON.stringify(l));
+          });
+
+          renderSCETimeline();
+          renderSCELayerControls();
+        });
+      });
+
       // Add layer button
       var addBtn = document.getElementById("sceAddLayerBtn");
       if (addBtn && !addBtn._wired) {
@@ -133,6 +216,74 @@ function wireSCELayerControls() {
           addSCELayer();
         });
       }
+
+      // Reset layers button: replaces all layers with the defaults
+      var resetBtn = document.getElementById("sceResetLayersBtn");
+      if (resetBtn && !resetBtn._wired) {
+        resetBtn._wired = true;
+        resetBtn.addEventListener("click", function () {
+          if (!confirm("Reset layer names and colours to defaults? Your blocks will be preserved.")) return;
+          sceResetLayersToDefaults();
+        });
+      }
+    }
+
+    // Reset layers to defaults WITHOUT deleting blocks. Updates existing
+    // layers in-place (by position) and only creates layers that don't exist.
+    function sceResetLayersToDefaults() {
+      var compositionId = _sceState.composition ? _sceState.composition.id : 0;
+      if (!compositionId) return;
+      var defaults = (typeof SCE_DEFAULT_LAYERS !== "undefined") ? SCE_DEFAULT_LAYERS : [];
+      if (!defaults.length) return;
+
+      // Separate the spine layer (never touched).
+      var nonSpine = (_sceState.layers || []).filter(function (l) { return !sceIsSpineLayer(l); });
+
+      // Sort existing layers by position so they map to defaults by order.
+      nonSpine.sort(function (a, b) { return (a.position || 0) - (b.position || 0); });
+
+      var pending = defaults.length;
+      function onAllDone() {
+        pending--;
+        if (pending <= 0) { renderSCETimeline(); renderSCELayerControls(); }
+      }
+
+      defaults.forEach(function (d, i) {
+        var existing = nonSpine[i];
+        if (existing) {
+          // Update the existing layer to match the default — keeps blocks intact.
+          existing.name = d.name;
+          existing.color = d.color;
+          existing.position = d.position;
+          supabaseRunner
+            .withSuccessHandler(function (json) {
+              var result = typeof json === "string" ? JSON.parse(json) : json;
+              if (result && result.layer) {
+                var idx = _sceState.layers.findIndex(function (l) { return Number(l.id) === Number(result.layer.id); });
+                if (idx >= 0) _sceState.layers[idx] = result.layer;
+              }
+              onAllDone();
+            })
+            .withFailureHandler(onAllDone)
+            .sceSaveLayer(JSON.stringify(existing));
+        } else {
+          // Create a new layer.
+          var layer = {
+            composition_id: compositionId,
+            name: d.name,
+            color: d.color,
+            position: d.position
+          };
+          supabaseRunner
+            .withSuccessHandler(function (json) {
+              var result = typeof json === "string" ? JSON.parse(json) : json;
+              if (result && result.layer) _sceState.layers.push(result.layer);
+              onAllDone();
+            })
+            .withFailureHandler(onAllDone)
+            .sceSaveLayer(JSON.stringify(layer));
+        }
+      });
     }
 
     function toggleSCELayerHidden(layerId) {

@@ -112,8 +112,46 @@
       if (!cellEl) return null;
       var rawState = cellEl.getAttribute("data-state");
       if (rawState === null || rawState === "parking" || rawState === "later") return null;
+
+      // A spine cell with no layer-id means the spine layer hasn't been
+      // created yet. The resolved cell can be the inner .sce-layer-unscoped
+      // div, so use closest() to find the spine ancestor.
+      var spineHost = cellEl.closest ? cellEl.closest(".sce-spine-cell") : null;
+      if (spineHost && !Number(spineHost.getAttribute("data-layer-id") || 0)) {
+        var spine = sceFindSpineLayer();
+        if (!spine) return null;
+        return {
+          cell: { layerId: spine.id, state: Number(rawState), sceneId: null },
+          cellEl: null, index: null, lineEl: null, atTop: false
+        };
+      }
+
       var cell = sceBlockCellFromElement(cellEl);
       if (!cell) return null;
+
+      // If the drop has no scene, find the nearest chapter by Y position so
+      // a new scene can be created in the right chapter when the block lands.
+      // Search the parent .sce-layer-cell since .sce-layer-unscoped is a
+      // sibling of the slot groups, not a container.
+      if (!cell.sceneId) {
+        var searchRoot = cellEl.closest(".sce-layer-cell") || cellEl;
+        var nearestChId = null;
+        var nearestDist = Infinity;
+        searchRoot.querySelectorAll(".sce-slot-group[data-chapter-id]").forEach(function (sg) {
+          var r = sg.getBoundingClientRect();
+          var mid = r.top + r.height / 2;
+          var dist = Math.abs(clientY - mid);
+          if (dist < nearestDist) {
+            nearestDist = dist;
+            nearestChId = Number(sg.getAttribute("data-chapter-id"));
+          }
+          if (r.bottom <= clientY && (clientY - r.bottom) < nearestDist) {
+            nearestDist = clientY - r.bottom;
+            nearestChId = Number(sg.getAttribute("data-chapter-id"));
+          }
+        });
+        if (nearestChId) cell.nearestChapterId = nearestChId;
+      }
 
       var hit = sceBlockDropLineInCell(cellEl, clientY, blockEl);
       var index = null;
@@ -158,6 +196,45 @@
     function sceHandleBlockDrop(blockId, blockEl, clientX, clientY) {
       var drop = sceResolveBlockDrop(clientX, clientY, blockId, blockEl);
       if (!drop) return;
+
+      // If the drop landed on an unscoped area (no scene) of a non-spine
+      // layer, create a scene in the nearest chapter instead of leaving the
+      // block out of scope.
+      if (!drop.cell.sceneId && drop.cell.layerId && drop.cell.nearestChapterId) {
+        var spine = sceFindSpineLayer();
+        var isSpine = spine && Number(drop.cell.layerId) === Number(spine.id);
+        if (!isSpine) {
+          var chapter = (_sceState.chapters || []).find(function (c) {
+            return Number(c.id) === Number(drop.cell.nearestChapterId);
+          });
+          if (chapter) {
+            var existing = sceSceneCache()[chapter.id] || [];
+            var title = "Scene " + (existing.length + 1);
+            supabaseRunner
+              .withSuccessHandler(function (json) {
+                var result = typeof json === 'string' ? JSON.parse(json) : json;
+                if (result && result.scene) {
+                  sceUndoAddScene(result.scene);
+                  loadSCEChaptersAndScenes(function () {
+                    moveSCEBlockToIndex(blockId, drop.cell.layerId, drop.cell.state, result.scene.id, drop.index);
+                  });
+                } else {
+                  moveSCEBlockToIndex(blockId, drop.cell.layerId, drop.cell.state, null, drop.index);
+                }
+              })
+              .withFailureHandler(function () {
+                moveSCEBlockToIndex(blockId, drop.cell.layerId, drop.cell.state, null, drop.index);
+              })
+              .sceSaveScene(JSON.stringify({
+                chapter_id: chapter.id,
+                title: title,
+                sort_order: existing.length + 1
+              }));
+            return;
+          }
+        }
+      }
+
       moveSCEBlockToIndex(blockId, drop.cell.layerId, drop.cell.state, drop.cell.sceneId, drop.index);
     }
 
@@ -230,6 +307,24 @@
       var state = cell.getAttribute("data-state");
       if (state === "parking" || state === "later") return;
       var statePosition = Number(state);
+
+      // Spine cells with no layer-id mean the spine layer doesn't exist yet.
+      // The resolved cell can be the inner .sce-layer-unscoped div.
+      var spineHost = cell.closest ? cell.closest(".sce-spine-cell") : null;
+      if (spineHost && !layerId) {
+        // Create the spine layer if needed, then place the block.
+        sceEnsureSpineLayer(function (spine) {
+          if (data.type === "asset") {
+            createSCEBlockFromAsset(data.assetId, spine.id, statePosition, null);
+          } else if (data.type === "catalogue") {
+            createSCEBlockFromCatalogue(data.catalogueId, spine.id, statePosition, null);
+          }
+        }, function (err) {
+          console.error("[SCE] Could not create spine layer:", err);
+        });
+        return;
+      }
+
       var sceneId = cell.getAttribute("data-scene-id") || null;
       var anchorSceneId = sceneId ? Number(sceneId) : null;
 
@@ -446,6 +541,12 @@ function onSCEBlockClick(e) {
 
       sceCommitBlockOrder(before, sceBlockOrderSnapshot(touched));
       renderSCETimeline();
+      // Re-sync heights after the block is placed so drop positions stay aligned.
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(function () {
+          if (typeof sceSyncSceneGroupHeights === "function") sceSyncSceneGroupHeights();
+        });
+      }
     }
 
 function moveSCEBlock(blockId, newLayerId, newPosition, newSceneId) {
