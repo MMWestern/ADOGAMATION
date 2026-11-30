@@ -13,12 +13,11 @@
     function _sbDefine(name, impl) { _sbImpl[name] = impl; }
 
     function _sbExec(impl, args, successFn, failureFn) {
-      console.log('[SB] _sbExec called, args:', JSON.stringify(args).substring(0, 100), 'success:', !!successFn, 'failure:', !!failureFn);
       try {
         var result = impl.apply(null, args);
         if (result && typeof result.then === 'function') {
-          result.then(function (data) { console.log('[SB] promise resolved:', typeof data); if (successFn) successFn(data); })
-            .catch(function (err) { console.log('[SB] promise rejected:', err); if (failureFn) failureFn(err); else console.error('SB error:', err); });
+          result.then(function (data) { if (successFn) successFn(data); })
+            .catch(function (err) { if (failureFn) failureFn(err); else console.error('SB error:', err); });
         } else {
           if (successFn) successFn(result);
         }

@@ -10,6 +10,8 @@ const ROOT = path.resolve(__dirname, "..");
 const exportSrc = fs.readFileSync(path.join(ROOT, "scripts", "export.html"), "utf8");
 const stylesSrc = fs.readFileSync(path.join(ROOT, "Styles.html"), "utf8");
 const indexSrc = fs.readFileSync(path.join(ROOT, "Index.html"), "utf8");
+const utilsSrc = fs.readFileSync(path.join(ROOT, "scripts", "utils.html"), "utf8");
+const bindSrc = fs.readFileSync(path.join(ROOT, "scripts", "bind-events.html"), "utf8");
 
 function extractFunction(src, name) {
   const marker = "function " + name + "(";
@@ -37,6 +39,7 @@ function extractVar(src, name) {
 
 const code = [
   extractVar(exportSrc, "BOOK_FONTS"),
+  extractFunction(utilsSrc, "escapeHtml"),
   extractVar(exportSrc, "BOOK_THEME_DEFAULTS"),
   extractFunction(exportSrc, "bookThemePreset_"),
   extractVar(exportSrc, "BOOK_THEME_PRESETS"),
@@ -45,14 +48,20 @@ const code = [
   extractFunction(exportSrc, "numClamp_"),
   extractFunction(exportSrc, "bookInitialStyle_"),
   extractFunction(exportSrc, "bookOpeningSettings_"),
+  extractFunction(exportSrc, "bookCopyrightStyle_"),
+  extractFunction(exportSrc, "bookDedicationHtml_"),
+  extractFunction(exportSrc, "bookFurtherReadingHtml_"),
+  extractFunction(exportSrc, "bookNeutralizeLocalImages_"),
   extractFunction(exportSrc, "epubStyleCss"),
 ].join("\n\n");
 
 // stub used only when epubStyleCss() is called without a settings object
 const harness =
-  "function getBookSettings_() { return JSON.parse(JSON.stringify(BOOK_THEME_DEFAULTS)); }\n" +
   code + "\n" +
-  "return { BOOK_FONTS, BOOK_THEME_DEFAULTS, BOOK_THEME_PRESETS, bookThemePreset_, bookFontStack_, bookFontFaceCss_, numClamp_, bookInitialStyle_, bookOpeningSettings_, epubStyleCss };";
+  "var __settings = JSON.parse(JSON.stringify(BOOK_THEME_DEFAULTS));\n" +
+  "function getBookSettings_() { return __settings; }\n" +
+  "function setSettings(s) { __settings = s; }\n" +
+  "return { BOOK_FONTS, BOOK_THEME_DEFAULTS, BOOK_THEME_PRESETS, bookThemePreset_, bookFontStack_, bookFontFaceCss_, numClamp_, bookInitialStyle_, bookOpeningSettings_, bookCopyrightStyle_, bookDedicationHtml_, bookFurtherReadingHtml_, bookNeutralizeLocalImages_, epubStyleCss, setSettings };";
 
 const api = new Function(harness)();
 
@@ -308,6 +317,123 @@ log("raised-only controls hide per mode", exportSrc.indexOf("function updateBook
 log("theme snapshot includes opening fields", exportSrc.indexOf('"initialStyle", "openingApplyTo", "raisedSize", "raisedFont", "raisedFontId"') !== -1 &&
   exportSrc.indexOf("initialStyle: s.initialStyle, openingApplyTo: s.openingApplyTo,") !== -1);
 
+console.log("== copyright page: semantic alignment (2026-11-29) ==");
+// The generic V paragraph rule (justify) must never decide front-matter
+// alignment: semantic .copyright/.title-page/.imprint p rules own it.
+{
+  const v = cssFor({});
+  log("copyright lines keep centred against generic justify", v.indexOf(".copyright p { text-align: center; hyphens: none; text-indent: 0; }") !== -1);
+  log("title page lines centred too", v.indexOf(".title-page p { text-align: center; hyphens: none; text-indent: 0; }") !== -1);
+  log("imprint name line centred too", v.indexOf(".imprint p { text-align: center; hyphens: none; text-indent: 0; }") !== -1);
+  log("container defaults unchanged", v.indexOf(".copyright { text-align: center; text-indent: 0; margin-top: 30%; font-size: 0.85em; color: #444; }") !== -1);
+}
+log("alignment option reaches all front-matter rules", (function () {
+  const c = cssFor({ copyrightAlign: "left" });
+  return c.indexOf(".copyright { text-align: left;") !== -1 &&
+    c.indexOf(".copyright p { text-align: left;") !== -1 &&
+    c.indexOf(".imprint p { text-align: left;") !== -1;
+})());
+log("size and position options parameterised", (function () {
+  const c = cssFor({ copyrightSize: "1", copyrightTop: "50" });
+  return c.indexOf(".copyright { text-align: center; text-indent: 0; margin-top: 50%; font-size: 1em;") !== -1;
+})());
+log("bogus copyright options fall back safely", (function () {
+  const o = api.bookCopyrightStyle_({ copyrightAlign: "middle", copyrightSize: "huge", copyrightTop: "-5" });
+  return o.align === "center" && o.sizeEm === 0.85 && o.topPct === 30;
+})());
+log("lower block positions accepted", (function () {
+  const o = api.bookCopyrightStyle_({ copyrightTop: "85" });
+  return o.topPct === 85 && api.bookCopyrightStyle_({ copyrightTop: "70" }).topPct === 70;
+})());
+log("resolver defaults match the original look", (function () {
+  const o = api.bookCopyrightStyle_({});
+  return o.align === "center" && o.sizeEm === 0.85 && o.topPct === 30;
+})());
+log("previewer copyright follows theme vars", stylesSrc.indexOf(".previewer-page .copyright { text-align: var(--pv-copyright-align, center);") !== -1 &&
+  stylesSrc.indexOf("margin-top: var(--pv-copyright-top, 30%); font-size: var(--pv-copyright-size, 0.85em);") !== -1 &&
+  stylesSrc.indexOf(".previewer-page .imprint p { text-indent: 0; text-align: var(--pv-copyright-align, center); hyphens: none; }") !== -1);
+log("previewer feeds copyright vars", ["--pv-copyright-align", "--pv-copyright-top", "--pv-copyright-size"].every(v => exportSrc.indexOf('"' + v + '"') !== -1));
+log("print surface shares the resolver", exportSrc.indexOf('".print-type .copyright p { text-indent: 0; text-align: " + cw.align + "; hyphens: none; }"') !== -1 &&
+  exportSrc.indexOf('".print-type .imprint p { text-indent: 0; text-align: " + cw.align + "; hyphens: none; }"') !== -1);
+log("copyright controls present", ["bookSetupCopyrightAlign", "bookSetupCopyrightSize", "bookSetupCopyrightTop"].every(id => indexSrc.indexOf('id="' + id + '"') !== -1));
+log("copyright fields round-trip the panel", exportSrc.indexOf('s.copyrightAlign = get("bookSetupCopyrightAlign")') !== -1 &&
+  exportSrc.indexOf('setSelectValue_("bookSetupCopyrightAlign"') !== -1);
+log("copyright presentation travels with themes", exportSrc.indexOf('"copyrightAlign", "copyrightSize", "copyrightTop"]') !== -1 &&
+  exportSrc.indexOf("copyrightAlign: s.copyrightAlign, copyrightSize: s.copyrightSize, copyrightTop: s.copyrightTop") !== -1);
+
+console.log("== dedication + further reading (Lacuna models) ==");
+// Builders: Lacuna dedication.txt (plain centred text) and also-by.txt
+// (intro naming the book + titles list + find-more line). Both pages are
+// created by their tick box; blank content = no page either way.
+{
+  api.setSettings({ dedicationOn: true, dedicationText: "For all my llamas\nAnd the keepers" });
+  const d = api.bookDedicationHtml_();
+  log("dedication renders one paragraph per line", d.indexOf("<div class='dedication' id='pvw-front-dedication'>") !== -1 &&
+    d.indexOf("<p>For all my llamas</p>") !== -1 && d.indexOf("<p>And the keepers</p>") !== -1);
+  log("dedication text is escaped", api.bookDedicationHtml_ && (api.setSettings({ dedicationOn: true, dedicationText: "<b>x</b>" }), api.bookDedicationHtml_().indexOf("<p>&lt;b&gt;x&lt;/b&gt;</p>") !== -1));
+  api.setSettings({ dedicationOn: true, dedicationText: "  \n \n" });
+  log("blank dedication emits no page", api.bookDedicationHtml_() === "");
+  api.setSettings({});
+  log("missing dedication emits no page", api.bookDedicationHtml_() === "");
+  api.setSettings({ dedicationText: "For all my llamas" });
+  log("dedication tick box creates the page", api.bookDedicationHtml_() === "");
+}
+{
+  const s = { furtherReadingOn: true, furtherReadingList: "Book One\nBook Two", furtherReadingLink: "example.com" };
+  const f = api.bookFurtherReadingHtml_("My Novel", s);
+  log("intro defaults to the Lacuna also-by line", f.indexOf("<p class='fr-intro'>If you enjoyed My Novel, you might also like:</p>") !== -1);
+  log("titles list renders as bullets", f.indexOf("<ul><li>Book One</li><li>Book Two</li></ul>") !== -1);
+  log("find-more line links out", f.indexOf("Find more at <a href='https://example.com'>example.com</a>.") !== -1);
+  log("custom heading + {{BOOK_TITLE}} substitution", api.bookFurtherReadingHtml_("My Novel", {
+    furtherReadingOn: true, furtherReadingHeading: "More from {{BOOK_TITLE}}", furtherReadingIntro: "Try these:", furtherReadingList: "X"
+  }).indexOf("<h1>More from My Novel</h1>") !== -1);
+  log("custom intro replaces the default", api.bookFurtherReadingHtml_("T", { furtherReadingOn: true, furtherReadingIntro: "See also:", furtherReadingList: "X" })
+    .indexOf("<p class='fr-intro'>See also:</p>") !== -1);
+  log("https links pass through untouched", api.bookFurtherReadingHtml_("T", { furtherReadingOn: true, furtherReadingList: "X", furtherReadingLink: "https://books.example.com" })
+    .indexOf("href='https://books.example.com'") !== -1);
+  log("link-only page still builds", api.bookFurtherReadingHtml_("T", { furtherReadingOn: true, furtherReadingLink: "example.com" }).indexOf("fr-link") !== -1);
+  log("empty further reading emits no page", api.bookFurtherReadingHtml_("T", { furtherReadingOn: true }) === "" &&
+    api.bookFurtherReadingHtml_("T", { furtherReadingOn: true, furtherReadingList: "  \n " }) === "");
+  log("further reading text is escaped", api.bookFurtherReadingHtml_("T", { furtherReadingOn: true, furtherReadingList: "<img src=x>" })
+    .indexOf("<li>&lt;img src=x&gt;</li>") !== -1);
+  log("further reading tick box creates the page", api.bookFurtherReadingHtml_("T", { furtherReadingList: "X" }) === "" &&
+    api.bookFurtherReadingHtml_("T", { furtherReadingList: "X", furtherReadingOn: false }) === "");
+}
+log("dedication sits after copyright in the spine", (function () {
+  const c = exportSrc.indexOf('id: "copyright", href: "copyright.xhtml"');
+  const d = exportSrc.indexOf('id: "dedication", href: "dedication.xhtml"');
+  return c !== -1 && d > c;
+})());
+log("further reading is the last back matter", exportSrc.indexOf('id: "further", href: "further-reading.xhtml", type: "backmatter"') !== -1 &&
+  exportSrc.indexOf("nav.push({ href: \"further-reading.xhtml\", label:") !== -1);
+log("dedication and further reading wired into content html", exportSrc.indexOf("var dedicationHtml = bookDedicationHtml_();") !== -1 &&
+  exportSrc.indexOf("var furtherHtml = bookFurtherReadingHtml_(title);") !== -1 &&
+  exportSrc.indexOf("if (dedicationHtml) book += \"<li class='pv-toc-front'><a href='#pvw-front-dedication'>Dedication</a></li>\";") !== -1);
+log("ncx labels the dedication", exportSrc.indexOf('it.id === "dedication" ? "Dedication" : null') !== -1);
+log("semantic CSS owns the new pages (V \u00a74.3)", exportSrc.indexOf('".dedication p { text-align: center; hyphens: none; text-indent: 0; margin: 0 0 0.8em; }') !== -1 &&
+  exportSrc.indexOf('".further-reading .fr-intro { font-style: italic; margin: 0 0 1em; }') !== -1);
+log("dedication/further CSS on all three surfaces", stylesSrc.indexOf(".previewer-page .dedication p {") !== -1 &&
+  stylesSrc.indexOf(".previewer-page .further-reading .fr-intro {") !== -1 &&
+  exportSrc.indexOf('".print-type .dedication p {') !== -1 &&
+  exportSrc.indexOf('".print-type .further-reading .fr-intro {') !== -1);
+log("previewer pages new front/back matter", stylesSrc.indexOf(".previewer-page .dedication,") !== -1 &&
+  stylesSrc.indexOf(".previewer-page .further-reading,") !== -1);
+log("back matter controls present", ["bookSetupDedicationOn", "bookSetupDedicationFields", "bookSetupDedication", "bookSetupFurtherOn", "bookSetupFurtherFields", "bookSetupFurtherHeading", "bookSetupFurtherIntro", "bookSetupFurtherList", "bookSetupFurtherLink"].every(id => indexSrc.indexOf('id="' + id + '"') !== -1));
+log("back matter fields round-trip the panel", exportSrc.indexOf('s.dedicationText = get("bookSetupDedication")') !== -1 &&
+  exportSrc.indexOf('set("bookSetupDedication", s.dedicationText || "")') !== -1 &&
+  exportSrc.indexOf('s.furtherReadingList = get("bookSetupFurtherList")') !== -1);
+log("page tick boxes round-trip the panel", exportSrc.indexOf("s.dedicationOn = dedOn ? !!dedOn.checked : false") !== -1 &&
+  exportSrc.indexOf("s.furtherReadingOn = frOn ? !!frOn.checked : false") !== -1 &&
+  exportSrc.indexOf("if (dedOn) dedOn.checked = !!s.dedicationOn") !== -1 &&
+  exportSrc.indexOf("if (frOn) frOn.checked = !!s.furtherReadingOn") !== -1);
+log("tick boxes gate field visibility", exportSrc.indexOf("function updateBookSetupBackMatterVis_()") !== -1 &&
+  exportSrc.indexOf('show("bookSetupDedicationFields", on("bookSetupDedicationOn"))') !== -1 &&
+  exportSrc.indexOf('show("bookSetupFurtherFields", on("bookSetupFurtherOn"))') !== -1 &&
+  exportSrc.indexOf("set(\"bookSetupFurtherLink\", s.furtherReadingLink || \"\");\n      updateBookSetupBackMatterVis_();") !== -1);
+log("text fields commit on focus change (typing perf)", bindSrc.indexOf("function bookSetupTextTarget_(t)") !== -1 &&
+  bindSrc.indexOf("if (bookSetupTextTarget_(e.target))") !== -1 &&
+  bindSrc.indexOf("(t.tagName === \"INPUT\" && !bookSetupTextTarget_(t))") !== -1);
+
 console.log("== version V: golden stylesheet (handover §3/§8.1) ==");
 // The fixture theme (justify, auto hyphens, 1.4 line height, zero gap,
 // 1.5em subsequent indent) must reproduce the exact V declarations.
@@ -329,6 +455,60 @@ log("left alignment + no hyphens theme", cssFor({ justify: false }).indexOf("p {
 log("no-indent theme zeroes subsequent", cssFor({ indent: false }).indexOf("p.subsequent { text-indent: 0; }") !== -1);
 log("body keeps its own line height (V is additive)", cssFor({}).indexOf("body { font-family: ") !== -1 &&
   /body \{ font-family: [^}]*line-height: 1\.4;/.test(cssFor({})));
+
+console.log("== local images in preview/print (Word-paste defect class) ==");
+{
+  const n = api.bookNeutralizeLocalImages_;
+  const dirty = "<p>Before</p><img src='file:///C:/Users/marty/AppData/Local/Temp/msohtmlclip1/01/clip_image002.jpg' alt='clip' />" +
+    "<img src=\"C:\\\\docs\\\\x.png\" /><img src='\\\\\\\\server\\\\share\\\\y.png' />" +
+    "<img src='https://cdn.example.com/cover.jpg' /><img src='data:image/png;base64,AA' />";
+  const clean = n(dirty);
+  log("local file: images become visible placeholders",
+    clean.indexOf("class='img-local-missing'") !== -1 && clean.indexOf("src='file:") === -1 &&
+    clean.indexOf("[image missing]") !== -1);
+  log("drive-letter and UNC images are caught too",
+    (clean.match(/img-local-missing/g) || []).length === 3, clean);
+  log("remote and data images are untouched",
+    clean.indexOf("src='https://cdn.example.com/cover.jpg'") !== -1 &&
+    clean.indexOf("src='data:image/png;base64,AA'") !== -1);
+  log("placeholder title carries the escaped original path",
+    n("<img src='file:///c/x&amp;y.jpg' />").indexOf("title='file:///c/x&amp;amp;y.jpg'") !== -1 ||
+    n("<img src=\"file:///c/x.jpg\" />").indexOf("title='file:///c/x.jpg'") !== -1);
+  log("non-image markup passes through", n("<p>hi</p><hr/>") === "<p>hi</p><hr/>");
+}
+log("preview + print neutralise at the shared book assembly",
+  exportSrc.indexOf("return (typeof bookNeutralizeLocalImages_ === \"function\") ? bookNeutralizeLocalImages_(book) : book;") !== -1);
+log("standalone html export neutralises too",
+  exportSrc.indexOf("html = (typeof bookNeutralizeLocalImages_ === \"function\") ? bookNeutralizeLocalImages_(html) : html;") !== -1);
+log("epub gate still sees the originals (warn + strip choice intact)",
+  exportSrc.indexOf("epubLocalImageRefs_(it.body)") !== -1 &&
+  exportSrc.indexOf("function epubStripLocalImages_") !== -1);
+
+console.log("== previewer responsiveness ==");
+
+log("slide reflow loop is throttled (no per-frame full reflow)",
+  exportSrc.indexOf("if (page && now - lastRun >= 90) {") !== -1 &&
+  exportSrc.indexOf("if (now - start < 450) previewerLayoutRaf_ = requestAnimationFrame(step);") !== -1);
+log("hidden spread window no longer renders the whole book",
+  exportSrc.indexOf("if (p !== page && !spreadOn) return;") !== -1);
+log("fast layout mode wraps every re-flow and settles exactly",
+  exportSrc.indexOf("function previewerFastLayout_(on)") !== -1 &&
+  exportSrc.indexOf("previewerFastLayout_(true);") !== -1 &&
+  exportSrc.indexOf("previewerFastLayout_(false);") !== -1 &&
+  stylesSrc.indexOf(".previewer-page.pv-fast-layout .previewer-chapter { content-visibility: auto;") !== -1);
+log("print hint avoids geometry reads on the open path",
+  exportSrc.indexOf("function updateBookSetupPrintHint_(quick)") !== -1 &&
+  exportSrc.indexOf("updateBookSetupPrintHint_(true);") !== -1 &&
+  exportSrc.indexOf("var pages = bookPageCountEstimate_(!!quick);") !== -1);
+log("repeated identical hint/label writes cannot invalidate layout",
+  exportSrc.indexOf("if (el.textContent !== text) el.textContent = text;") !== -1 &&
+  exportSrc.indexOf("if (label.textContent !== text) label.textContent = text;") !== -1);
+log("re-renders settle through the same fast-layout machinery",
+  exportSrc.indexOf("previewerRescheduleLayout_(keepPos || null);") !== -1);
+log("exact-layout settle runs at idle and defers while you interact",
+  exportSrc.indexOf("function previewerCancelSettle_()") !== -1 &&
+  exportSrc.indexOf("requestIdleCallback(settle, { timeout: 1500 })") !== -1 &&
+  exportSrc.indexOf("previewerCancelSettle_();") !== -1);
 
 console.log("\n" + passed + " passed, " + failed + " failed");
 if (failed > 0) process.exit(1);

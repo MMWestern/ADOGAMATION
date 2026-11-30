@@ -2752,14 +2752,23 @@ var selS = document.getElementById("ideaNotesSeriesFilter");
       });
     }
     if (el.bookSetupModal) {
-      // Live preview: every tweak re-flows the book instantly
+      // Live preview: discrete controls (selects, checkboxes) re-flow the
+      // book instantly on input. Free text (text inputs, textareas) commits
+      // on focus change - the change event fires on blur/Enter - so typing
+      // a paragraph can never rebuild the whole book per keystroke.
+      function bookSetupTextTarget_(t) {
+        if (!t || !t.tagName) return false;
+        if (t.tagName === "TEXTAREA") return true;
+        return t.tagName === "INPUT" && /^(text|number|search|url|email|tel)$/.test(t.type || "text");
+      }
       bindUiOnce(el.bookSetupModal, "book-setup-live", "input", function (e) {
-        if (e.target && e.target.tagName && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) {
+        var t = e.target;
+        if (t && t.tagName && (t.tagName === "SELECT" || (t.tagName === "INPUT" && !bookSetupTextTarget_(t)))) {
           if (typeof applyBookSetupLive_ === "function") applyBookSetupLive_();
         }
       });
       bindUiOnce(el.bookSetupModal, "book-setup-live-change", "change", function (e) {
-        if (e.target && e.target.tagName && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) {
+        if (bookSetupTextTarget_(e.target)) {
           if (typeof applyBookSetupLive_ === "function") applyBookSetupLive_();
         }
       });

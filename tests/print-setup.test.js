@@ -50,13 +50,16 @@ const code = [
   extractFunction(exportSrc, "previewerParityMargins_"),
   extractFunction(exportSrc, "previewerSpreadBase_"),
   extractFunction(exportSrc, "bookHeadText_"),
+  extractFunction(exportSrc, "numClamp_"),
+  extractFunction(exportSrc, "bookCopyrightStyle_"),
+  extractFunction(exportSrc, "bookPrintTypeCss_"),
 ].join("\n\n");
 
 const harness =
   "var __settings = {};\n" +
   "function getBookSettings_() { return __settings; }\n" +
   code + "\n" +
-  "return { setSettings(s) { __settings = s; }, BOOK_PRINT_TRIM_PRESETS, BOOK_PAPER_STOCKS, bookPrintTrim_, bookPaperStock_, bookGutterForPages_, bookPageCountEstimate_, previewerDeviceSpec_, bookPrintSetup_, previewerParity_, previewerParityMargins_, previewerSpreadBase_, bookHeadText_ };";
+  "return { setSettings(s) { __settings = s; }, BOOK_PRINT_TRIM_PRESETS, BOOK_PAPER_STOCKS, bookPrintTrim_, bookPaperStock_, bookGutterForPages_, bookPageCountEstimate_, previewerDeviceSpec_, bookPrintSetup_, previewerParity_, previewerParityMargins_, previewerSpreadBase_, bookHeadText_, bookCopyrightStyle_, bookPrintTypeCss_ };";
 
 const api = new Function(harness)();
 
@@ -316,6 +319,20 @@ log("furniture scales with page type", stylesSrc.indexOf("font-size: calc(var(--
   stylesSrc.indexOf(".previewer-furniture .pf-head") !== -1 && stylesSrc.indexOf(".previewer-furniture .pf-folio") !== -1);
 log("furniture fills spread window B", exportSrc.indexOf('var furn = document.querySelector("#previewerScreenA .previewer-furniture")') !== -1 &&
   exportSrc.indexOf('document.querySelector("#previewerScreenB .previewer-furniture")') !== -1);
+
+// Regression: bookPrintTypeCss_ reads the copyright style through its
+// own resolver (it once referenced an undeclared `cw` and threw at run).
+{
+  api.setSettings({ copyrightAlign: "left", copyrightSize: "0.75", copyrightTop: "70" });
+  let css = "";
+  let threw = false;
+  try { css = api.bookPrintTypeCss_(); } catch (e) { threw = true; }
+  log("print type css builds without external state", !threw && typeof css === "string" && css.length > 500);
+  log("print copyright rules resolve the theme values",
+    css.indexOf(".print-type .copyright { text-align: left; text-indent: 0; margin-top: 70%; font-size: 0.75em;") !== -1,
+    css.split("\n").filter(l => l.indexOf(".print-type .copyright {") !== -1)[0]);
+  api.setSettings({});
+}
 
 console.log(passed + " passed, " + failed + " failed");
 process.exit(failed ? 1 : 0);

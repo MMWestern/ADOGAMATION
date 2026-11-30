@@ -689,6 +689,48 @@
       return value;
     }
 
+    // --- Home card covers: right-sized images in the right order ---
+    // Cards render ~180-250px wide; serving w1000/full originals makes
+    // the first cover the LCP and lets every other cover compete with
+    // it. Card slots get thumbnails + an eager/lazy split instead.
+    var _homeThumbMap_ = null;
+    function homeThumbMap_() {
+      if (_homeThumbMap_) return _homeThumbMap_;
+      _homeThumbMap_ = {};
+      try {
+        const cached = readImagePickerLibraryCache();
+        (cached && Array.isArray(cached.files) ? cached.files : []).forEach(function (f) {
+          const key = normalizeImageUrl((f && f.url) || "");
+          const thumb = String((f && f.thumbnailUrl) || "").trim();
+          if (key && thumb && key !== thumb) _homeThumbMap_[key] = thumb;
+        });
+      } catch (err) {
+        // the map is an optimisation only - covers fall back to full size
+      }
+      return _homeThumbMap_;
+    }
+
+    function homeCoverImageUrl(url) {
+      const u = normalizeImageUrl(url || "");
+      if (!u) return "";
+      // Google Drive thumbnails can be re-served at any width
+      if (/drive\.google\.com\/thumbnail\?/.test(u)) {
+        return /[?&]sz=/i.test(u) ? u.replace(/([?&]sz=)w\d+/i, "$1w480") : u + "&sz=w480";
+      }
+      // Supabase originals have a deterministic thumbnail in the library
+      return homeThumbMap_()[u] || u;
+    }
+
+    // One place builds every home cover: decoded async, sized to stop
+    // layout shift, and only the first row-ish loads eagerly at high
+    // priority (that is the LCP candidate) - the rest stay lazy.
+    function homeCoverImgHtml_(cls, url, index) {
+      const src = homeCoverImageUrl(url) || getDefaultImageUrl();
+      const eager = Number(index || 0) < 8;
+      return "<img class='" + cls + "' src='" + escapeHtml(src) + "' alt='' width='400' height='600' decoding='async'" +
+        (eager ? " fetchpriority='high'" : " loading='lazy'") + " />";
+    }
+
     function getImageIdentityKeys(url, legacyUrl) {
       const keys = {};
       [url, legacyUrl].forEach(function (candidate) {
@@ -946,11 +988,22 @@
     }
 
     function hasUsableDraftSectionCache(cached) {
-      const sections = Array.isArray(cached && cached.sections) ? cached.sections : [];
-      if (!sections.length) return false;
-      return sections.some(function (section) {
-        return typeof (section && section.text) === "string" || typeof (section && section.markdown_content) === "string";
-      });
+      if (!cached) return false;
+      const sections = Array.isArray(cached.sections) ? cached.sections : [];
+      if (sections.length) {
+        return sections.some(function (section) {
+          return typeof (section && section.text) === "string" || typeof (section && section.markdown_content) === "string";
+        });
+      }
+      // Loaded-but-empty documents and not-found rows are valid cache
+      // states. Without this, every empty document type refetched on
+      // every trigger - the whole doc-type fan-out re-hammered Supabase
+      // repeatedly per interaction. Re-check after 5 minutes.
+      if (cached.loaded === true || cached.notFound === true) {
+        const at = Date.parse(cached.cachedAt || "") || 0;
+        return (Date.now() - at) < 5 * 60 * 1000;
+      }
+      return false;
     }
 
     function getProjectSummaryCacheKey(project) {
@@ -1166,6 +1219,7 @@
               text: sectionedText || result.text || "",
               title: result.title || config.label,
               sections: Array.isArray(result.sections) ? result.sections : [],
+              loaded: true,
               dirty: false,
               loading: false
             });
@@ -1505,6 +1559,7 @@
     }
 
     function persistImagePickerLibraryCache(files, lastLoadedAt) {
+      _homeThumbMap_ = null; // cover thumbnail map must see new uploads
       try {
         localStorage.setItem(IMAGE_PICKER_LIBRARY_CACHE_KEY, JSON.stringify({
           files: Array.isArray(files) ? files : [],
@@ -2502,6 +2557,33 @@
         });
     }
 
+    // Series meta cache (cache-first like the projects cache): the HOME
+    // series grid and its cover images are the LCP candidates, so they
+    // must start loading at boot, not after the network loader chain.
+    const SERIES_META_CACHE_KEY = "writing_dashboard_series_meta_cache_v1";
+    function loadSeriesMetaFromCache() {
+      try {
+        const raw = localStorage.getItem(SERIES_META_CACHE_KEY);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        const byId = parsed && parsed.byId && typeof parsed.byId === "object" ? parsed.byId : null;
+        if (!byId || !Object.keys(byId).length) return false;
+        appState.seriesMetaById = byId;
+        if (typeof applySeriesMetaToProjects === "function") applySeriesMetaToProjects();
+        return true;
+      } catch (err) {
+        console.warn("Series meta cache read failed", err);
+        return false;
+      }
+    }
+    function persistSeriesMetaToCache(byId) {
+      try {
+        localStorage.setItem(SERIES_META_CACHE_KEY, JSON.stringify({ byId: byId || {}, savedAt: Date.now() }));
+      } catch (err) {
+        console.warn("Series meta cache write failed", err);
+      }
+    }
+
     function loadSeriesMeta() {
       if ((!sbClient && (typeof google === "undefined" || !google.script || !google.script.run))) {
         appState.seriesMetaById = {};
@@ -2530,6 +2612,7 @@
           });
           appState.seriesMetaById = byId;
           applySeriesMetaToProjects();
+          persistSeriesMetaToCache(byId);
           return byId;
         })
         .catch(function () {
@@ -7760,12 +7843,12 @@
       return HOME_WRITING_STATUS.test(String(status || "")) ? "writing" : "planning";
     }
 
-    function homeContinueCardHtml(e) {
+    function homeContinueCardHtml(e, idx) {
       var p = e.project;
       var cover = normalizeImageUrl(p.image || p.series_image || "") || getDefaultImageUrl();
       var eyebrow = (p.series ? escapeHtml(p.series) : "Standalone") + (homeBookNumber(p) ? " \u00b7 Book " + escapeHtml(homeBookNumber(p)) : "");
       return "<button type='button' class='home-continue-card" + (Number(appState.selectedRowNumber || 0) === Number(p.rowNumber) && !_homeSelectedSeriesId ? " is-selected" : "") + "' data-home-open-book='" + Number(p.rowNumber) + "'>" +
-        "<img class='home-continue-cover' src='" + escapeHtml(cover) + "' alt='' />" +
+        homeCoverImgHtml_("home-continue-cover", cover, idx) +
         "<div class='home-continue-copy'>" +
         "<div class='home-continue-eyebrow'>" + eyebrow + "</div>" +
         "<div class='home-continue-title'>" + escapeHtml(p.title || "Untitled") + "</div>" +
@@ -7977,12 +8060,12 @@
         grid.innerHTML = "<div class='home-empty'>No series match your search.</div>";
         return;
       }
-      grid.innerHTML = cards.map(function (s) {
+      grid.innerHTML = cards.map(function (s, idx) {
         var books = (projects || []).filter(function (p) { return Number(p.series_id || 0) === Number(s.id); });
         var cover = normalizeImageUrl(s.seriesImageUrl || "") ||
           (books.length ? (normalizeImageUrl(books[0].image || "") || getDefaultImageUrl()) : getDefaultImageUrl());
         return "<button type='button' class='home-library-card" + (Number(_homeSelectedSeriesId || 0) === Number(s.id) ? " is-selected" : "") + "' data-home-open-series='" + Number(s.id) + "'>" +
-          "<img class='home-library-card-cover' src='" + escapeHtml(cover) + "' alt='' />" +
+          homeCoverImgHtml_("home-library-card-cover", cover, idx) +
           "<div class='home-library-card-eyebrow'>Series</div>" +
           "<div class='home-library-card-title'>" + escapeHtml(s.name || "Untitled") + "</div>" +
           "<div class='home-library-card-meta'>" + books.length + " book" + (books.length === 1 ? "" : "s") +
@@ -10676,6 +10759,11 @@ var notes = result.notes || [];
       if (!loadProjectsFromCache()) {
         setStatus("Loading projects...", "warn");
       }
+      // Series meta paints the home cover grid: hydrate from cache and
+      // render immediately so cover images start loading at boot.
+      if (loadSeriesMetaFromCache() && typeof renderHomeDashboard === "function") {
+        renderHomeDashboard();
+      }
 
       if ((!sbClient && (typeof google === "undefined" || !google.script || !google.script.run))) {
         setStatus("supabaseRunner not available.", "error");
@@ -10702,6 +10790,9 @@ var notes = result.notes || [];
               : [];
 
             loadSeriesMeta().then(function () {
+              // The series grid and its cover images (LCP) start here -
+              // do not make them wait for the remaining loader chain.
+              if (typeof renderHomeDashboard === "function") renderHomeDashboard();
               return loadDocumentTypes();
             }).then(function () {
               return loadGenerationPrompts();

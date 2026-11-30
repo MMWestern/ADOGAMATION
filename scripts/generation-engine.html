@@ -1,21 +1,40 @@
     var _generationContentCache = {};
+    var _generationContentInflight = {};
 
-    function loadGenerationContent(projectId, docType) {
+    // opts.skipIfCached: preloads may not re-fetch warm content (boot ran
+    // the fan-out twice). Explicit callers (review opens) always fetch.
+    function loadGenerationContent(projectId, docType, opts) {
+      opts = opts || {};
       return new Promise(function (resolve) {
         if (!projectId || !docType) { resolve({}); return; }
-        supabaseRunner
-          .withSuccessHandler(function (json) {
-            try {
-              var data = JSON.parse(json);
-              if (data.ok && data.content) {
-                var key = projectId + ":" + docType;
-                _generationContentCache[key] = data.content;
-              }
-            } catch (err) { console.error("load generation content error", err); }
-            resolve(_generationContentCache[projectId + ":" + docType] || {});
-          })
-          .withFailureHandler(function () { resolve({}); })
-          .getSupabaseGenerationContentJsonFromClient(projectId, docType);
+        var key = projectId + ":" + docType;
+        if (opts.skipIfCached && _generationContentCache[key]) {
+          resolve(_generationContentCache[key]);
+          return;
+        }
+        if (_generationContentInflight[key]) {
+          _generationContentInflight[key].then(function (c) { resolve(c || {}); });
+          return;
+        }
+        var fetchPromise = new Promise(function (innerResolve) {
+          supabaseRunner
+            .withSuccessHandler(function (json) {
+              try {
+                var data = JSON.parse(json);
+                if (data.ok && data.content) {
+                  _generationContentCache[key] = data.content;
+                }
+              } catch (err) { console.error("load generation content error", err); }
+              innerResolve(_generationContentCache[key] || {});
+            })
+            .withFailureHandler(function () { innerResolve(_generationContentCache[key] || {}); })
+            .getSupabaseGenerationContentJsonFromClient(projectId, docType);
+        });
+        _generationContentInflight[key] = fetchPromise;
+        fetchPromise.then(function (content) {
+          delete _generationContentInflight[key];
+          resolve(content || {});
+        });
       });
     }
 
@@ -269,6 +288,6 @@
       if (!keys.length) return Promise.resolve();
       return Promise.all(keys.map(function (k) {
         var parts = k.split(":");
-        return loadGenerationContent(parts[0], parts[1]);
+        return loadGenerationContent(parts[0], parts[1], { skipIfCached: true });
       }));
     }

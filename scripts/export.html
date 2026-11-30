@@ -594,6 +594,8 @@
         });
       }
 
+      html = (typeof bookNeutralizeLocalImages_ === "function") ? bookNeutralizeLocalImages_(html) : html;
+
       // Footer
       html += "<div class='page-footer'>" + escapeHtml(projectName || "Export") + " \u2014 " + d + "</div>";
       html += "</body></html>";
@@ -811,6 +813,21 @@
       };
     }
 
+    // Copyright-page presentation (author tweak 2026-11-29): alignment,
+    // text size and top offset for the copyright block. One resolved object
+    // drives preview, print AND the EPUB (preview = export parity). Defaults
+    // reproduce the original centred 0.85em block 30% down the page.
+    function bookCopyrightStyle_(bs) {
+      bs = bs || getBookSettings_();
+      var align = String(bs.copyrightAlign || "center");
+      if (align !== "center" && align !== "left" && align !== "right") align = "center";
+      return {
+        align: align,
+        sizeEm: numClamp_(bs.copyrightSize, 0.6, 1.4, 0.85),
+        topPct: numClamp_(bs.copyrightTop, 0, 95, 30)
+      };
+    }
+
     // ============================================================
     // Print setup — resolved geometry for the print interior
     // (docs/PRINT_INTERIOR_SPEC.md: KDP + IngramSpark rules).
@@ -846,9 +863,9 @@
     // Live page count when the Previewer has laid the book out (same column
     // renderer the layout uses), else an estimate from the word count at the
     // trim's typical words-per-page.
-    function bookPageCountEstimate_() {
+    function bookPageCountEstimate_(skipPreviewer) {
       var n = 0;
-      if (typeof document !== "undefined" && typeof previewerMaxIndex_ === "function") {
+      if (!skipPreviewer && typeof document !== "undefined" && typeof previewerMaxIndex_ === "function") {
         var page = document.getElementById("previewerPage");
         if (page && page.firstElementChild && page.clientWidth > 0) {
           n = previewerMaxIndex_() + 1;
@@ -904,7 +921,11 @@
     // Live print hint under the print fields: page estimate, spine width by
     // paper bulk, and the gutter the page count resolves to. Reads the FIELD
     // values (not the saved settings) so it tracks what you are typing.
-    function updateBookSetupPrintHint_() {
+    // quick = skip previewer geometry (a forced full-book layout) and use
+    // the word estimate; the settle refresh pins the exact count. Writes
+    // only when the text changes - a repeat write invalidated layout and
+    // cost a full re-layout on the next read (~700ms in big books).
+    function updateBookSetupPrintHint_(quick) {
       var el = document.getElementById("bookSetupPrintHint");
       if (!el) return;
       var get = function (id) {
@@ -912,15 +933,16 @@
         return e ? String(e.value || "") : "";
       };
       var inch = function (v) { return (Math.round(Number(v) * 1000) / 1000) + "\u2033"; };
-      var pages = bookPageCountEstimate_();
+      var pages = bookPageCountEstimate_(!!quick);
       var stock = bookPaperStock_(get("bookSetupPrintPaper"));
       var gutter = Number(get("bookSetupPrintGutter")) || 0;
       var auto = !gutter;
       if (auto) gutter = bookGutterForPages_(pages, stock);
       var spine = Math.round(pages * stock.ppi * 1000) / 1000;
-      el.textContent = "\u2248 " + pages + " pages \u00b7 " + stock.short +
+      var text = "\u2248 " + pages + " pages \u00b7 " + stock.short +
         " spine " + inch(spine) + " \u00b7 " +
         (auto ? "auto gutter " + inch(gutter) : "gutter " + inch(gutter) + " (manual)");
+      if (el.textContent !== text) el.textContent = text;
     }
 
     // ============================================================
@@ -981,7 +1003,8 @@
         raisedSize: s.raisedSize, raisedFont: s.raisedFont, raisedFontId: s.raisedFontId,
         raisedWeight: s.raisedWeight, raisedQuote: s.raisedQuote, raisedQuoteSize: s.raisedQuoteSize,
         leadInMode: s.leadInMode, leadInWords: s.leadInWords, leadInTracking: s.leadInTracking,
-        imprintName: s.copyrightPublisher || "", imprintLogo: s.imprintLogo || ""
+        imprintName: s.copyrightPublisher || "", imprintLogo: s.imprintLogo || "",
+        copyrightAlign: s.copyrightAlign, copyrightSize: s.copyrightSize, copyrightTop: s.copyrightTop
       };
     }
 
@@ -992,7 +1015,8 @@
        "dropCaps", "dropCapSize", "sceneBreak", "sceneBreakStyle", "chapterTitleAlign", "chapterTitleSize",
        "chapterTitleWeight", "chapterTitleTracking",
        "initialStyle", "openingApplyTo", "raisedSize", "raisedFont", "raisedFontId",
-       "raisedWeight", "raisedQuote", "raisedQuoteSize", "leadInMode", "leadInWords", "leadInTracking"].forEach(function (k) {
+       "raisedWeight", "raisedQuote", "raisedQuoteSize", "leadInMode", "leadInWords", "leadInTracking",
+       "copyrightAlign", "copyrightSize", "copyrightTop"].forEach(function (k) {
         if (ts[k] !== undefined) s[k] = ts[k];
       });
       // The imprint travels with the theme but never overwrites book-specific edits
@@ -1239,6 +1263,50 @@
       return html + "</div>";
     }
 
+    // Dedication page (front matter, after copyright). Model: Lacuna
+    // section-templates/dedication.txt - plain centred text, one paragraph
+    // per line. Tick box creates the page; blank text = no page at all.
+    function bookDedicationHtml_() {
+      var s = getBookSettings_();
+      if (!s.dedicationOn) return "";
+      var text = String(s.dedicationText || "");
+      var lines = text.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+      if (!lines.length) return "";
+      return "<div class='dedication' id='pvw-front-dedication'>" +
+        lines.map(function (l) { return "<p>" + escapeHtml(l) + "</p>"; }).join("") +
+        "</div>";
+    }
+
+    // Further-reading / also-by back matter. Model: Lacuna also-by.txt -
+    // an intro line naming the book, the entries list, optional find-more
+    // line. {{BOOK_TITLE}} in heading/intro substitutes the book title.
+    function bookFurtherReadingHtml_(title, s) {
+      s = s || getBookSettings_();
+      if (!s.furtherReadingOn) return "";
+      var sub = function (t) {
+        return String(t || "").replace(/\{\{\s*BOOK_TITLE\s*\}\}/g, String(title || "this book"));
+      };
+      var heading = String(s.furtherReadingHeading || "").trim() || "Further Reading";
+      var list = String(s.furtherReadingList || "").split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+      var link = String(s.furtherReadingLink || "").trim();
+      var intro = String(s.furtherReadingIntro || "").trim();
+      if (!list.length && !link) return "";
+      if (!intro) intro = "If you enjoyed {{BOOK_TITLE}}, you might also like:";
+      var html = "<div class='further-reading' id='pvw-back-further'>" +
+        "<h1>" + escapeHtml(sub(heading)) + "</h1>" +
+        "<p class='fr-intro'>" + escapeHtml(sub(intro)) + "</p>";
+      if (list.length) {
+        html += "<ul>" + list.map(function (l) {
+          return "<li>" + escapeHtml(l) + "</li>";
+        }).join("") + "</ul>";
+      }
+      if (link) {
+        var hrefSafe = /^(https?:|mailto:)/i.test(link) ? link : "https://" + link;
+        html += "<p class='fr-link'>Find more at <a href='" + escapeHtml(hrefSafe) + "'>" + escapeHtml(link.replace(/^https?:\/\//i, "")) + "</a>.</p>";
+      }
+      return html + "</div>";
+    }
+
     function setBookImprintLogo_(url) {
       var s = getBookSettings_();
       s.imprintLogo = String(url || "").trim();
@@ -1292,6 +1360,19 @@
       set("bookSetupRights", s.copyrightRights || "");
       set("bookSetupPublisher", s.copyrightPublisher || "");
       set("bookSetupExtra", s.copyrightExtra || "");
+      setSelectValue_("bookSetupCopyrightAlign", String(s.copyrightAlign || "center"));
+      setSelectValue_("bookSetupCopyrightSize", s.copyrightSize !== undefined ? String(s.copyrightSize) : "0.85");
+      setSelectValue_("bookSetupCopyrightTop", s.copyrightTop !== undefined ? String(s.copyrightTop) : "30");
+      var dedOn = document.getElementById("bookSetupDedicationOn");
+      if (dedOn) dedOn.checked = !!s.dedicationOn;
+      var frOn = document.getElementById("bookSetupFurtherOn");
+      if (frOn) frOn.checked = !!s.furtherReadingOn;
+      set("bookSetupDedication", s.dedicationText || "");
+      set("bookSetupFurtherHeading", s.furtherReadingHeading || "");
+      set("bookSetupFurtherIntro", s.furtherReadingIntro || "");
+      set("bookSetupFurtherList", s.furtherReadingList || "");
+      set("bookSetupFurtherLink", s.furtherReadingLink || "");
+      updateBookSetupBackMatterVis_();
       // Series pre-fills from the project only when the book has none yet
       set("bookSetupSeries", s.copyrightSeries || ((project && project.series) ? String(project.series).trim() : ""));
       set("bookSetupBookNumber", s.copyrightBookNumber || "");
@@ -1363,7 +1444,9 @@
       }
       renderBookThemeSelect_();
       renderBookThemeHint_();
-      updateBookSetupPrintHint_();
+      // quick: no previewer geometry read on the open path - the settle
+      // refreshes the exact page count once the layout lands
+      updateBookSetupPrintHint_(true);
     }
 
     // --- Book setup modal ---
@@ -1372,6 +1455,10 @@
     function openBookSetupModal_() {
       var modal = document.getElementById("bookSetupModal");
       if (!modal) return;
+      // Fast layout from the very first read: the form fill and the
+      // position capture must not force a full-book layout (~700ms in
+      // big manuscripts) before the panel even starts sliding.
+      previewerFastLayout_(true);
       // Snapshot so Cancel can revert everything
       appState.writingWorkspace._bookSetupSnapshot = JSON.parse(JSON.stringify(getBookSettings_()));
       fillBookSetupForm_();
@@ -1382,40 +1469,80 @@
       previewerRescheduleLayout_(pos);
     }
 
-    // The slide changes the device screen width. Re-flow the pages on EVERY
-    // frame of the transition: one end-of-transition re-layout leaves a
-    // visible jump as it rests. Keeps the reader's place throughout.
+    // The slide changes the device screen width. Re-flow the pages
+    // through the transition, but throttled: a full multi-column reflow
+    // of the whole book every frame freezes big manuscripts, so reflow
+    // at most every ~90ms (plus the settle below) - still smooth, but
+    // ~5 reflows instead of one per frame. During the transition the
+    // chapters lay out lazily (fast mode): only what's on screen is
+    // measured (~20ms per run vs ~800ms for the whole book), and the
+    // settle drops fast mode and lands the exact layout once at rest.
     var previewerLayoutRaf_ = null;
     var previewerLayoutSettleTimer_ = null;
+    var previewerLayoutSettleIdle_ = null;
+
+    function previewerFastLayout_(on) {
+      previewerPageEls_().forEach(function (p) {
+        p.classList.toggle("pv-fast-layout", !!on);
+      });
+    }
+
+    function previewerCancelSettle_() {
+      if (previewerLayoutSettleTimer_) { clearTimeout(previewerLayoutSettleTimer_); previewerLayoutSettleTimer_ = null; }
+      if (previewerLayoutSettleIdle_ !== null) {
+        if (typeof cancelIdleCallback === "function") cancelIdleCallback(previewerLayoutSettleIdle_);
+        else clearTimeout(previewerLayoutSettleIdle_);
+        previewerLayoutSettleIdle_ = null;
+      }
+    }
 
     function previewerRescheduleLayout_(pos) {
       if (previewerLayoutRaf_) cancelAnimationFrame(previewerLayoutRaf_);
-      if (previewerLayoutSettleTimer_) clearTimeout(previewerLayoutSettleTimer_);
+      previewerCancelSettle_();
+      previewerFastLayout_(true);
       var start = Date.now();
+      var lastRun = 0;
       var step = function () {
         previewerLayoutRaf_ = null;
         var page = document.getElementById("previewerPage");
-        if (page) {
+        var now = Date.now();
+        if (page && now - lastRun >= 90) {
+          lastRun = now;
           layoutPreviewerPages_();
           if (pos) previewerRestorePos_(pos);
         }
-        if (Date.now() - start < 450) previewerLayoutRaf_ = requestAnimationFrame(step);
+        if (now - start < 450) previewerLayoutRaf_ = requestAnimationFrame(step);
       };
       previewerLayoutRaf_ = requestAnimationFrame(step);
-      // Fallback: background tabs throttle rAF, so land the layout once the
-      // transition would be done regardless of frames actually painting.
-      previewerLayoutSettleTimer_ = setTimeout(function () {
+      // Truth pass: drop fast mode and land the exact layout once at
+      // rest. Runs at idle and keeps deferring while you interact, so
+      // its full-book exact re-layout (~700ms in big manuscripts) never
+      // lands in the middle of a burst of changes - that pass was the
+      // stutter felt AFTER every click.
+      var settle = function () {
+        previewerLayoutSettleIdle_ = null;
         previewerLayoutSettleTimer_ = null;
         var page = document.getElementById("previewerPage");
         if (!page) return;
+        previewerFastLayout_(false);
         layoutPreviewerPages_();
         if (pos) previewerRestorePos_(pos);
-      }, 500);
+        if (typeof updateBookSetupPrintHint_ === "function") updateBookSetupPrintHint_();
+      };
+      previewerLayoutSettleTimer_ = setTimeout(function () {
+        previewerLayoutSettleTimer_ = null;
+        if (typeof requestIdleCallback === "function") {
+          previewerLayoutSettleIdle_ = requestIdleCallback(settle, { timeout: 1500 });
+        } else {
+          settle();
+        }
+      }, 400);
     }
 
     function closeBookSetupModal_() {
       var modal = document.getElementById("bookSetupModal");
       if (!modal) return;
+      previewerFastLayout_(true);
       var pos = previewerCapturePos_();
       modal.classList.remove("is-open");
       modal.setAttribute("aria-hidden", "true");
@@ -1444,6 +1571,18 @@
       show("bookSetupLeadInWordsField", lead === "first-n-words");
     }
 
+    // The dedication / further-reading fields only exist once their page is
+    // created - the tick box gates both the page and the fields.
+    function updateBookSetupBackMatterVis_() {
+      var on = function (id) { var el = document.getElementById(id); return el ? !!el.checked : false; };
+      var show = function (id, vis) {
+        var el = document.getElementById(id);
+        if (el) el.hidden = !vis;
+      };
+      show("bookSetupDedicationFields", on("bookSetupDedicationOn"));
+      show("bookSetupFurtherFields", on("bookSetupFurtherOn"));
+    }
+
     // Read the panel's fields into the settings (no persist) + re-flow the book
     function applyBookSetupLive_() {
       var s = getBookSettings_();
@@ -1455,6 +1594,19 @@
       s.copyrightRights = get("bookSetupRights");
       s.copyrightPublisher = get("bookSetupPublisher");
       s.copyrightExtra = get("bookSetupExtra");
+      s.copyrightAlign = get("bookSetupCopyrightAlign") || "center";
+      s.copyrightSize = get("bookSetupCopyrightSize") || "0.85";
+      s.copyrightTop = get("bookSetupCopyrightTop") || "30";
+      var dedOn = document.getElementById("bookSetupDedicationOn");
+      s.dedicationOn = dedOn ? !!dedOn.checked : false;
+      var frOn = document.getElementById("bookSetupFurtherOn");
+      s.furtherReadingOn = frOn ? !!frOn.checked : false;
+      s.dedicationText = get("bookSetupDedication");
+      s.furtherReadingHeading = get("bookSetupFurtherHeading");
+      s.furtherReadingIntro = get("bookSetupFurtherIntro");
+      s.furtherReadingList = get("bookSetupFurtherList");
+      s.furtherReadingLink = get("bookSetupFurtherLink");
+      updateBookSetupBackMatterVis_();
       s.copyrightSeries = get("bookSetupSeries");
       s.copyrightBookNumber = get("bookSetupBookNumber");
       s.printTrim = get("bookSetupPrintTrim") || "5.5x8.5";
@@ -1667,6 +1819,7 @@
 
     function epubStyleCss(bs) {
       bs = bs || getBookSettings_();
+      var cw = bookCopyrightStyle_(bs);
       var gap = Number(bs.paraGap || 0) || 0;
       var titleAlign = (bs.chapterTitleAlign === "left") ? "left" : "center";
       var titleSize = Number(bs.chapterTitleSize) || 1.6;
@@ -1802,15 +1955,31 @@
         ".scene-break.sb-blank { letter-spacing: 0; color: inherit; }\n" +
         // Epigraph: the quote under a chapter title (small caps, centered)
         ".epigraph { text-align: center; text-indent: 0; font-variant: small-caps; letter-spacing: 0.03em; font-style: normal; font-size: 0.95em; margin: 1.2em 8% 1.8em; }\n" +
+        // Front matter carries its INTENDED typography (V handover §4.3):
+        // the generic `p` rule (justify) must never decide these lines -
+        // semantic rules below own alignment, matching previewer + print.
         ".title-page { text-align: center; margin: 12% 8% 0; text-indent: 0; }\n" +
+        ".title-page p { text-align: center; hyphens: none; text-indent: 0; }\n" +
         ".title-page .book-title { font-size: 2em; margin: 0 0 0.4em; }\n" +
         ".title-page .book-author { font-size: 1.15em; font-style: italic; margin: 0 0 2.5em; }\n" +
         ".title-page img { max-width: 60%; max-height: 55%; margin: 0 auto 2em; display: block; }\n" +
-        ".copyright { text-align: center; text-indent: 0; margin-top: 30%; font-size: 0.85em; color: #444; }\n" +
+        ".copyright { text-align: " + cw.align + "; text-indent: 0; margin-top: " + cw.topPct + "%; font-size: " + cw.sizeEm + "em; color: #444; }\n" +
+        ".copyright p { text-align: " + cw.align + "; hyphens: none; text-indent: 0; }\n" +
         ".copyright .copyright-title { font-size: 1.2em; margin-bottom: 0.8em; }\n" +
-        ".imprint { text-align: center; text-indent: 0; margin-top: 2.2em; }\n" +
+        ".imprint { text-align: " + cw.align + "; text-indent: 0; margin-top: 2.2em; }\n" +
+        ".imprint p { text-align: " + cw.align + "; hyphens: none; text-indent: 0; }\n" +
         ".imprint img { max-width: 28%; max-height: 130px; display: block; margin: 0 auto 0.5em; }\n" +
         ".imprint .imprint-name { margin: 0; font-size: 0.92em; letter-spacing: 0.12em; text-transform: uppercase; }\n" +
+        // Dedication + further reading: own their typography (V §4.3) - the
+        // generic p rule must not decide these lines. Dedication is centred
+        // and lightly spaced; further reading is ordinary left-side text.
+        ".dedication { text-align: center; text-indent: 0; margin-top: 30%; font-size: 1em; }\n" +
+        ".dedication p { text-align: center; hyphens: none; text-indent: 0; margin: 0 0 0.8em; }\n" +
+        ".further-reading { text-indent: 0; margin-top: 2em; }\n" +
+        ".further-reading p { text-indent: 0; }\n" +
+        ".further-reading .fr-intro { font-style: italic; margin: 0 0 1em; }\n" +
+        ".further-reading ul { margin: 0 0 1.2em 1.5em; }\n" +
+        ".further-reading .fr-link { margin-top: 1.4em; }\n" +
         "blockquote { margin: 1em 2em; font-style: italic; text-indent: 0; }\n" +
         "ul, ol { margin: 0.8em 1.5em; }\n" +
         "li { margin: 0.25em 0; }\n" +
@@ -2358,7 +2527,7 @@
         }
       });
 
-      // Scene breaks: <hr> or paragraphs that are just asterisks/dashes
+      // Scene breaks: <hr> or paragraphs that are just asterisks/dashes.
       var bsScene = (typeof getBookSettings_ === "function") ? getBookSettings_() : {};
       var sceneText = bsScene.sceneBreak ? bsScene.sceneBreak : "* * *";
       var sceneStyle = String(bsScene.sceneBreakStyle || "text");
@@ -2665,6 +2834,7 @@
     // block so what gets measured is exactly what gets printed. Theme values
     // arrive through the same CSS variables the Previewer/EPUB use.
     function bookPrintTypeCss_() {
+      var cw = bookCopyrightStyle_(getBookSettings_());
       return [
         ".print-type { font-family: var(--pv-body-font, Georgia, serif);",
         "  font-size: 11pt; line-height: var(--pv-line-height, 1.4);",
@@ -2699,12 +2869,20 @@
         ".print-type .title-page .book-title { font-size: 2em; margin: 0 0 0.4em; }",
         ".print-type .title-page .book-author { font-size: 1.15em; font-style: italic; margin: 0 0 2.5em; }",
         ".print-type .title-page img { max-width: 60%; max-height: 260px; margin: 0 auto 2em; display: block; }",
-        ".print-type .copyright { text-align: center; text-indent: 0; margin-top: 30%; font-size: 0.85em; color: #444; }",
-        ".print-type .copyright p { text-indent: 0; }",
+        ".print-type .copyright { text-align: " + cw.align + "; text-indent: 0; margin-top: " + cw.topPct + "%; font-size: " + cw.sizeEm + "em; color: #444; }",
+        ".print-type .copyright p { text-indent: 0; text-align: " + cw.align + "; hyphens: none; }",
         ".print-type .copyright .copyright-title { font-size: 1.2em; margin-bottom: 0.8em; }",
-        ".print-type .imprint { text-align: center; text-indent: 0; margin-top: 2.2em; }",
+        ".print-type .imprint { text-align: " + cw.align + "; text-indent: 0; margin-top: 2.2em; }",
+        ".print-type .imprint p { text-indent: 0; text-align: " + cw.align + "; hyphens: none; }",
         ".print-type .imprint img { max-width: 28%; max-height: 130px; display: block; margin: 0 auto 0.5em; }",
         ".print-type .imprint .imprint-name { margin: 0; font-size: 0.92em; letter-spacing: 0.12em; text-transform: uppercase; }",
+        ".print-type .dedication { text-align: center; text-indent: 0; margin-top: 30%; font-size: 1em; }",
+        ".print-type .dedication p { text-align: center; hyphens: none; text-indent: 0; margin: 0 0 0.8em; }",
+        ".print-type .further-reading { text-indent: 0; margin-top: 2em; }",
+        ".print-type .further-reading p { text-indent: 0; }",
+        ".print-type .further-reading .fr-intro { font-style: italic; margin: 0 0 1em; }",
+        ".print-type .further-reading ul { margin: 0 0 1.2em 1.5em; }",
+        ".print-type .further-reading .fr-link { margin-top: 1.4em; }",
         ".print-type .previewer-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }",
         ".print-type .previewer-toc h2 { text-align: var(--pv-title-align, center);",
         "  font-family: var(--pv-heading-font, inherit); font-weight: var(--pv-title-weight, normal);",
@@ -2891,6 +3069,7 @@
       var segs = (appState.writingWorkspace && appState.writingWorkspace.segments) || [];
       if (!segs.length) return "";
       var bs = getBookSettings_();
+      var cw = bookCopyrightStyle_(bs);
       var ps = bookPrintSetup_();
       var geo = bookPrintGeometry_(ps);
       var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
@@ -3383,6 +3562,21 @@
     // builds the Previewer's TOC; "folios" builds the print TOC with dot
     // leaders and fixed-width folios (chapterFolios: chapter index -> folio,
     // so digit count never re-flows the block and pagination stays stable).
+    // Word-paste defect class: manuscript <img src="file:..."> can never
+    // load from the app (the browser blocks local resources) and every
+    // re-render re-fires the blocked requests as console errors. Preview
+    // and print show a placeholder instead. The EPUB path keeps the
+    // originals so the local-file gate can still warn at export.
+    function bookNeutralizeLocalImages_(html) {
+      return String(html || "").replace(/<img\b[^>]*>/gi, function (tag) {
+        var m = tag.match(/\ssrc=["']([^"']*)["']/i);
+        if (!m || !/^(?:file:|[a-z]:[\\/]|\\\\)/i.test(m[1])) return tag;
+        return "<span class='img-local-missing' title='" + escapeHtml(m[1]) +
+          "' style='display:inline-block;border:1px dashed #c07070;padding:0.25em 0.6em;" +
+          "font-size:0.82em;color:#c07070;letter-spacing:0.04em'>[image missing]</span>";
+      });
+    }
+
     function bookContentHtml_(o) {
       o = o || {};
       var segs = o.segs || [];
@@ -3404,6 +3598,11 @@
         "</div>";
       // Copyright page (mirrors copyright.xhtml)
       book += bookCopyrightHtml_(title, author, today);
+      // Dedication page (mirrors dedication.xhtml) - front matter, after copyright
+      var dedicationHtml = bookDedicationHtml_();
+      book += dedicationHtml;
+      // Further-reading back matter (mirrors further-reading.xhtml) - last
+      var furtherHtml = bookFurtherReadingHtml_(title);
       if (o.tocMode === "folios") {
         book += "<div class='previewer-toc'><h2>Table of Contents</h2><ol>";
         segs.forEach(function (s, i) {
@@ -3420,9 +3619,14 @@
         if (coverUrl) book += "<li class='pv-toc-front'><a href='#pvw-front-cover'>Cover</a></li>";
         book += "<li class='pv-toc-front'><a href='#pvw-front-title'>Title page</a></li>";
         book += "<li class='pv-toc-front'><a href='#pvw-front-copyright'>Copyright</a></li>";
+        if (dedicationHtml) book += "<li class='pv-toc-front'><a href='#pvw-front-dedication'>Dedication</a></li>";
         segs.forEach(function (s, i) {
           book += "<li><a href='#pvw-ch-" + i + "'>" + escapeHtml(s.title || ("Section " + (i + 1))) + "</a></li>";
         });
+        if (furtherHtml) {
+          var frHead = String((getBookSettings_().furtherReadingHeading) || "").trim() || "Further Reading";
+          book += "<li><a href='#pvw-back-further'>" + escapeHtml(frHead) + "</a></li>";
+        }
         book += "</ol></div>";
       }
       // Chapters - one section each, same rendering as the EPUB chapter files
@@ -3452,7 +3656,10 @@
           (headerHtml || "") + "<h1>" + escapeHtml(ch.title) + "</h1>" + epubBookBody(bodySource) +
           "</section>";
       });
-      return book;
+      book += furtherHtml;
+      // Blocked local images become visible placeholders here - one pass
+      // covers headers, bodies and back matter for preview AND print.
+      return (typeof bookNeutralizeLocalImages_ === "function") ? bookNeutralizeLocalImages_(book) : book;
     }
 
     function layoutPreviewerPages_() {
@@ -3465,6 +3672,10 @@
     }
 
     function renderWritingPreviewer_() {
+      // Everything below reads geometry (print setup, positions) after
+      // invalidating styles - fast layout keeps those reads cheap and the
+      // settle (via previewerRescheduleLayout_) lands the exact layout.
+      previewerFastLayout_(true);
       var st = getWritingPreviewerState_();
       var segs = (appState.writingWorkspace && appState.writingWorkspace.segments) || [];
       var page = document.getElementById("previewerPage");
@@ -3536,6 +3747,10 @@
         p.style.setProperty("--pv-raised-weight", opn.raisedWeight);
         p.style.setProperty("--pv-quote-size", opn.quoteScale + "em");
         p.style.setProperty("--pv-leadin-track", opn.leadInTracking + "em");
+        var cw = bookCopyrightStyle_(bs);
+        p.style.setProperty("--pv-copyright-align", cw.align);
+        p.style.setProperty("--pv-copyright-top", cw.topPct + "%");
+        p.style.setProperty("--pv-copyright-size", cw.sizeEm + "em");
         p.style.setProperty("--pv-line-height", String(Number(bs.lineHeight) || 1.4));
         p.style.setProperty("--pv-para-gap", (Number(bs.paraGap) || 0) + "em");
         p.style.setProperty("--pv-body-font", bookFontStack_(bs.bodyFont));
@@ -3565,6 +3780,10 @@
         coverUrl: coverUrl, today: today, tocMode: "links"
       });
       previewerPageEls_().forEach(function (p) {
+        // Window B mirrors window A only while the spread is actually on -
+        // writing the full book (and walking its ids) into a hidden window
+        // doubled every render for nothing.
+        if (p !== page && !spreadOn) return;
         p.innerHTML = book;
         if (p !== page) {
           // Window B is a visual mirror - strip ids so anchor lookups
@@ -3584,6 +3803,9 @@
           updatePreviewerPageLabel_();
         });
       }
+      // Fast layout through the re-render; the settle lands the exact
+      // layout + reading position once the change is at rest.
+      previewerRescheduleLayout_(keepPos || null);
     }
 
     // --- Reader pagination: each column = one page ---
@@ -3660,7 +3882,7 @@
       }
       var ch = previewerCurrentChapter_();
       if (ch >= 0) text += " \u00b7 Ch " + (ch + 1);
-      label.textContent = text;
+      if (label.textContent !== text) label.textContent = text;
     }
 
     function updatePreviewerPageLabel_() {
@@ -3971,6 +4193,9 @@
         (author ? "<div class='book-author'>" + escapeHtml(author) + "</div>" : "") +
         "</div>" });
       items.push({ id: "copyright", href: "copyright.xhtml", type: "copyright-page", body: bookCopyrightHtml_(title, author, today) });
+      // Dedication (front matter, after copyright; empty = no page)
+      var dedicationBody = bookDedicationHtml_();
+      if (dedicationBody) items.push({ id: "dedication", href: "dedication.xhtml", type: "frontmatter", body: dedicationBody });
 
       // Manuscript chapters — one XHTML file each
       if (data.manuscript) {
@@ -4063,6 +4288,14 @@
         nav.push({ href: "sce.xhtml", label: "Story Structure" });
       }
 
+      // Further reading / also-by back matter (Lacuna also-by model) - the
+      // very last thing in the book; empty settings = no page.
+      var furtherBody = bookFurtherReadingHtml_(title);
+      if (furtherBody) {
+        items.push({ id: "further", href: "further-reading.xhtml", type: "backmatter", body: furtherBody });
+        nav.push({ href: "further-reading.xhtml", label: String((bsTheme && bsTheme.furtherReadingHeading) || "").trim() || "Further Reading" });
+      }
+
       // --- Local-file image gate (handoff §5.1): never silently delete or
       // ship file: URLs. Report each occurrence and require the author to
       // approve omission (or cancel the export to resolve them upstream).
@@ -4150,7 +4383,7 @@
 
       var playOrder = 0;
       var navMap = items.map(function (it) {
-        var label = it.id === "title" ? title : (it.id === "copyright" ? "Copyright" : null);
+        var label = it.id === "title" ? title : (it.id === "copyright" ? "Copyright" : (it.id === "dedication" ? "Dedication" : null));
         if (!label) {
           var found = nav.filter(function (n) { return n.href === it.href; })[0];
           label = found ? found.label : it.href;
@@ -4223,7 +4456,8 @@
       fontFiles.forEach(function (f) {
         files.push({ name: "OEBPS/fonts/" + f.name, data: f.bytes });
       });
-      files.push({ name: "OEBPS/style.css", data: bookFontFaceCss_("fonts/", usedFontIds) + epubStyleCss() });
+      files.push({ name: "OEBPS/style.css", data: bookFontFaceCss_("fonts/", usedFontIds) +
+        epubStyleCss() });
       assets.forEach(function (a) {
         files.push({ name: "OEBPS/images/" + a.name, data: a.bytes });
       });
