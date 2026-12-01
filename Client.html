@@ -7516,6 +7516,9 @@
     }
 
     function studioFlowBack() {
+      // The Writing Inspector lives in the shared right column, so BACK must
+      // never strand it over HOME: hide it up front (belt to the CSS hub guard).
+      if (el.writingInspectorPanel) el.writingInspectorPanel.hidden = true;
       switchHubTab("home");
     }
 
@@ -8916,6 +8919,10 @@ var notes = result.notes || [];
     function switchHubTab(tabName) {
       var safeTab = String(tabName || "studio").trim().toLowerCase();
       if (["home", "studio", "inbox", "publishing", "marketing", "resources"].indexOf(safeTab) === -1) safeTab = "studio";
+      // Mirror the active hub on <body> so the CSS hub guards (Styles.html)
+      // can hard-hide studio-only panels over HOME / INBOX even if a stray
+      // switchMainTab() un-hides them. Must run BEFORE the early return.
+      document.body.dataset.hubTab = safeTab;
       if (activeHubTab === safeTab) return;
       activeHubTab = safeTab;
 

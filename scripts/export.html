@@ -602,6 +602,506 @@
       return html;
     }
 
+    // ============================================================
+    // DOCX (Office Open XML) — the preferred export for Atticus.
+    // Carries the book's STRUCTURE and formatting that survives an
+    // Atticus import: chapter headings, scene breaks, epigraphs,
+    // quotes, emphasis, openings (drop/raised caps), front matter and
+    // paragraph rhythm. Page styling belongs to Atticus themes, but the
+    // settings still seed the styles so the file is right in Word too.
+    // All builders are pure strings — no DOM — so tests can pin them.
+    // ============================================================
+    var DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+    function docxXmlEscape_(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;")
+        // XML 1.0 forbids most control chars outright
+        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+    }
+
+    // Source text arrives as editor HTML: decode the entities we emit,
+    // then the XML writer re-escapes for OOXML.
+    function docxDecodeEntities_(s) {
+      var named = {
+        amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: "\u00a0",
+        mdash: "\u2014", ndash: "\u2013", hellip: "\u2026",
+        lsquo: "\u2018", rsquo: "\u2019", ldquo: "\u201c", rdquo: "\u201d",
+        copy: "\u00a9", reg: "\u00ae", trade: "\u2122", sect: "\u00a7",
+        bull: "\u2022", middot: "\u00b7", rarr: "\u2192", larr: "\u2190",
+        times: "\u00d7", deg: "\u00b0", plusmn: "\u00b1", emsp: "\u2003", thinsp: "\u2009"
+      };
+      return String(s == null ? "" : s).replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, function (m, body) {
+        if (body.charAt(0) === "#") {
+          var code = (body.charAt(1) === "x" || body.charAt(1) === "X")
+            ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+          return isNaN(code) ? m : String.fromCharCode(code);
+        }
+        return Object.prototype.hasOwnProperty.call(named, body) ? named[body] : m;
+      });
+    }
+
+    // Editor HTML -> Word blocks. Deliberately tiny vocabulary (the
+    // editor's own markup): block tags split paragraphs, em/i/strong/b/u
+    // become runs, <hr> and asterisk-only lines become scene breaks,
+    // <blockquote> becomes a quote block. Anything else unwraps to text.
+    function docxBlocksFromHtml_(html) {
+      var blocks = [];
+      var runs = [];
+      var quoteDepth = 0;
+      var pushRun = function (t, fmt) {
+        if (!t) return;
+        runs.push({
+          t: t,
+          b: !!(fmt && fmt.b), i: !!(fmt && fmt.i), u: !!(fmt && fmt.u)
+        });
+      };
+      var flush = function (type) {
+        // Break runs have no .t — they count as content (author blank
+        // lines), whitespace-only text does not (formatting noise
+        // between blocks).
+        var has = runs.some(function (r) { return r.br || (r.t && r.t.replace(/\s/g, "")); });
+        if (has || type === "scenebreak") {
+          blocks.push({ type: quoteDepth > 0 ? "quote" : (type || "p"), runs: runs });
+        }
+        runs = [];
+      };
+      var fmt = { b: 0, i: 0, u: 0 };
+      var tail = String(html == null ? "" : html);
+      var re = /<(\/?)(p|div|br|hr|blockquote|em|i|strong|b|u|span|h[1-6]|li|ul|ol|img|script|style|a|sup|sub)\b[^>]*>|([^<]+)/gi;
+      var m;
+      while ((m = re.exec(tail))) {
+        if (m[3] !== undefined) {
+          var text = docxDecodeEntities_(m[3]).replace(/[ \t]*\r?\n[ \t]*/g, " ");
+          pushRun(text, fmt);
+          continue;
+        }
+        var closing = m[1] === "/";
+        var tag = m[2].toLowerCase();
+        if (tag === "br") {
+          runs.push({ br: true });
+        } else if (tag === "hr") {
+          flush("p");
+          blocks.push({ type: "scenebreak", runs: [] });
+        } else if (tag === "blockquote") {
+          flush("p");
+          if (closing) quoteDepth = Math.max(0, quoteDepth - 1);
+          else quoteDepth++;
+        } else if (tag === "p" || tag === "div" || tag === "li" ||
+          (tag.length === 2 && tag.charAt(0) === "h")) {
+          if (closing || tag !== "br") flush("p");
+        } else if (tag === "em" || tag === "i") {
+          fmt.i += closing ? -1 : 1;
+        } else if (tag === "strong" || tag === "b") {
+          fmt.b += closing ? -1 : 1;
+        } else if (tag === "u") {
+          fmt.u += closing ? -1 : 1;
+        }
+        // span/a/sup/sub/img/script/style/ul/ol: unwrapped or dropped
+      }
+      flush("p");
+      // Whole-block heuristic: "* * *" / "———" / "-----" lines are breaks
+      return blocks.filter(function (b) {
+        if (b.type === "quote") return true;
+        var t = b.runs.map(function (r) { return r.t || ""; }).join("").trim();
+        if (/^(?:\*\s*){2,}\*?$|^\u2014+$|^-{3,}$/.test(t)) {
+          b.type = "scenebreak";
+          return true;
+        }
+        return true;
+      });
+    }
+
+    function docxRunXml_(r) {
+      if (r.br) return "<w:r><w:br/></w:r>";
+      var props = "";
+      if (r.b) props += "<w:b/>";
+      if (r.i) props += "<w:i/>";
+      if (r.u) props += "<w:u w:val=\"single\"/>";
+      if (r.smallCaps) props += "<w:smallCaps/>";
+      if (r.sz) props += "<w:sz w:val=\"" + r.sz + "\"/><w:szCs w:val=\"" + r.sz + "\"/>";
+      return "<w:r>" + (props ? "<w:rPr>" + props + "</w:rPr>" : "") +
+        "<w:t xml:space=\"preserve\">" + docxXmlEscape_(r.t) + "</w:t></w:r>";
+    }
+
+    function docxParaXml_(p) {
+      var props = "";
+      if (p.style) props += "<w:pStyle w:val=\"" + p.style + "\"/>";
+      if (p.pageBreakBefore) props += "<w:pageBreakBefore/>";
+      if (p.keepNext) props += "<w:keepNext/>";
+      if (p.dropCap) {
+        props += "<w:framePr w:dropCap=\"drop\" w:lines=\"" + p.dropCap +
+          "\" w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"text\"/>" +
+          "<w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>";
+      }
+      return "<w:p>" + (props ? "<w:pPr>" + props + "</w:pPr>" : "") +
+        (p.runs || []).map(docxRunXml_).join("") + "</w:p>";
+    }
+
+    // Book settings -> paragraph styles. Atticus re-styles on import,
+    // but Word gets the book's own rhythm: indent, justification, line
+    // height and paragraph gap.
+    function docxStylesXml_(bodyFont, headingFont, s) {
+      s = s || {};
+      var body = docxXmlEscape_(bodyFont || "Georgia");
+      var head = docxXmlEscape_(headingFont || bodyFont || "Georgia");
+      var line = Math.round((Number(s.lineHeight) || 1.4) * 240);
+      var after = Math.round((Number(s.paraGap) || 0) * 240);
+      var indent = s.indent === false || s.indent === 0 ? 0 : 720;
+      var jc = (s.justify === false || s.justify === 0) ? "left" : "both";
+      var titleAlign = s.chapterTitleAlign === "left" ? "left" : "center";
+      var titleSz = Math.round((Number(s.chapterTitleSize) || 1.6) * 24);
+      var titleWeight = String(s.chapterTitleWeight) === "700" ? "<w:b/>" : "";
+      return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+        "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
+        "<w:docDefaults><w:rPrDefault><w:rPr>" +
+        "<w:rFonts w:ascii=\"" + body + "\" w:hAnsi=\"" + body + "\"/>" +
+        "<w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/></w:rPr></w:rPrDefault>" +
+        "<w:pPrDefault><w:pPr><w:spacing w:line=\"" + line + "\" w:lineRule=\"auto\" w:after=\"" + after + "\"/></w:pPr></w:pPrDefault>" +
+        "</w:docDefaults>" +
+        "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/>" +
+        "<w:pPr><w:ind w:firstLine=\"" + indent + "\"/><w:jc w:val=\"" + jc + "\"/></w:pPr></w:style>" +
+        "<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>" +
+        "<w:pPr><w:keepNext/><w:pageBreakBefore/><w:ind w:firstLine=\"0\"/><w:spacing w:before=\"240\" w:after=\"240\"/>" +
+        "<w:jc w:val=\"" + titleAlign + "\"/></w:pPr>" +
+        "<w:rPr><w:rFonts w:ascii=\"" + head + "\" w:hAnsi=\"" + head + "\"/>" + titleWeight +
+        "<w:sz w:val=\"" + titleSz + "\"/><w:szCs w:val=\"" + titleSz + "\"/></w:rPr></w:style>" +
+        "<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>" +
+        "<w:pPr><w:keepNext/><w:pageBreakBefore/><w:ind w:firstLine=\"0\"/><w:spacing w:before=\"240\" w:after=\"240\"/></w:pPr>" +
+        "<w:rPr><w:rFonts w:ascii=\"" + head + "\" w:hAnsi=\"" + head + "\"/><w:i/><w:sz w:val=\"30\"/></w:rPr></w:style>" +
+        "<w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>" +
+        "<w:pPr><w:keepNext/><w:ind w:firstLine=\"0\"/><w:spacing w:before=\"240\" w:after=\"120\"/></w:pPr>" +
+        "<w:rPr><w:rFonts w:ascii=\"" + head + "\" w:hAnsi=\"" + head + "\"/><w:sz w:val=\"26\"/></w:rPr></w:style>" +
+        "<w:style w:type=\"paragraph\" w:styleId=\"SceneBreak\"><w:name w:val=\"Scene Break\"/><w:basedOn w:val=\"Normal\"/>" +
+        "<w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/><w:spacing w:before=\"240\" w:after=\"240\"/></w:pPr></w:style>" +
+        "<w:style w:type=\"paragraph\" w:styleId=\"Epigraph\"><w:name w:val=\"Epigraph\"/><w:basedOn w:val=\"Normal\"/>" +
+        "<w:pPr><w:ind w:firstLine=\"0\" w:left=\"720\" w:right=\"720\"/><w:jc w:val=\"center\"/></w:pPr>" +
+        "<w:rPr><w:smallCaps/><w:sz w:val=\"21\"/></w:rPr></w:style>" +
+        "<w:style w:type=\"paragraph\" w:styleId=\"Quote\"><w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/>" +
+        "<w:pPr><w:ind w:firstLine=\"0\" w:left=\"720\" w:right=\"720\"/></w:pPr><w:rPr><w:i/></w:rPr></w:style>" +
+        "<w:style w:type=\"paragraph\" w:styleId=\"BookTitle\"><w:name w:val=\"Book Title\"/><w:basedOn w:val=\"Normal\"/>" +
+        "<w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/><w:spacing w:before=\"2400\" w:after=\"240\"/></w:pPr>" +
+        "<w:rPr><w:sz w:val=\"48\"/></w:rPr></w:style>" +
+        "<w:style w:type=\"paragraph\" w:styleId=\"MetaLine\"><w:name w:val=\"Meta Line\"/><w:basedOn w:val=\"Normal\"/>" +
+        "<w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr>" +
+        "<w:rPr><w:sz w:val=\"20\"/><w:color w:val=\"666666\"/></w:rPr></w:style>" +
+        "<w:style w:type=\"paragraph\" w:styleId=\"Dedication\"><w:name w:val=\"Dedication\"/><w:basedOn w:val=\"Normal\"/>" +
+        "<w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr></w:style>" +
+        "<w:style w:type=\"paragraph\" w:styleId=\"ListLine\"><w:name w:val=\"List Line\"/><w:basedOn w:val=\"Normal\"/>" +
+        "<w:pPr><w:ind w:firstLine=\"0\" w:left=\"360\"/></w:pPr></w:style>" +
+        "</w:styles>";
+    }
+
+    // Opening treatment for the first paragraph of a chapter: Word's
+    // standard framePr drop cap, or a raised first letter run.
+    function docxOpeningParas_(runs, s) {
+      var style = (typeof bookInitialStyle_ === "function") ? bookInitialStyle_(s) : "none";
+      // Find the first run with text and split its first character out
+      var idx = -1;
+      for (var i = 0; i < runs.length; i++) {
+        if (runs[i].t && runs[i].t.length) { idx = i; break; }
+      }
+      if (style === "none" || idx === -1) return [{ style: "Normal", runs: runs }];
+      var run = runs[idx];
+      var letter = run.t.charAt(0);
+      if (!letter.trim()) return [{ style: "Normal", runs: runs }];
+      var restRun = { t: run.t.slice(1), b: run.b, i: run.i, u: run.u };
+      if (style === "drop") {
+        var lines = Math.max(2, Math.round(Number(s.dropCapSize) || 3));
+        var head = runs.slice(0, idx);
+        var tail = runs.slice(idx + 1);
+        if (restRun.t) tail = [restRun].concat(tail);
+        return [
+          { style: "Normal", dropCap: lines, runs: [{ t: letter, b: run.b, i: run.i, u: run.u }] },
+          { style: "Normal", runs: head.concat(tail) }
+        ];
+      }
+      // raised
+      var raised = runs.slice(0, idx).concat(
+        [{ t: letter, b: run.b, i: run.i, u: run.u, sz: Math.round((Number(s.raisedSize) || 2.5) * 24) }]);
+      if (restRun.t) raised.push(restRun);
+      raised = raised.concat(runs.slice(idx + 1));
+      return [{ style: "Normal", runs: raised }];
+    }
+
+    // data (module export model) + front (book-setup front matter as
+    // plain text) + settings -> the document's paragraph list.
+    function docxBookBlocks_(data, front, s) {
+      s = s || {};
+      front = front || {};
+      var paras = [];
+      var add = function (style, runs, opts) {
+        var p = { style: style, runs: runs || [] };
+        if (opts && opts.pageBreakBefore) p.pageBreakBefore = true;
+        if (opts && opts.keepNext) p.keepNext = true;
+        paras.push(p);
+        return p;
+      };
+      var txt = function (t, fmt) {
+        var r = { t: String(t), b: !!(fmt && fmt.b), i: !!(fmt && fmt.i), u: !!(fmt && fmt.u) };
+        if (fmt && fmt.smallCaps) r.smallCaps = true;
+        return r;
+      };
+
+      // --- Title page ---
+      if (front.title) add("BookTitle", [txt(front.title)]);
+      if (front.author) add("MetaLine", [txt(front.author)]);
+
+      // --- Copyright page (same lines as the book's copyright page) ---
+      var crLines = (front.copyright && front.copyright.lines) || [];
+      if ((front.copyright && front.copyright.title) || crLines.length) {
+        if (front.copyright.title) {
+          add("Normal", [txt(front.copyright.title, { b: true })], { pageBreakBefore: true });
+        }
+        if (front.copyright.series) add("MetaLine", [txt(front.copyright.series)]);
+        crLines.forEach(function (l) { add("Normal", [txt(l)]); });
+      }
+
+      // --- Dedication (heading-less, like the book page) ---
+      if (front.dedication && front.dedication.length) {
+        front.dedication.forEach(function (l, i) {
+          add("Dedication", [txt(l)], { pageBreakBefore: i === 0 });
+        });
+      }
+
+      // --- Manuscript ---
+      if (data && data.manuscript) {
+        if (data.manuscript.summary) {
+          add("Heading1", [txt("Summary")], { pageBreakBefore: true, keepNext: true });
+          String(data.manuscript.summary).split(/\r?\n/).forEach(function (l) {
+            if (l.trim()) add("Normal", [txt(l)]);
+          });
+        }
+        var sceneText = String(s.sceneBreak || "* * *");
+        var sceneStyle = String(s.sceneBreakStyle || "text");
+        (data.manuscript.chapters || []).forEach(function (ch) {
+          add("Heading1", [txt(ch.title || "Untitled")], { keepNext: true });
+          var blocks = docxBlocksFromHtml_(ch.html || ch.text || "");
+          var firstParaDone = false;
+          blocks.forEach(function (b, bi) {
+            if (b.type === "scenebreak") {
+              add("SceneBreak", sceneStyle === "blank" ? [] : [txt(sceneText)]);
+              return;
+            }
+            if (b.type === "quote") {
+              // A quote directly under the chapter title is the epigraph
+              add(bi === 0 ? "Epigraph" : "Quote", b.runs);
+              return;
+            }
+            if (!firstParaDone) {
+              firstParaDone = true;
+              docxOpeningParas_(b.runs, s).forEach(function (p) { paras.push(p); });
+              return;
+            }
+            add("Normal", b.runs);
+          });
+          var note = data.manuscript.notes && data.manuscript.notes[ch.title];
+          if (note) add("Quote", [txt("Notes: ", { b: true }), txt(String(note))]);
+          var fix = data.manuscript.fixes && data.manuscript.fixes[ch.title];
+          if (fix) add("Quote", [txt("Fixes: ", { b: true }), txt(String(fix))]);
+        });
+      }
+
+      // --- Further reading (back matter) ---
+      if (front.further) {
+        var fr = front.further;
+        add("Heading1", [txt(fr.heading || "Further Reading")], { pageBreakBefore: true, keepNext: true });
+        if (fr.intro) add("Normal", [txt(fr.intro, { i: true })]);
+        (fr.list || []).forEach(function (l) { add("ListLine", [txt("\u2022 " + l)]); });
+        if (fr.link) add("Normal", [txt("Find more at " + fr.link + ".")]);
+      }
+
+      // --- Codex appendix ---
+      if (data && data.codex && data.codex.length) {
+        add("Heading1", [txt("Codex")], { pageBreakBefore: true, keepNext: true });
+        var byType = {};
+        data.codex.forEach(function (e) {
+          if (!byType[e.type]) byType[e.type] = [];
+          byType[e.type].push(e);
+        });
+        Object.keys(byType).sort().forEach(function (type) {
+          add("Heading2", [txt(type)], { keepNext: true });
+          byType[type].forEach(function (e) {
+            add("Heading3", [txt(e.name || "Untitled")], { keepNext: true });
+            if (e.role) add("Normal", [txt("Role: ", { i: true }), txt(e.role)]);
+            if (e.description) add("Normal", [txt(e.description)]);
+            if (e.motivation) add("Normal", [txt("Motivation: ", { b: true }), txt(e.motivation)]);
+            if (e.backstory) add("Normal", [txt("Backstory: ", { b: true }), txt(e.backstory)]);
+            if (e.severity) add("Normal", [txt("Severity: ", { b: true }), txt(e.severity)]);
+            if (e.researchNotes) add("Normal", [txt("Research: ", { b: true }), txt(e.researchNotes)]);
+          });
+        });
+      }
+
+      // --- Idea notes appendix ---
+      if (data && data.notes && data.notes.length) {
+        add("Heading1", [txt("Idea Notes")], { pageBreakBefore: true, keepNext: true });
+        data.notes.forEach(function (n) {
+          add("Heading3", [txt((n.title || "Untitled") + " (" + (n.category || "general") + ")")], { keepNext: true });
+          if (n.content) {
+            String(n.content).split(/\r?\n/).forEach(function (l) {
+              if (l.trim()) add("Normal", [txt(l)]);
+            });
+          }
+        });
+      }
+
+      // --- SCE story structure appendix ---
+      if (data && data.sce) {
+        add("Heading1", [txt("Story Structure")], { pageBreakBefore: true, keepNext: true });
+        if (data.sce.episodes && data.sce.episodes.length) {
+          add("Heading2", [txt("Episodes")], { keepNext: true });
+          data.sce.episodes.forEach(function (ep) {
+            add("ListLine", [txt("\u2022 " + (ep.name || "Episode") + " (States " +
+              ep.start_state + "\u2013" + ep.end_state + ")" + (ep.notes ? " \u2014 " + ep.notes : ""))]);
+          });
+        }
+        (data.sce.chapters || []).forEach(function (ch) {
+          add("Heading2", [txt(ch.title || "Untitled")], { keepNext: true });
+          if (ch.before) add("Normal", [txt("Before: ", { b: true }), txt(ch.before)]);
+          if (ch.what) add("Normal", [txt("What Happens: ", { b: true }), txt(ch.what)]);
+          if (ch.after) add("Normal", [txt("After: ", { b: true }), txt(ch.after)]);
+          if (ch.next) add("Normal", [txt("Next: ", { b: true }), txt(ch.next)]);
+          if (ch.notes) add("Normal", [txt("Notes: ", { b: true }), txt(ch.notes)]);
+          (ch.scenes || []).forEach(function (sc, si) {
+            add("Heading3", [txt("Sc " + (si + 1) + " \u2014 " + (sc.title || "Untitled"))], { keepNext: true });
+            if (sc.before) add("ListLine", [txt("\u2022 Before: " + sc.before)]);
+            if (sc.what) add("ListLine", [txt("\u2022 What: " + sc.what)]);
+            if (sc.after) add("ListLine", [txt("\u2022 After: " + sc.after)]);
+            if (sc.next) add("ListLine", [txt("\u2022 Next: " + sc.next)]);
+            if (sc.notes) add("ListLine", [txt("\u2022 Notes: " + sc.notes)]);
+          });
+        });
+      }
+
+      return paras;
+    }
+
+    function docxDocumentXml_(paras, s) {
+      s = s || {};
+      var trim = String(s.printTrim || "5.5x8.5").split(/[x\u00d7]/i);
+      var tw = function (v, fallback) {
+        var n = parseFloat(v);
+        return isNaN(n) ? fallback : Math.round(n * 1440);
+      };
+      var pgW = tw(trim[0], 7920);
+      var pgH = tw(trim[1], 12240);
+      var outer = tw(s.printMarginOuter, 720);
+      var top = tw(s.printMarginTop, 720);
+      var gutter = tw(s.printGutter, 0);
+      return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+        "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
+        "<w:body>" +
+        (paras || []).map(docxParaXml_).join("") +
+        "<w:sectPr><w:pgSz w:w=\"" + pgW + "\" w:h=\"" + pgH + "\"/>" +
+        "<w:pgMar w:top=\"" + top + "\" w:right=\"" + outer + "\" w:bottom=\"" + top +
+        "\" w:left=\"" + (outer + gutter) + "\" w:gutter=\"0\"/></w:sectPr>" +
+        "</w:body></w:document>";
+    }
+
+    // The DOCX package: content types, relationships, styles, document.
+    function docxBuildFiles_(documentXml, stylesXml) {
+      return [
+        {
+          name: "[Content_Types].xml",
+          data: "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
+            "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>" +
+            "<Default Extension=\"xml\" ContentType=\"application/xml\"/>" +
+            "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>" +
+            "<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>" +
+            "</Types>"
+        },
+        {
+          name: "_rels/.rels",
+          data: "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+            "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>" +
+            "</Relationships>"
+        },
+        { name: "word/document.xml", data: documentXml },
+        { name: "word/styles.xml", data: stylesXml },
+        {
+          name: "word/_rels/document.xml.rels",
+          data: "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+            "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>" +
+            "</Relationships>"
+        }
+      ];
+    }
+
+    async function generateExportDOCX(data, projectName) {
+      var s = (typeof getBookSettings_ === "function") ? getBookSettings_() : {};
+      var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+      var author = (project && (project.pen_name || project.author)) ? String(project.pen_name || project.author) : "";
+      var title = projectName || "Export";
+      var today = new Date().toLocaleDateString("en-GB", { year: "numeric", month: "long", day: "numeric" });
+
+      // Front matter mirrors the book's own pages, line for line
+      var copyrightLines = [];
+      var yr = String(s.copyrightYear || new Date().getFullYear());
+      var who = String(s.copyrightAuthor !== undefined && s.copyrightAuthor !== null && s.copyrightAuthor !== ""
+        ? s.copyrightAuthor : (author || ""));
+      if (who) copyrightLines.push("Copyright \u00a9 " + yr + " by " + who);
+      if (typeof bookRightsLines_ === "function") {
+        bookRightsLines_().forEach(function (l) { copyrightLines.push(l); });
+      }
+      if (s.copyrightPublisher && !s.imprintLogo) copyrightLines.push(String(s.copyrightPublisher));
+      if (s.copyrightIsbn) copyrightLines.push("ISBN " + String(s.copyrightIsbn));
+      String(s.copyrightExtra || "").split(/\r?\n/).forEach(function (l) {
+        if (l.trim()) copyrightLines.push(l.trim());
+      });
+      copyrightLines.push("Formatted with ADOGAMATION PRESS \u2014 " + today);
+
+      var dedicationLines = s.dedicationOn
+        ? String(s.dedicationText || "").split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean)
+        : [];
+
+      var further = null;
+      if (s.furtherReadingOn) {
+        var sub = function (t) {
+          return String(t || "").replace(/\{\{\s*BOOK_TITLE\s*\}\}/g, title);
+        };
+        var list = String(s.furtherReadingList || "").split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+        var link = String(s.furtherReadingLink || "").trim();
+        if (list.length || link) {
+          further = {
+            heading: sub(String(s.furtherReadingHeading || "").trim() || "Further Reading"),
+            intro: sub(String(s.furtherReadingIntro || "").trim() || "If you enjoyed {{BOOK_TITLE}}, you might also like:"),
+            list: list,
+            link: link.replace(/^https?:\/\//i, "")
+          };
+        }
+      }
+
+      var front = {
+        title: title,
+        author: author,
+        copyright: {
+          title: String(s.copyrightTitle || title || ""),
+          series: (typeof bookCopyrightSeriesLine_ === "function")
+            ? bookCopyrightSeriesLine_(s.copyrightSeries, s.copyrightBookNumber) : "",
+          lines: copyrightLines
+        },
+        dedication: dedicationLines,
+        further: further
+      };
+
+      var paras = docxBookBlocks_(data, front, s);
+      var bodyFont = (typeof BOOK_FONTS !== "undefined" && BOOK_FONTS[s.bodyFont] && BOOK_FONTS[s.bodyFont].label) || "Georgia";
+      var headingFont = (typeof BOOK_FONTS !== "undefined" && BOOK_FONTS[s.headingFont] && BOOK_FONTS[s.headingFont].label) || bodyFont;
+      var files = docxBuildFiles_(
+        docxDocumentXml_(paras, s),
+        docxStylesXml_(bodyFont, headingFont, s));
+      var zip = epubBuildZip(files);
+      return new Blob([zip], { type: DOCX_MIME });
+    }
+
     // --- EPUB: CRC32 + store-only ZIP writer (no dependencies) ---
     var EPUB_CRC_TABLE = (function () {
       var table = new Uint32Array(256);
@@ -4737,5 +5237,9 @@
         generateExportEPUB(data, projectName);
       } else if (format === "pdf") {
         generateExportPDF(data, projectName);
+      } else if (format === "docx") {
+        generateExportDOCX(data, projectName).then(function (blob) {
+          downloadExport(blob, safeName + "-export-" + dateStr + ".docx", DOCX_MIME);
+        });
       }
     }
