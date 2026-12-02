@@ -1811,9 +1811,45 @@
         .then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true, chapters: res.data || [] }); });
     });
 
+    // sce_chapters.chapter_key arrives with 20261202_add_sce_chapter_key.sql
+    // (Story Matrix Phase 3: one chapter identity - a chapter placement row
+    // links to the canonical plan/writing chapter id). Probed like
+    // sce_states.notes: a blind reference would break chapter creation on any
+    // database that has not run the migration yet. The field is only sent when
+    // the caller provides it, so partial saves can never wipe an existing link.
+    var _sceChapterKeyColumn = null;
+    var _sceChapterKeyColumnWarned = false;
+
+    function sceHasChapterKeyColumn() {
+      // Always hand back a promise. Callers chain .then, and the cached value is
+      // a plain boolean.
+      if (_sceChapterKeyColumn !== null) return Promise.resolve(_sceChapterKeyColumn);
+      return sbClient.from('sce_chapters').select('chapter_key').limit(1)
+        .then(function (res) {
+          if (res.error) {
+            if (!_sceChapterKeyColumnWarned) {
+              _sceChapterKeyColumnWarned = true;
+              console.warn("[SCE] sce_chapters.chapter_key is missing. Run migrations/20261202_add_sce_chapter_key.sql to link Story chapters to plan/writing chapters. Chapters save unlinked until then.");
+            }
+            _sceChapterKeyColumn = false;
+          } else {
+            _sceChapterKeyColumn = true;
+          }
+          return _sceChapterKeyColumn;
+        });
+    }
+
+    _sbDefine('sceChapterKeyScopeReady', function () {
+      return sceHasChapterKeyColumn().then(function (ready) {
+        return JSON.stringify({ ok: true, ready: ready });
+      });
+    });
+
     _sbDefine('sceSaveChapter', function (chapterJson) {
       var parsed = typeof chapterJson === 'string' ? JSON.parse(chapterJson) : (chapterJson || {});
       var chapterId = Number(parsed.id || 0);
+      var hasKeyField = Object.prototype.hasOwnProperty.call(parsed, 'chapter_key');
+      var chapterKeyText = parsed.chapter_key ? String(parsed.chapter_key).trim() : null;
       var payload = {
         composition_id: Number(parsed.composition_id || 0),
         title: String(parsed.title || 'Untitled Chapter').trim(),
@@ -1829,15 +1865,41 @@
         next_text: parsed.next_text ? String(parsed.next_text).trim() : null
       };
       if (chapterId) payload.id = chapterId;
-      // Upsert rather than update: a plain update() against a row that no
-      // longer exists matches zero rows and errors out, which makes it
-      // impossible to restore a deleted chapter under its original id (and
-      // therefore impossible to undo a chapter delete). Upsert updates the
-      // existing row when it is there and re-inserts with the same id when it
-      // is not.
-      var op = chapterId ? sbClient.from('sce_chapters').upsert(payload).select().single()
-        : sbClient.from('sce_chapters').insert([payload]).select().single();
-      return op.then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true, chapter: res.data }); });
+      function write(fields) {
+        // Upsert rather than update: a plain update() against a row that no
+        // longer exists matches zero rows and errors out, which makes it
+        // impossible to restore a deleted chapter under its original id (and
+        // therefore impossible to undo a chapter delete). Upsert updates the
+        // existing row when it is there and re-inserts with the same id when it
+        // is not.
+        var op = chapterId ? sbClient.from('sce_chapters').upsert(fields).select().single()
+          : sbClient.from('sce_chapters').insert([fields]).select().single();
+        return op.then(function (res) { if (res.error) throw res.error; return res.data; });
+      }
+      return sceHasChapterKeyColumn().then(function (hasColumn) {
+        var withKey = Object.assign({}, payload);
+        if (hasColumn && hasKeyField) withKey.chapter_key = chapterKeyText;
+        return write(withKey).catch(function (err) {
+          // Fall through rather than lose the whole chapter edit if the column
+          // turns out to be missing after the probe succeeded.
+          if (!hasColumn) throw err;
+          var err2 = new Error(err.message || String(err));
+          err2.code = err.code;
+          err2.chapterKeyFailed = true;
+          return write(payload).then(function (row) {
+            return { saved: row, degraded: err2 };
+          });
+        }).then(function (out) {
+          if (out && out.degraded) {
+            console.error("[SCE] sce_chapters.chapter_key rejected, saved the chapter without the link:", out.degraded.message);
+            return JSON.stringify({
+              ok: true, chapter: out.saved, chapterKeyFailed: true,
+              chapterKeyError: out.degraded.code ? out.degraded.code + ": " + out.degraded.message : out.degraded.message
+            });
+          }
+          return JSON.stringify({ ok: true, chapter: out });
+        });
+      });
     });
 
     _sbDefine('sceDeleteChapter', function (chapterId) {

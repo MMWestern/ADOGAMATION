@@ -3301,6 +3301,13 @@
         appState.writingWorkspace.outlineSnapshot = JSON.stringify(appState.writingWorkspace.outline || {});
         snapshotOutlineChapterStates();
         refreshWorkspaceTabDisabledState();
+        // Story Matrix Phase 3: once the outline is known, link any unlinked
+        // SCE chapter placements to their plan chapters.
+        if (typeof sceLinkChaptersToOutline_ === "function" && typeof _sceState !== "undefined" && _sceState && _sceState.composition) {
+          sceLinkChaptersToOutline_(function () {
+            if (typeof renderSCETimeline === "function") renderSCETimeline();
+          });
+        }
       }).catch(function () {
         if (appState.writingWorkspace.version !== loadVersion) return;
         appState._outlineLoadState[projectId] = "empty";
@@ -12938,6 +12945,22 @@ var notes = result.notes || [];
       }
     }
 
+    // --- Plot row <-> chapter binding (Story Matrix Phase 3) ---
+    // A beat row can name the chapter it lands in. row.chapter holds the
+    // plan/writing chapter key ("ol-*").
+    function plotRowChapterOptionsHtml_(row) {
+      var chapters = (typeof sceOutlineChapters_ === "function") ? sceOutlineChapters_() : [];
+      var current = row && row.chapter ? String(row.chapter) : "";
+      var html = "<option value=''" + (current ? "" : " selected") + ">— chapter —</option>";
+      chapters.forEach(function (ch, i) {
+        var label = (typeof chapterDisplayLabel === "function")
+          ? chapterDisplayLabel(i, ch.title)
+          : ("Chapter " + (i + 1));
+        html += "<option value='" + escapeHtml(ch.id) + "'" + (current === String(ch.id) ? " selected" : "") + ">" + escapeHtml(label) + "</option>";
+      });
+      return html;
+    }
+
     // All reads and writes for one plot document run in order, so swapping
     // workspaces can never load a stale copy while an earlier save is in flight.
     var _plotDocChains = {};
@@ -13283,7 +13306,7 @@ var notes = result.notes || [];
         plotGridScopeRows(data, sk).forEach(function (r) {
           html += "<tr class='plot-row' data-row-id='" + r.id + "'>" +
             "<td class='plot-row-label'><span class='plot-row-grip' data-row-grip='" + r.id + "' title='Drag to move row'>&#x283F;</span><span class='plot-row-del' data-row-del='" + r.id + "' title='Delete row'>&times;</span><span class='plot-row-insert' data-row-insert-above='" + r.id + "' title='Insert a row here'>+</span></td>" +
-            "<td class='plot-row-guide'><div class='plot-guide-label' contenteditable data-guide-label-row='" + r.id + "' title='Click to rename this row'>" + escapeHtml(r.label || "") + "</div><div class='plot-guide-text' contenteditable data-guide-row='" + r.id + "'>" + escapeHtml(r.guide || "") + "</div></td>" +
+            "<td class='plot-row-guide'><div class='plot-guide-label' contenteditable data-guide-label-row='" + r.id + "' title='Click to rename this row'>" + escapeHtml(r.label || "") + "</div><select class='plot-row-chapter' data-row-chapter='" + r.id + "' title='The chapter this beat lands in'>" + plotRowChapterOptionsHtml_(r) + "</select><div class='plot-guide-text' contenteditable data-guide-row='" + r.id + "'>" + escapeHtml(r.guide || "") + "</div></td>" +
             "";
           if (!hideSeries) {
             seriesCols.forEach(function (col) {
@@ -13332,6 +13355,15 @@ var notes = result.notes || [];
               });
             }
             ctx.opts.onChange(false);
+            return;
+          }
+          var rowChapter = t.getAttribute("data-row-chapter");
+          if (rowChapter) {
+            var rcRow = plotGridFindRow(data, rowChapter);
+            if (rcRow) {
+              rcRow.chapter = String(t.value || "");
+              ctx.opts.onChange(false);
+            }
             return;
           }
           var guideRow = t.getAttribute("data-guide-row");

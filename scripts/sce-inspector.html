@@ -914,6 +914,13 @@
       html += "<input id='sceChapterTitle' type='text' class='sce-inspector-input' value='" + escapeHtml(chapter.title || "") + "' placeholder='Chapter title...' />";
       html += "</div>";
 
+      // Story Matrix Phase 3: link this placement to the plan/writing chapter
+      // it represents (one chapter identity across the tabs).
+      html += "<div class='sce-inspector-section'>";
+      html += "<label class='sce-inspector-label'>Plan / Writing Chapter</label>";
+      html += "<select id='sceChapterLink' class='sce-inspector-select'>" + sceChapterLinkOptionsHtml_(chapter) + "</select>";
+      html += "</div>";
+
       html += "<div class='sce-inspector-row'>";
       html += "<div class='sce-inspector-section' style='flex:1;'>";
       html += "<label class='sce-inspector-label'>Start State</label>";
@@ -981,6 +988,7 @@
         saveBtn.addEventListener("click", function () {
           if (sceMutationBlocked("save chapter")) return;
           chapter.title = document.getElementById("sceChapterTitle").value;
+          chapter.chapter_key = document.getElementById("sceChapterLink").value || null;
           chapter.start_state = Number(document.getElementById("sceChapterStart").value);
           chapter.end_state = Number(document.getElementById("sceChapterEnd").value);
           chapter.before_text = document.getElementById("sceChapterBefore").value;
@@ -989,6 +997,14 @@
           chapter.next_text = document.getElementById("sceChapterNext").value;
           chapter.notes = document.getElementById("sceChapterNotes").value;
           saveSCEChapter(chapter);
+          // One chapter identity: renaming a linked chapter renames the
+          // plan/writing chapter too (title only - text stays untouched).
+          if (chapter.chapter_key && typeof syncSegmentTitleToOutline === "function") {
+            syncSegmentTitleToOutline(String(chapter.chapter_key), chapter.title);
+            if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
+            if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
+            if (typeof renderPlanOutline === "function") renderPlanOutline();
+          }
           renderSCETimeline();
         });
       }

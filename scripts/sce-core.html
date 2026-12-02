@@ -1092,6 +1092,9 @@ var SCE_DEFAULT_LAYERS = [
           var result = typeof json === 'string' ? JSON.parse(json) : json;
           _sceState.chapters = result.chapters || [];
 
+          // Story Matrix Phase 3: lazily link placement rows to plan chapters.
+          sceLinkChaptersToOutline_(null);
+
           // Rebuild the scene cache from scratch so keys for deleted chapters
           // cannot survive.
           var cache = sceSceneCache();
@@ -1119,6 +1122,150 @@ var SCE_DEFAULT_LAYERS = [
         })
         .withFailureHandler(finish)
         .sceGetChapters(compositionId);
+    }
+
+    // --- Story chapters (Story Matrix Phase 3): one chapter identity ---
+    // A sce_chapters row is a PLACEMENT (which story states a chapter covers);
+    // the chapter itself lives in projects.outline (plan/writing, "ol-*" ids).
+    // chapter_key links the two. Linking is additive: unlinked chapters keep
+    // working exactly as before, and nothing here deletes rows or renames
+    // titles on its own.
+
+    function sceOutlineChapters_() {
+      var out = [];
+      var outline = (typeof getPlanOutline === "function")
+        ? getPlanOutline()
+        : ((appState.writingWorkspace && appState.writingWorkspace.outline) || {});
+      (outline.acts || []).forEach(function (act) {
+        (act.children || []).forEach(function (ch) {
+          if (ch && ch.id) out.push({ id: String(ch.id), title: String(ch.title || "").trim() });
+        });
+      });
+      return out;
+    }
+
+    // Match rules (pinned): an existing link always wins; then exact title;
+    // then the "Chapter N" number when subtitles agree or one side has none.
+    function sceChapterMatchKey_(row, chapters) {
+      if (!row) return null;
+      if (row.chapter_key) return String(row.chapter_key);
+      var rowTitle = String(row.title || "").trim();
+      if (!rowTitle) return null;
+      var chapterNum = function (t) {
+        var m = String(t || "").match(/^chapter\s+(\d+)/i);
+        return m ? Number(m[1]) : 0;
+      };
+      var subtitle = function (t) {
+        return String(t || "").trim().replace(/^chapter\s+\d+(?:\s*[-:]\s*)?/i, "").trim().toLowerCase();
+      };
+      var found = null;
+      (chapters || []).forEach(function (ch) {
+        if (found) return;
+        var chTitle = String(ch.title || "").trim();
+        if (!chTitle) return;
+        if (chTitle.toLowerCase() === rowTitle.toLowerCase()) { found = String(ch.id); return; }
+        var rn = chapterNum(rowTitle);
+        var cn = chapterNum(chTitle);
+        if (rn && cn && rn === cn && (!subtitle(rowTitle) || !subtitle(chTitle) || subtitle(rowTitle) === subtitle(chTitle))) {
+          found = String(ch.id);
+        }
+      });
+      return found;
+    }
+
+    // Lazy backfill: link unlinked placement rows to same-named plan chapters.
+    // Runs cheaply on every load; writes only rows that gain a link.
+    function sceLinkChaptersToOutline_(onDone) {
+      var rows = _sceState.chapters || [];
+      var chapters = sceOutlineChapters_();
+      if (!rows.length || !chapters.length) { if (onDone) onDone(); return; }
+      var pending = [];
+      rows.forEach(function (row) {
+        if (row.chapter_key) return;
+        var key = sceChapterMatchKey_(row, chapters);
+        if (!key) return;
+        row.chapter_key = key;
+        pending.push(row);
+      });
+      if (!pending.length) { if (onDone) onDone(); return; }
+      var left = pending.length;
+      pending.forEach(function (row) {
+        sceWriteChapterRow(row, function () {
+          left--;
+          if (left <= 0 && onDone) onDone();
+        });
+      });
+    }
+
+    function sceChapterLinkOptionsHtml_(chapter) {
+      var chapters = sceOutlineChapters_();
+      var current = chapter && chapter.chapter_key ? String(chapter.chapter_key) : "";
+      var html = "<option value=''" + (current ? "" : " selected") + ">— not linked —</option>";
+      chapters.forEach(function (ch, i) {
+        var label = (typeof chapterDisplayLabel === "function")
+          ? chapterDisplayLabel(i, ch.title)
+          : ("CHAPTER " + (i + 1));
+        html += "<option value='" + escapeHtml(ch.id) + "'" + (current === String(ch.id) ? " selected" : "") + ">" + escapeHtml(label) + "</option>";
+      });
+      return html;
+    }
+
+    // Create a real chapter (plan/writing identity) plus its SCE placement.
+    // Undo of the add removes the placement row only - the plan chapter stays
+    // (deliberate: cross-system undo replays would corrupt both stores).
+    function sceCreateLinkedChapter(statePos, title, onDone) {
+      var compositionId = _sceState.composition ? _sceState.composition.id : 0;
+      if (!compositionId) { if (onDone) onDone(); return; }
+      var key = "";
+      var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+      if (outline && typeof generateOutlineNodeId === "function") {
+        if (typeof initOutlineFromSegments === "function") initOutlineFromSegments();
+        if (!outline.acts || !outline.acts.length) {
+          outline.acts = [{ id: generateOutlineNodeId(), type: "act", title: "Act 1", sortOrder: 0, children: [] }];
+        }
+        var act = outline.acts[outline.acts.length - 1];
+        act.children = act.children || [];
+        var chapter = {
+          id: generateOutlineNodeId(),
+          type: "chapter",
+          title: String(title || "").trim() || ("Chapter " + (act.children.length + 1)),
+          sortOrder: act.children.length,
+          children: []
+        };
+        act.children.push(chapter);
+        key = String(chapter.id);
+        if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
+        if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
+        if (typeof scheduleWritingWorkspaceAutoSave === "function") scheduleWritingWorkspaceAutoSave();
+        if (typeof initNotesAndFixesForChapter === "function") {
+          var proj = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+          if (proj && Number(proj.project_id || 0)) initNotesAndFixesForChapter(proj.project_id, key);
+        }
+      }
+      var rowTitle = String(title || "").trim() || ("Chapter " + ((_sceState.chapters || []).length + 1));
+      var sortOrder = (_sceState.chapters || []).filter(function (c) { return c.start_state === statePos; }).length + 1;
+      supabaseRunner
+        .withSuccessHandler(function (json) {
+          var result = typeof json === 'string' ? JSON.parse(json) : json;
+          if (result.chapter) sceUndoAddChapter(result.chapter);
+          loadSCEChaptersAndScenes(function () {
+            renderSCETimeline();
+            if (onDone) onDone();
+          });
+        })
+        .withFailureHandler(function (err) {
+          console.error("[SCE] Failed to add chapter:", err);
+          alert("Failed to add chapter: " + (err.message || err));
+          if (onDone) onDone();
+        })
+        .sceSaveChapter(JSON.stringify({
+          composition_id: compositionId,
+          title: rowTitle,
+          start_state: statePos,
+          end_state: statePos,
+          sort_order: sortOrder,
+          chapter_key: key || null
+        }));
     }
 
     function renderSCE(seriesId) {
@@ -1642,6 +1789,12 @@ var SCE_DEFAULT_LAYERS = [
         sort_order: chapter.sort_order,
         notes: chapter.notes,
         color: chapter.color,
+        chapter_key: chapter.chapter_key != null ? chapter.chapter_key : null,
+        episode_id: chapter.episode_id != null ? chapter.episode_id : null,
+        before_text: chapter.before_text != null ? chapter.before_text : null,
+        what_happens: chapter.what_happens != null ? chapter.what_happens : null,
+        after_text: chapter.after_text != null ? chapter.after_text : null,
+        next_text: chapter.next_text != null ? chapter.next_text : null,
         scenes: scenes,
         blocks: blocks
       };

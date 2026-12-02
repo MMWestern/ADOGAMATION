@@ -1851,35 +1851,13 @@ var title = block.short_title || "Untitled";
       }
     }
 
+    // Add chapter = a real chapter (plan/writing identity) plus its placement
+    // on the story track (Story Matrix Phase 3).
     function quickCreateChapter(statePos) {
       if (sceMutationBlocked("add chapter")) return;
-      var compositionId = _sceState.composition ? _sceState.composition.id : 0;
-      if (!compositionId) return;
-
       var title = prompt("Chapter title:");
       if (!title) return;
-
-      var sortOrder = _sceState.chapters.filter(function (c) { return c.start_state === statePos; }).length + 1;
-
-      supabaseRunner
-        .withSuccessHandler(function (json) {
-          var result = typeof json === 'string' ? JSON.parse(json) : json;
-          if (result.chapter) sceUndoAddChapter(result.chapter);
-          loadSCEChaptersAndScenes(function () {
-            renderSCETimeline();
-          });
-        })
-        .withFailureHandler(function (err) {
-          console.error("[SCE] Failed to add chapter:", err);
-          alert("Failed to add chapter: " + (err.message || err));
-        })
-        .sceSaveChapter(JSON.stringify({
-          composition_id: compositionId,
-          title: title,
-          start_state: statePos,
-          end_state: statePos,
-          sort_order: sortOrder
-        }));
+      sceCreateLinkedChapter(statePos, title);
     }
 
     function quickCreateScene(chapterId) {
@@ -1909,33 +1887,10 @@ var title = block.short_title || "Untitled";
         }));
     }
 
+    // Fast add chapter: same linked create, auto-titled.
     function quickCreateChapterFast(statePos) {
       if (sceMutationBlocked("add chapter")) return;
-      var compositionId = _sceState.composition ? _sceState.composition.id : 0;
-      if (!compositionId) return;
-
-      var title = "Chapter " + ((_sceState.chapters || []).length + 1);
-      var sortOrder = _sceState.chapters.filter(function (c) { return c.start_state === statePos; }).length + 1;
-
-      supabaseRunner
-        .withSuccessHandler(function (json) {
-          var result = typeof json === 'string' ? JSON.parse(json) : json;
-          if (result.chapter) sceUndoAddChapter(result.chapter);
-          loadSCEChaptersAndScenes(function () {
-            renderSCETimeline();
-          });
-        })
-        .withFailureHandler(function (err) {
-          console.error("[SCE] Failed to add chapter:", err);
-          alert("Failed to add chapter: " + (err.message || err));
-        })
-        .sceSaveChapter(JSON.stringify({
-          composition_id: compositionId,
-          title: title,
-          start_state: statePos,
-          end_state: statePos,
-          sort_order: sortOrder
-        }));
+      sceCreateLinkedChapter(statePos, "");
     }
 
     function getChapterNumber(chapterId) {
@@ -1951,7 +1906,9 @@ var title = block.short_title || "Untitled";
 
     // A chapter move rewrites sort_order on every chapter in the states it
     // touches, so its undo record has to hold the whole before/after set
-    // rather than one chapter's fields.
+    // rather than one chapter's fields. It must copy EVERY column
+    // sceSaveChapter writes (its whitelist rewrites missing fields to null),
+    // or undo blanks text columns - and the chapter_key link along with them.
     function sceChapterOrderSnapshot(chapters) {
       return chapters.map(function (c) {
         return {
@@ -1962,7 +1919,13 @@ var title = block.short_title || "Untitled";
           end_state: c.end_state,
           sort_order: c.sort_order,
           notes: c.notes,
-          color: c.color
+          color: c.color,
+          chapter_key: c.chapter_key != null ? c.chapter_key : null,
+          episode_id: c.episode_id != null ? c.episode_id : null,
+          before_text: c.before_text != null ? c.before_text : null,
+          what_happens: c.what_happens != null ? c.what_happens : null,
+          after_text: c.after_text != null ? c.after_text : null,
+          next_text: c.next_text != null ? c.next_text : null
         };
       });
     }

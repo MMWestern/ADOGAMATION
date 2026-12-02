@@ -15,6 +15,7 @@ const ROOT = path.resolve(__dirname, "..");
 const clientSrc = fs.readFileSync(path.join(ROOT, "Client.html"), "utf8");
 const coreSrc = fs.readFileSync(path.join(ROOT, "scripts", "sce-core.html"), "utf8");
 const timelineSrc = fs.readFileSync(path.join(ROOT, "scripts", "sce-timeline.html"), "utf8");
+const inspector = fs.readFileSync(path.join(ROOT, "scripts", "sce-inspector.html"), "utf8");
 const stylesSrc = fs.readFileSync(path.join(ROOT, "Styles.html"), "utf8");
 
 let passed = 0;
@@ -254,6 +255,106 @@ log("link clicks are wired to the picker and the chip to the codex page",
   clientSrc.indexOf("plotOpenThreadCodexPage(ctx, colCodex)") !== -1);
 log("the picker offers subplots and characters",
   /plotOpenThreadCodexPicker[\s\S]*?\[\["subplots", "Subplot"\], \["characters", "Character"\]\]/.test(clientSrc));
+
+console.log("\n== story chapters (Phase 3): one chapter identity ==");
+const migration = fs.existsSync(path.join(ROOT, "migrations", "20261202_add_sce_chapter_key.sql"))
+  ? fs.readFileSync(path.join(ROOT, "migrations", "20261202_add_sce_chapter_key.sql"), "utf8")
+  : "";
+log("chapter_key migration exists and is additive only",
+  migration.length > 0 &&
+  /ADD COLUMN IF NOT EXISTS chapter_key TEXT/i.test(migration) &&
+  !/DROP\s+(TABLE|COLUMN)/i.test(migration) &&
+  !/DELETE\s+FROM/i.test(migration) &&
+  !/UPDATE\s+/i.test(migration));
+log("the migration states its RLS position", /No RLS change is needed/i.test(migration));
+
+const codexSrc = fs.readFileSync(path.join(ROOT, "scripts", "supabase-codex.html"), "utf8");
+log("chapter_key is probed like sce_states.notes",
+  /function sceHasChapterKeyColumn\(\)[\s\S]*?return Promise\.resolve\(_sceChapterKeyColumn\)[\s\S]*?select\('chapter_key'\)/.test(codexSrc) &&
+  codexSrc.indexOf("20261202_add_sce_chapter_key.sql") !== -1);
+log("a readiness endpoint exists for the probe",
+  /_sbDefine\('sceChapterKeyScopeReady'/.test(codexSrc));
+log("sceSaveChapter gates chapter_key on the probe with a fallback retry",
+  /_sbDefine\('sceSaveChapter'[\s\S]*?sceHasChapterKeyColumn\(\)\.then[\s\S]*?return write\(withKey\)\.catch[\s\S]*?return write\(payload\)[\s\S]*?chapterKeyFailed: true/.test(codexSrc));
+log("partial saves can never wipe an existing link",
+  /hasOwnProperty\.call\(parsed, 'chapter_key'\)/.test(codexSrc) &&
+  /if \(hasColumn && hasKeyField\) withKey\.chapter_key = chapterKeyText/.test(codexSrc));
+
+log("chapter snapshots carry every saved column (undo cannot unlink or blank)",
+  /function sceChapterOrderSnapshot\(chapters\)[\s\S]*?chapter_key:[\s\S]*?before_text:[\s\S]*?next_text:/.test(timelineSrc) &&
+  /function sceSnapshotChapter\(chapterId\)[\s\S]*?chapter_key:[\s\S]*?before_text:[\s\S]*?next_text:/.test(coreSrc));
+
+const chapSandbox = new Function(
+  "appState", "getPlanOutline", "_sceState", "sceWriteChapterRow", "escapeHtml",
+  extractFunction(coreSrc, "sceOutlineChapters_") + "\n\n" +
+  extractFunction(coreSrc, "sceChapterMatchKey_") + "\n\n" +
+  extractFunction(coreSrc, "sceLinkChaptersToOutline_") + "\n" +
+  "return { sceOutlineChapters_, sceChapterMatchKey_, sceLinkChaptersToOutline_ };"
+);
+const fakeOutline = {
+  acts: [{ id: "a1", children: [
+    { id: "ol-1", title: "Chapter 1" },
+    { id: "ol-2", title: "Chapter 2: Rising" },
+    { id: "ol-3", title: "The Betrayal" }
+  ] }]
+};
+const writes = [];
+const ch = chapSandbox(
+  { writingWorkspace: { outline: fakeOutline } },
+  function () { return fakeOutline; },
+  { chapters: [] },
+  function (row, cb) { writes.push(row.chapter_key); cb(); },
+  function (s) { return String(s); }
+);
+const match = ch.sceChapterMatchKey_;
+log("match keeps an existing link", match({ chapter_key: "ol-9", title: "Chapter 1" }, [{ id: "ol-1", title: "Chapter 1" }]) === "ol-9");
+log("match finds exact titles", match({ title: "The Betrayal" }, ch.sceOutlineChapters_()) === "ol-3");
+log("match falls back to the Chapter N number", match({ title: "Chapter 2" }, ch.sceOutlineChapters_()) === "ol-2");
+log("match accepts shared numbers when one subtitle is empty", match({ title: "Chapter 2: Rising" }, ch.sceOutlineChapters_()) === "ol-2");
+log("match rejects conflicting subtitles", match({ title: "Chapter 2: Falling" }, [{ id: "ol-2", title: "Chapter 2: Rising" }]) === null);
+log("match rejects unrelated titles", match({ title: "Chapter 9" }, ch.sceOutlineChapters_()) === null && match({ title: "" }, ch.sceOutlineChapters_()) === null);
+
+const linkState = { chapters: [
+  { id: 1, title: "The Betrayal", chapter_key: null },
+  { id: 2, title: "Chapter 1", chapter_key: null },
+  { id: 3, title: "Chapter 404", chapter_key: null },
+  { id: 4, title: "Linked", chapter_key: "ol-7" }
+] };
+const ch2 = chapSandbox(
+  { writingWorkspace: { outline: fakeOutline } },
+  function () { return fakeOutline; },
+  linkState,
+  function (row, cb) { writes.push(row.id + "->" + row.chapter_key); cb(); },
+  function (s) { return String(s); }
+);
+writes.length = 0;
+ch2.sceLinkChaptersToOutline_(null);
+log("backfill links matching rows and writes only those",
+  linkState.chapters[0].chapter_key === "ol-3" &&
+  linkState.chapters[1].chapter_key === "ol-1" &&
+  linkState.chapters[2].chapter_key === null &&
+  writes.length === 2);
+log("backfill never touches an existing link", linkState.chapters[3].chapter_key === "ol-7");
+
+log("SCE add-chapter routes through the linked creator",
+  /function quickCreateChapter\(statePos\)[\s\S]*?sceCreateLinkedChapter\(statePos, title\)/.test(timelineSrc) &&
+  /function quickCreateChapterFast\(statePos\)[\s\S]*?sceCreateLinkedChapter\(statePos, ""\)/.test(timelineSrc));
+log("the linked creator makes a plan chapter and a placement row",
+  /function sceCreateLinkedChapter\(statePos, title, onDone\)[\s\S]*?act\.children\.push\(chapter\)[\s\S]*?syncOutlineToSegments\(\)[\s\S]*?schedulePlanOutlineSave\(\)[\s\S]*?chapter_key: key \|\| null/.test(coreSrc));
+log("the chapter inspector links to plan/writing chapters",
+  /id='sceChapterLink'[\s\S]*?sceChapterLinkOptionsHtml_\(chapter\)/.test(inspector) &&
+  /chapter\.chapter_key = document\.getElementById\("sceChapterLink"\)\.value \|\| null/.test(inspector));
+log("renaming a linked chapter renames the plan/writing chapter",
+  /if \(chapter\.chapter_key && typeof syncSegmentTitleToOutline === "function"\)[\s\S]*?syncSegmentTitleToOutline\(String\(chapter\.chapter_key\), chapter\.title\)/.test(inspector));
+log("deleting a chapter placement never deletes the plan chapter",
+  !/sceDeleteChapter[\s\S]{0,400}?(deletePlanNode|deleteSupabaseProjectSectionsByKeys)/.test(coreSrc + inspector));
+log("beat rows can bind to a chapter",
+  /plot-row-chapter' data-row-chapter=/.test(clientSrc) &&
+  /plotRowChapterOptionsHtml_\(r\)/.test(clientSrc) &&
+  /rcRow\.chapter = String\(t\.value \|\| ""\)/.test(clientSrc));
+log("the link pass re-runs when the outline arrives",
+  /sceLinkChaptersToOutline_\(function \(\) \{[\s\S]*?renderSCETimeline/.test(clientSrc) &&
+  /_sceState\.chapters = result\.chapters \|\| \[\];[\s\S]*?sceLinkChaptersToOutline_\(null\)/.test(coreSrc));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
