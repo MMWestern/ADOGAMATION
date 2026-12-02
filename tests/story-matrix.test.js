@@ -356,6 +356,48 @@ log("the link pass re-runs when the outline arrives",
   /sceLinkChaptersToOutline_\(function \(\) \{[\s\S]*?renderSCETimeline/.test(clientSrc) &&
   /_sceState\.chapters = result\.chapters \|\| \[\];[\s\S]*?sceLinkChaptersToOutline_\(null\)/.test(coreSrc));
 
+console.log("\n== cleanup (Phase 4): dead code removed, nothing lost ==");
+const gone = [
+  "parseDraftChapterTitleParts", "buildDraftChapterLabel", "parseWritingWorkspaceSegments",
+  "getWritingWorkspaceSectionPayloadsCurrent", "updateSectionSortOrders",
+  "createWritingWorkspaceNewChapter", "deleteWritingWorkspaceChapter",
+  "moveWritingWorkspaceChapter", "createWritingWorkspaceNewScene"
+];
+log("the dormant writing chapter CRUD and its helpers are gone",
+  gone.every(function (name) {
+    return !new RegExp("function\\s+" + name + "\\s*\\(").test(clientSrc);
+  }));
+log("auto-save (the live writer) survives",
+  (clientSrc.match(/function\s+scheduleWritingWorkspaceAutoSave\s*\(/g) || []).length === 1);
+log("live helpers of the writing pipeline survive",
+  /function\s+getDraftStructureTemplate\s*\(/.test(clientSrc) &&
+  /function\s+inferWritingWorkspaceSegmentKind\s*\(/.test(clientSrc) &&
+  /function\s+buildWritingWorkspaceSegmentsFromSections\s*\(/.test(clientSrc) &&
+  /function\s+renderWritingChapterList\s*\(/.test(clientSrc));
+log("no pin or wiring references the removed functions",
+  gone.every(function (name) {
+    return !new RegExp("\\b" + name + "\\b").test(clientSrc);
+  }));
+log("the inspector points at Plan/Story for growth, not removed buttons",
+  /Use the Plan tab \(or the Story tab\) to add or move chapters\./.test(clientSrc) &&
+  clientSrc.indexOf("Use New Chapter or New Scene") === -1);
+
+const planSrc = fs.readFileSync(path.join(ROOT, "scripts", "plan-outline.html"), "utf8");
+const outlineSandbox = new Function(
+  "appState",
+  extractFunction(planSrc, "getPlanOutline") + "\nreturn getPlanOutline;"
+);
+const legacyOutline = { acts: [], brainstorming: "keep me", characterArcs: "and me", worldBuilding: "me too" };
+const withLegacy = outlineSandbox({ writingWorkspace: { outline: legacyOutline } })();
+log("legacy outline fields still round-trip untouched",
+  withLegacy.brainstorming === "keep me" &&
+  withLegacy.characterArcs === "and me" &&
+  withLegacy.worldBuilding === "me too");
+const fresh = outlineSandbox({ writingWorkspace: { outline: null } })();
+log("fresh outlines no longer grow the dead fields",
+  !("brainstorming" in fresh) && !("characterArcs" in fresh) && !("worldBuilding" in fresh) &&
+  Array.isArray(fresh.acts));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);

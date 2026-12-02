@@ -906,27 +906,6 @@
       return "supabase-" + safeScope + "-doc:" + safeEntityId + ":" + safeDocType;
     }
 
-    function parseDraftChapterTitleParts(rawTitle, fallbackNumber) {
-      const safeTitle = String(rawTitle || "").trim();
-      const chapterMatch = safeTitle.match(/^chapter\s+(\d+)(?:\s*[-:]\s*(.+))?$/i);
-      if (chapterMatch) {
-        return {
-          chapterNumber: Number(chapterMatch[1] || fallbackNumber || 1) || Number(fallbackNumber || 1) || 1,
-          customTitle: String(chapterMatch[2] || "").trim()
-        };
-      }
-      return {
-        chapterNumber: Number(fallbackNumber || 1) || 1,
-        customTitle: /^(untitled section|section\s+\d+)$/i.test(safeTitle) ? "" : safeTitle
-      };
-    }
-
-    function buildDraftChapterLabel(chapterNumber, customTitle) {
-      const safeNumber = Number(chapterNumber || 1) || 1;
-      const suffix = String(customTitle || "").trim();
-      return suffix ? ("Chapter " + safeNumber + " - " + suffix) : ("Chapter " + safeNumber);
-    }
-
     function getDraftStructureTemplate(project) {
       const selected = project || getProjectByRow(appState.selectedRowNumber);
       const draftField = getGoogleDocMarkdownFieldByKey("draft_doc_url");
@@ -5014,32 +4993,6 @@
       return "section";
     }
 
-    function parseWritingWorkspaceSegments(text, project) {
-      var source = String(text || "").replace(/\r\n/g, "\n").trim();
-      if (!source) return [];
-      var selected = project || getSelectedProject() || {};
-      var fallbackTitle = String(selected.title || "Manuscript").trim() || "Manuscript";
-      var structureTemplate = getDraftStructureTemplate(selected);
-      var templateSection = structureTemplate[0] || {};
-      var title = String(templateSection.title || fallbackTitle).trim() || fallbackTitle;
-      var kind = inferWritingWorkspaceSegmentKind(title, 1);
-      return [{
-        key: String(templateSection.sectionKey || templateSection.id || "segment-1").trim() || "segment-1",
-        title: title,
-        level: 1,
-        kind: kind,
-        startLine: 0,
-        endLine: source.split("\n").length,
-        text: source,
-        cleanText: stripWritingWorkspaceMarkdown(stripHtmlTags(source)),
-        wordCount: countWritingWorkspaceWords(source),
-        label: title,
-        parentKey: "",
-        parentTitle: "",
-        childTitles: []
-      }];
-    }
-
     function buildWritingWorkspaceTextFromSections(sections) {
       return (Array.isArray(sections) ? sections : [])
         .map(function (section) { return String(section && section.text || "").trim(); })
@@ -5108,28 +5061,6 @@
         text: rawText,
         sortOrder: 1
       }];
-    }
-
-    function getWritingWorkspaceSectionPayloadsCurrent(project) {
-      var segments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
-      return segments.map(function (segment, index) {
-        var title = String(segment && segment.title || "").trim() || ("Section " + (index + 1));
-        var key = String(segment && (segment.key || segment.sectionKey || segment.id) || "").trim() || ("chapter-" + (index + 1));
-        var text = String(segment && segment.text || "").trim();
-        return {
-          id: key,
-          sectionKey: key,
-          title: title,
-          text: text,
-          sortOrder: index + 1
-        };
-      });
-    }
-
-    function updateSectionSortOrders(sectionPayloads) {
-      return (Array.isArray(sectionPayloads) ? sectionPayloads : []).map(function (section, index) {
-        return Object.assign({}, section, { sortOrder: index + 1 });
-      });
     }
 
     function chapterDisplayLabel(positionIndex, rawTitle) {
@@ -5230,7 +5161,7 @@
           el.writingInspectorOutline.textContent = "Structure overview:\n" +
             "- " + segments.length + " chapter section" + (segments.length === 1 ? "" : "s") + "\n" +
             "- Scope dropdown follows the saved draft section list.\n" +
-            "- Use New Chapter or New Scene to grow the manuscript.";
+            "- Use the Plan tab (or the Story tab) to add or move chapters.";
         }
       }
       updateWritingInspectorCodex(selected);
@@ -5868,139 +5799,6 @@
     function setWritingWorkspaceEditorText(text) {
       if (!el.writingWorkspaceEditor) return;
       el.writingWorkspaceEditor.innerHTML = escapeHtmlForEditor(text);
-    }
-
-    function createWritingWorkspaceNewChapter() {
-      var project = getSelectedProject();
-      if (!project) {
-        setStatus("Select a project before adding a chapter.", "warn");
-        return;
-      }
-      flushCurrentWorkspaceEdits();
-      var sectionPayloads = getWritingWorkspaceSectionPayloadsCurrent(project);
-      var nextIndex = sectionPayloads.length + 1;
-      var nextTitle = "Chapter " + nextIndex;
-      var newId = typeof generateOutlineNodeId === "function" ? generateOutlineNodeId() : "chapter-" + nextIndex;
-      sectionPayloads.push({
-        id: newId,
-        sectionKey: newId,
-        title: nextTitle,
-        text: "<div><br></div>",
-        sortOrder: nextIndex
-      });
-      appState.writingWorkspace.draftText = buildWritingWorkspaceTextFromSections(sectionPayloads);
-      appState.writingWorkspace.segments = buildWritingWorkspaceSegmentsFromSections(sectionPayloads, project);
-      appState.writingWorkspace.scope = newId;
-      initNotesAndFixesForChapter(project.project_id, newId);
-      renderWritingWorkspaceScopeOptions();
-      renderWritingWorkspaceEditor(project);
-      renderWritingChapterList(project);
-      if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
-      renderPlanOutline();
-      scheduleWritingWorkspaceAutoSave();
-      refreshWritingWorkspaceSaveState();
-      setStatus("New chapter added to the manuscript.", "ok");
-    }
-
-    function deleteWritingWorkspaceChapter(sectionKey) {
-      var project = getSelectedProject();
-      var safeKey = String(sectionKey || "").trim();
-      if (!project || !safeKey) {
-        setStatus("No chapter selected to delete.", "warn");
-        return;
-      }
-      var sectionPayloads = getWritingWorkspaceSectionPayloadsCurrent(project);
-      if (sectionPayloads.length <= 1) {
-        setStatus("Keep at least one chapter in the manuscript.", "warn");
-        return;
-      }
-      var target = sectionPayloads.find(function (item) { return String(item.sectionKey || "") === safeKey; }) || null;
-      if (!target) {
-        setStatus("That chapter could not be found.", "warn");
-        return;
-      }
-      var confirmed = window.confirm("Delete " + String(target.title || "this chapter") + "?");
-      if (!confirmed) return;
-      delete appState.writingWorkspace.chapterNotes[safeKey];
-      delete appState.writingWorkspace.chapterFixes[safeKey];
-      if (typeof callAppsScriptJson === "function" && Number(project.project_id || 0)) {
-        callAppsScriptJson("deleteSupabaseProjectSectionsByKeysFromClient", [project.project_id, "notes", JSON.stringify([safeKey])]).catch(function () {});
-        callAppsScriptJson("deleteSupabaseProjectSectionsByKeysFromClient", [project.project_id, "fixes", JSON.stringify([safeKey])]).catch(function () {});
-      }
-      sectionPayloads = sectionPayloads.filter(function (item) {
-        return String(item.sectionKey || "") !== safeKey;
-      });
-      sectionPayloads = updateSectionSortOrders(sectionPayloads);
-      appState.writingWorkspace.draftText = buildWritingWorkspaceTextFromSections(sectionPayloads);
-      appState.writingWorkspace.segments = buildWritingWorkspaceSegmentsFromSections(sectionPayloads, project);
-      if (String(appState.writingWorkspace.scope || "") === safeKey) {
-        appState.writingWorkspace.scope = String(sectionPayloads[0] && sectionPayloads[0].sectionKey || "");
-      }
-      renderWritingWorkspaceScopeOptions();
-      renderWritingWorkspaceEditor(project);
-      renderWritingChapterList(project);
-      if (typeof deletePlanNode === "function") { deletePlanNode(safeKey); } else { renderPlanOutline(); scheduleWritingWorkspaceAutoSave(); }
-      refreshWritingWorkspaceSaveState();
-      setStatus("Chapter deleted from the manuscript.", "ok");
-    }
-
-    function moveWritingWorkspaceChapter(sectionKey, direction) {
-      var project = getSelectedProject();
-      var safeKey = String(sectionKey || "").trim();
-      if (!project || !safeKey) return;
-      var sectionPayloads = getWritingWorkspaceSectionPayloadsCurrent(project);
-      var index = sectionPayloads.findIndex(function (item) { return String(item.sectionKey || "") === safeKey; });
-      if (index < 0) return;
-      var swapIndex = direction === "up" ? index - 1 : index + 1;
-      if (swapIndex < 0 || swapIndex >= sectionPayloads.length) return;
-      var temp = sectionPayloads[index];
-      sectionPayloads[index] = sectionPayloads[swapIndex];
-      sectionPayloads[swapIndex] = temp;
-      sectionPayloads = updateSectionSortOrders(sectionPayloads);
-      appState.writingWorkspace.draftText = buildWritingWorkspaceTextFromSections(sectionPayloads);
-      appState.writingWorkspace.segments = buildWritingWorkspaceSegmentsFromSections(sectionPayloads, project);
-      appState.writingWorkspace.scope = String(sectionPayloads[swapIndex] && sectionPayloads[swapIndex].sectionKey || safeKey);
-      renderWritingWorkspaceScopeOptions();
-      renderWritingWorkspaceEditor(project);
-      renderWritingChapterList(project);
-      if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
-      renderPlanOutline();
-      scheduleWritingWorkspaceAutoSave();
-      schedulePlanOutlineSave();
-      refreshWritingWorkspaceSaveState();
-      setStatus("Chapter moved " + direction + ".", "ok");
-    }
-
-    function createWritingWorkspaceNewScene() {
-      var project = getSelectedProject();
-      if (!project) {
-        setStatus("Select a project before adding a scene.", "warn");
-        return;
-      }
-      flushCurrentWorkspaceEdits();
-      var segments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
-      var sceneCount = segments.filter(function (s) { return String(s.title || "").toLowerCase().indexOf("scene") !== -1; }).length;
-      var nextSceneNumber = sceneCount + 1;
-      var nextIndex = segments.length + 1;
-      var newId = typeof generateOutlineNodeId === "function" ? generateOutlineNodeId() : "chapter-" + nextIndex;
-      var newSection = {
-        key: newId,
-        title: "Scene " + nextSceneNumber,
-        text: "",
-        sortOrder: nextIndex
-      };
-      segments.push(newSection);
-      appState.writingWorkspace.segments = buildWritingWorkspaceSegmentsFromSections(segments, project);
-      appState.writingWorkspace.scope = newId;
-      renderWritingWorkspaceScopeOptions();
-      renderWritingWorkspaceEditor(project);
-      renderWritingChapterList(project);
-      if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
-      renderPlanOutline();
-      scheduleWritingWorkspaceAutoSave();
-      schedulePlanOutlineSave();
-      refreshWritingWorkspaceSaveState();
-      setStatus("New scene inserted.", "ok");
     }
 
     function scheduleWritingWorkspaceAutoSave() {
