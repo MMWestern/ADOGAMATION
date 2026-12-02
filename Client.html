@@ -12664,6 +12664,280 @@ var notes = result.notes || [];
       return data.columns.filter(function (c) { return c.kind === "book"; });
     }
 
+    // --- Story threads (Story Matrix Phase 2) ---
+    // The plot grid's columns ARE the thread registry: a thread is a lane
+    // through the story (series arc, sub plot, character arc...) shared by the
+    // Plot view and SCE. SCE lanes bind to a thread via
+    // layerBindings[compositionId] = layerId. Thread descriptions live on the
+    // linked codex page (codexType/codexId); the column description stays a
+    // quick blurb. Nothing here renames layers - rendered labels must stay
+    // byte-stable for the export goldens.
+
+    function plotThreadScopeKey(scope) {
+      if (!scope) return "";
+      return scope.seriesId ? "s" + Number(scope.seriesId) : "p" + Number(scope.projectId || 0);
+    }
+
+    function plotThreadScopeForProject_(project) {
+      if (!project) return null;
+      return Number(project.series_id || 0)
+        ? { seriesId: Number(project.series_id) }
+        : { projectId: Number(project.rowNumber || 0) };
+    }
+
+    function plotThreadNormalize_(col) {
+      if (!col) return col;
+      if (!col.layerBindings || typeof col.layerBindings !== "object") col.layerBindings = {};
+      return col;
+    }
+
+    function plotThreadsFromData_(data) {
+      return ((data && data.columns) || []).map(plotThreadNormalize_);
+    }
+
+    function plotThreadForLayer_(data, compositionId, layerId) {
+      var found = null;
+      plotThreadsFromData_(data).forEach(function (col) {
+        if (found) return;
+        if (Number((col.layerBindings || {})[String(compositionId)]) === Number(layerId)) found = col;
+      });
+      return found;
+    }
+
+    function plotThreadUnbind_(data, compositionId, layerId) {
+      var removed = false;
+      plotThreadsFromData_(data).forEach(function (col) {
+        if (Number((col.layerBindings || {})[String(compositionId)]) === Number(layerId)) {
+          delete col.layerBindings[String(compositionId)];
+          removed = true;
+        }
+      });
+      return removed;
+    }
+
+    function plotThreadBind_(data, threadId, compositionId, layerId) {
+      plotThreadUnbind_(data, compositionId, layerId);
+      var target = ((data && data.columns) || []).find(function (c) { return c.id === threadId; }) || null;
+      if (!target) return null;
+      plotThreadNormalize_(target).layerBindings[String(compositionId)] = Number(layerId);
+      return target;
+    }
+
+    function plotThreadRegister_(data, layer, kind) {
+      var col = {
+        id: "col-" + Date.now() + "-" + Math.floor(Math.random() * 1000),
+        label: String((layer && layer.name) || "Thread").trim(),
+        description: "",
+        color: String((layer && layer.color) || "#3b82f6"),
+        kind: kind === "series" ? "series" : "book",
+        layerBindings: {}
+      };
+      if (!data.columns) data.columns = [];
+      data.columns.push(col);
+      return col;
+    }
+
+    function plotThreadMatchByLabel_(data, layer) {
+      if (!layer || !String(layer.name || "").trim()) return null;
+      var name = String(layer.name).trim().toLowerCase();
+      var found = null;
+      plotThreadsFromData_(data).forEach(function (col) {
+        if (found) return;
+        if (String(col.label || "").trim().toLowerCase() === name) found = col;
+      });
+      return found;
+    }
+
+    var _plotThreadCache = {};
+
+    function plotThreadData(scope) {
+      var cached = _plotThreadCache[plotThreadScopeKey(scope)];
+      return cached && cached.data ? cached.data : null;
+    }
+
+    function plotThreadsCached(scope) {
+      return plotThreadsFromData_(plotThreadData(scope));
+    }
+
+    function _plotThreadLiveCtx(scope) {
+      var key = plotThreadScopeKey(scope);
+      var states = [];
+      if (typeof _swState !== "undefined" && _swState.plotCtx) states.push(_swState.plotCtx);
+      if (typeof _pwState !== "undefined" && _pwState.plotCtx) states.push(_pwState.plotCtx);
+      for (var i = 0; i < states.length; i++) {
+        var ctx = states[i];
+        if (ctx && ctx.data && plotThreadScopeKey(ctx.scope) === key) return ctx;
+      }
+      return null;
+    }
+
+    // Read-modify-write on the thread registry (the plot grid document).
+    // Prefers the live workspace grid (one in-memory copy) and otherwise
+    // loads, mutates and saves through the per-scope doc chain.
+    function plotThreadRegistry_(scope, mutator) {
+      var key = plotThreadScopeKey(scope);
+      if (!key) return Promise.resolve(null);
+      var live = _plotThreadLiveCtx(scope);
+      if (live) {
+        var resLive = mutator(live.data);
+        _plotThreadCache[key] = { data: live.data };
+        schedulePlotGridSave(live);
+        return Promise.resolve(resLive);
+      }
+      return plotGridLoad(scope).then(function (data) {
+        var res = mutator(data);
+        _plotThreadCache[key] = { data: data };
+        return plotGridSave(scope, data, null).then(function () { return res; });
+      });
+    }
+
+    // Load the registry into cache; when layers are given, lazily bind any
+    // unbound lane to a same-named thread (the label-matched backfill).
+    function plotThreadsEnsure(scope, layers) {
+      var key = plotThreadScopeKey(scope);
+      if (!key) return Promise.resolve([]);
+      var live = _plotThreadLiveCtx(scope);
+      var ready = live
+        ? Promise.resolve(live.data)
+        : (plotThreadData(scope) ? Promise.resolve(plotThreadData(scope)) : plotGridLoad(scope));
+      return ready.then(function (data) {
+        _plotThreadCache[key] = { data: data };
+        var matched = false;
+        (layers || []).forEach(function (layer) {
+          if (!layer || layer.id == null || layer.composition_id == null) return;
+          if (plotThreadForLayer_(data, layer.composition_id, layer.id)) return;
+          var match = plotThreadMatchByLabel_(data, layer);
+          if (match) {
+            plotThreadBind_(data, match.id, layer.composition_id, layer.id);
+            matched = true;
+          }
+        });
+        if (matched) {
+          if (live) {
+            schedulePlotGridSave(live);
+          } else {
+            return plotGridSave(scope, data, null).then(function () { return plotThreadsFromData_(data); });
+          }
+        }
+        return plotThreadsFromData_(data);
+      });
+    }
+
+    function plotThreadCodexChipHtml_(col, seriesId) {
+      if (!col || !col.codexId) return "";
+      var label = "Codex";
+      if (Number(seriesId || 0) && typeof getCodexEntitiesForType_ === "function") {
+        var types = [String(col.codexType || ""), "subplots", "characters"];
+        for (var i = 0; i < types.length && label === "Codex"; i++) {
+          if (!types[i]) continue;
+          var ent = (getCodexEntitiesForType_(Number(seriesId), types[i]) || []).find(function (e) {
+            return Number(e.id || 0) === Number(col.codexId);
+          });
+          if (ent) label = String(ent.name || ent.title || "Codex");
+        }
+      }
+      return "<span class='plot-col-codex-chip' data-col-codex='" + escapeHtml(col.id) + "' title='The thread description lives on this codex page. Click to open.'>" + escapeHtml(label) + " ↗</span>";
+    }
+
+    function plotCloseThreadCodexPicker_() {
+      var existing = document.getElementById("plotThreadCodexPicker");
+      if (existing) existing.remove();
+    }
+
+    // Link a thread to the codex page that holds its description (subplots and
+    // characters are the natural thread pages).
+    function plotOpenThreadCodexPicker(host, colId, anchorEl) {
+      plotCloseThreadCodexPicker_();
+      var ctx = host._plotCtx;
+      if (!ctx || !ctx.data) return;
+      var col = plotGridFindCol(ctx.data, colId);
+      if (!col) return;
+      var seriesId = Number((ctx.opts && ctx.opts.seriesId) || 0);
+      var items = [];
+      if (seriesId && typeof getCodexEntitiesForType_ === "function") {
+        [["subplots", "Subplot"], ["characters", "Character"]].forEach(function (pair) {
+          (getCodexEntitiesForType_(seriesId, pair[0]) || []).forEach(function (ent) {
+            items.push({
+              type: pair[0],
+              label: pair[1],
+              id: Number(ent.id || 0),
+              name: String(ent.name || ent.title || "Untitled")
+            });
+          });
+        });
+      }
+      var menu = document.createElement("div");
+      menu.id = "plotThreadCodexPicker";
+      menu.className = "plot-thread-codex-picker";
+      var html = "<div class='plot-picker-title'>Thread description page</div>";
+      if (!items.length) {
+        html += "<div class='plot-picker-empty'>No codex subplots or characters in this series yet.</div>";
+      } else {
+        items.forEach(function (it, i) {
+          html += "<button type='button' class='plot-picker-item' data-idx='" + i + "'>" +
+            escapeHtml(it.name) + " <span class='plot-picker-kind'>" + escapeHtml(it.label) + "</span></button>";
+        });
+      }
+      html += "<button type='button' class='plot-picker-item plot-picker-clear'>Clear link</button>";
+      menu.innerHTML = html;
+      document.body.appendChild(menu);
+      var r = anchorEl.getBoundingClientRect();
+      menu.style.left = Math.max(8, Math.min(window.innerWidth - 260, r.left)) + "px";
+      menu.style.top = Math.min(window.innerHeight - 320, r.bottom + 6) + "px";
+      menu.addEventListener("click", function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest("button") : null;
+        if (!btn) return;
+        if (btn.classList.contains("plot-picker-clear")) {
+          delete col.codexType;
+          delete col.codexId;
+        } else {
+          var it = items[Number(btn.getAttribute("data-idx"))];
+          if (!it) return;
+          col.codexType = it.type;
+          col.codexId = it.id;
+        }
+        plotCloseThreadCodexPicker_();
+        ctx.opts.onChange(false);
+      });
+      setTimeout(function () {
+        document.addEventListener("click", function once(ev) {
+          if (!menu.contains(ev.target)) {
+            plotCloseThreadCodexPicker_();
+            document.removeEventListener("click", once);
+          }
+        });
+      }, 0);
+    }
+
+    function plotOpenThreadCodexPage(ctx, colId) {
+      var col = plotGridFindCol(ctx.data, colId);
+      if (!col || !col.codexId) return;
+      var seriesId = Number((ctx.opts && ctx.opts.seriesId) || 0);
+      if (!seriesId || typeof getCodexEntitiesForType_ !== "function") return;
+      var ent = null;
+      var typeKey = String(col.codexType || "subplots");
+      [typeKey, "subplots", "characters"].forEach(function (t) {
+        if (ent) return;
+        ent = (getCodexEntitiesForType_(seriesId, t) || []).find(function (e) {
+          return Number(e.id || 0) === Number(col.codexId);
+        }) || null;
+      });
+      if (!ent || typeof showCodexEntityDetail !== "function") {
+        if (typeof setStatus === "function") setStatus("The linked codex page was not found in this series.", "warn");
+        return;
+      }
+      if (typeof switchHubTab === "function") switchHubTab("studio");
+      if (typeof switchMainTab === "function") switchMainTab("codex");
+      var open = function () {
+        try { showCodexEntityDetail(ent, typeKey); } catch (e) {}
+      };
+      if (typeof loadSeriesKnowledgeForSelectedProject === "function") {
+        loadSeriesKnowledgeForSelectedProject(false).then(open, open);
+      } else {
+        open();
+      }
+    }
+
     // All reads and writes for one plot document run in order, so swapping
     // workspaces can never load a stale copy while an earlier save is in flight.
     var _plotDocChains = {};
@@ -12975,10 +13249,12 @@ var notes = result.notes || [];
               "<div class='plot-col-tools' data-col-grip='" + col.id + "' title='Drag to move this column'>" +
               "<span class='plot-col-chip' data-col-color='" + col.id + "' title='Cycle colour' style='background:" + escapeHtml(col.color || "#ccc") + "'></span>" +
               "<span class='plot-col-kind'>SERIES</span>" +
+              "<span class='plot-col-link' data-col-link='" + col.id + "' title='Link this thread to a codex subplot or character page'>🔗</span>" +
               "<span class='plot-col-del' data-col-del='" + col.id + "' title='Delete column'>&times;</span>" +
               "</div>" +
               "<div class='plot-col-label' contenteditable data-col-label='" + col.id + "'>" + escapeHtml(col.label || "") + "</div>" +
               "<div class='plot-col-desc' contenteditable data-col-desc='" + col.id + "'>" + escapeHtml(col.description || "") + "</div>" +
+              plotThreadCodexChipHtml_(col, opts.seriesId) +
               "<span class='plot-col-resize' data-col-resize='" + col.id + "' title='Drag to resize'></span>" +
               "</th>";
           });
@@ -12988,10 +13264,12 @@ var notes = result.notes || [];
             "<div class='plot-col-tools' data-col-grip='" + col.id + "' title='Drag to move this column'>" +
             "<span class='plot-col-chip' data-col-color='" + col.id + "' title='Cycle colour' style='background:" + escapeHtml(col.color || "#ccc") + "'></span>" +
             "<span class='plot-col-kind'>BOOK</span>" +
+            "<span class='plot-col-link' data-col-link='" + col.id + "' title='Link this thread to a codex subplot or character page'>🔗</span>" +
             "<span class='plot-col-del' data-col-del='" + col.id + "' title='Delete column'>&times;</span>" +
             "</div>" +
             "<div class='plot-col-label' contenteditable data-col-label='" + col.id + "'>" + escapeHtml(col.label || "") + "</div>" +
             "<div class='plot-col-desc' contenteditable data-col-desc='" + col.id + "'>" + escapeHtml(col.description || "") + "</div>" +
+            plotThreadCodexChipHtml_(col, opts.seriesId) +
             "<span class='plot-col-resize' data-col-resize='" + col.id + "' title='Drag to resize'></span>" +
             "</th>";
         });
@@ -13225,6 +13503,16 @@ var notes = result.notes || [];
             }
             return;
           }
+          var colLink = t.getAttribute("data-col-link");
+          if (colLink) {
+            plotOpenThreadCodexPicker(host, colLink, t);
+            return;
+          }
+          var colCodex = t.getAttribute("data-col-codex");
+          if (colCodex) {
+            plotOpenThreadCodexPage(ctx, colCodex);
+            return;
+          }
           var insertAbove = t.getAttribute("data-row-insert-above");
           if (insertAbove) {
             var bodyI = t.closest("[data-plot-body]");
@@ -13284,7 +13572,7 @@ var notes = result.notes || [];
           var cellScope = t.getAttribute("data-cell-grip-scope");
           var colGripEl = t.closest ? t.closest("[data-col-grip]") : null;
           var colGrip = colGripEl ? colGripEl.getAttribute("data-col-grip") : null;
-          if (colGrip && t.closest && (t.closest("[data-col-color]") || t.closest("[data-col-del]"))) colGrip = null;
+          if (colGrip && t.closest && (t.closest("[data-col-color]") || t.closest("[data-col-del]") || t.closest("[data-col-link]") || t.closest("[data-col-codex]"))) colGrip = null;
           var rowGrip = t.getAttribute("data-row-grip");
           if (!cellScope && !colGrip && !rowGrip) return;
           e.preventDefault();
@@ -13493,7 +13781,8 @@ var notes = result.notes || [];
             label: cfg.kind === "series" ? "New series arc" : "New sub plot",
             description: "",
             color: PLOT_COLORS[live.data.columns.length % PLOT_COLORS.length],
-            kind: cfg.kind
+            kind: cfg.kind,
+            layerBindings: {}
           });
           schedulePlotGridSave(live);
           renderFn();
@@ -13576,6 +13865,7 @@ var notes = result.notes || [];
       ctx.statusEl = statusEl;
       var render = function () {
         renderPlotGrid(host, ctx.data, {
+          seriesId: _swState.seriesId,
           books: swBooks,
           activeBook: _swState.plotView != null ? String(_swState.plotView) : null,
           viewSwitcher: true,
@@ -13634,6 +13924,7 @@ var notes = result.notes || [];
       ctx.statusEl = statusEl;
       var render = function () {
         renderPlotGrid(host, ctx.data, {
+          seriesId: Number(p.series_id || 0),
           books: pwBooks,
           activeBook: _pwState.plotView != null ? String(_pwState.plotView) : null,
           viewSwitcher: true,

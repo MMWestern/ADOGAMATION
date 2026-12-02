@@ -163,6 +163,98 @@ log("span link is styled", /\.sce-state-span-link\s*\{/.test(stylesSrc));
 log("span link can never grow a row",
   /\.sce-state-span-link\s*\{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/s.test(stylesSrc));
 
+console.log("\n== story threads (Phase 2): one thread list ==");
+const threadSandbox = new Function(
+  [
+    "plotThreadNormalize_",
+    "plotThreadsFromData_",
+    "plotThreadForLayer_",
+    "plotThreadUnbind_",
+    "plotThreadBind_",
+    "plotThreadRegister_",
+    "plotThreadMatchByLabel_"
+  ].map(function (n) { return extractFunction(clientSrc, n); }).join("\n\n") +
+  "\nreturn { plotThreadNormalize_, plotThreadsFromData_, plotThreadForLayer_, plotThreadUnbind_, plotThreadBind_, plotThreadRegister_, plotThreadMatchByLabel_ };"
+)();
+const th = threadSandbox;
+
+function threadData() {
+  return { columns: [
+    { id: "colA", label: "Romance", kind: "series" },
+    { id: "colB", label: "Mystery", kind: "book" }
+  ] };
+}
+const lane = { id: 11, composition_id: 7, name: "Sub Plot 1", color: "#123456" };
+
+log("normalize stamps layerBindings on old columns",
+  JSON.stringify(th.plotThreadNormalize_({ id: "x" }).layerBindings) === "{}");
+log("threads come from the plot grid columns",
+  th.plotThreadsFromData_(threadData()).length === 2 &&
+  th.plotThreadsFromData_(null).length === 0);
+
+let d = threadData();
+th.plotThreadBind_(d, "colA", 7, 11);
+log("bind links a lane to a thread",
+  th.plotThreadForLayer_(d, 7, 11) && th.plotThreadForLayer_(d, 7, 11).id === "colA");
+log("the link is scoped to one composition",
+  th.plotThreadForLayer_(d, 8, 11) === null);
+th.plotThreadBind_(d, "colB", 7, 11);
+log("a lane belongs to at most one thread (bind moves)",
+  th.plotThreadForLayer_(d, 7, 11).id === "colB" &&
+  JSON.stringify(d.columns[0].layerBindings) === "{}");
+log("binding to an unknown thread is a no-op",
+  th.plotThreadBind_(d, "nope", 7, 21) === null && th.plotThreadForLayer_(d, 7, 21) === null);
+log("unbind clears the lane",
+  th.plotThreadUnbind_(d, 7, 11) === true &&
+  th.plotThreadForLayer_(d, 7, 11) === null &&
+  th.plotThreadUnbind_(d, 7, 11) === false);
+
+d = threadData();
+const laneBefore = JSON.stringify(lane);
+const reg = th.plotThreadRegister_(d, lane, "book");
+log("register creates a thread from a lane (name + colour carried over)",
+  reg.label === "Sub Plot 1" && reg.color === "#123456" && reg.kind === "book" &&
+  d.columns.length === 3 && reg.id.indexOf("col-") === 0);
+log("register honours an explicit kind",
+  th.plotThreadRegister_(threadData(), lane, "series").kind === "series");
+log("registering never renames or edits the lane (export guard)",
+  JSON.stringify(lane) === laneBefore);
+
+log("label match is exact and case-insensitive",
+  th.plotThreadMatchByLabel_(d, { name: " romance " }).id === "colA" &&
+  th.plotThreadMatchByLabel_(d, { name: "Rom" }) === null &&
+  th.plotThreadMatchByLabel_(d, { name: "" }) === null);
+
+log("registry writes prefer the live workspace grid (one in-memory copy)",
+  /function plotThreadRegistry_\(scope, mutator\)[\s\S]*?_plotThreadLiveCtx\(scope\)[\s\S]*?schedulePlotGridSave\(live\)/.test(clientSrc));
+log("ensure lazily backfills lanes to same-named threads",
+  /function plotThreadsEnsure\(scope, layers\)[\s\S]*?plotThreadMatchByLabel_\(data, layer\)[\s\S]*?plotThreadBind_\(data, match\.id/.test(clientSrc));
+log("thread creation stamps layerBindings on new columns",
+  /kind: cfg\.kind,\s*layerBindings: \{\}/.test(clientSrc));
+
+const layersSrc = fs.readFileSync(path.join(ROOT, "scripts", "sce-layers.html"), "utf8");
+log("SCE lane rows render the thread selector",
+  layersSrc.indexOf("sce-layer-thread-select") !== -1 &&
+  /html \+= sceThreadSelectHtml_\(layer\);/.test(layersSrc));
+log("the selector offers join/register and unbind",
+  layersSrc.indexOf("__register__") !== -1 &&
+  layersSrc.indexOf("+ add this lane to the thread list") !== -1 &&
+  /sce-layer-thread-select[\s\S]*?addEventListener\("change"/.test(layersSrc) &&
+  layersSrc.indexOf("plotThreadUnbind_") !== -1);
+log("the lane selector is wired into the SCE layer panel",
+  /function sceThreadSelectHtml_\(layer\)/.test(layersSrc) &&
+  /plotThreadsEnsure\(threadScope, layers\)/.test(layersSrc));
+
+log("both plot column headers render the codex link button",
+  (clientSrc.match(/plot-col-link' data-col-link=/g) || []).length === 2);
+log("both plot column headers render the codex chip",
+  (clientSrc.match(/plotThreadCodexChipHtml_\(col, opts\.seriesId\)/g) || []).length === 2);
+log("link clicks are wired to the picker and the chip to the codex page",
+  clientSrc.indexOf("plotOpenThreadCodexPicker(host, colLink, t)") !== -1 &&
+  clientSrc.indexOf("plotOpenThreadCodexPage(ctx, colCodex)") !== -1);
+log("the picker offers subplots and characters",
+  /plotOpenThreadCodexPicker[\s\S]*?\[\["subplots", "Subplot"\], \["characters", "Character"\]\]/.test(clientSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
