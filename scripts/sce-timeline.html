@@ -786,6 +786,7 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
       renderSCEBlocks();
 
     sceSyncSceneGroupHeights();
+    sceWatchTimelineHeights_();
 
       // Render diagnostic for tracking down layout drift. Off by default;
       // set window.SCE_DEBUG = true in the console to enable.
@@ -816,7 +817,33 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
     // groups hold multiple scene cards. They live in separate columns so they
     // cannot share height naturally ” force both to the taller of the two so
     // each chapter lines up with its scenes.
+    // Re-run the height sync whenever the timeline resizes or becomes visible
+    // again (tab switches, panel toggles). Without it, renders that happen
+    // while the Story tab is hidden - e.g. scenes mirrored from Plan - leave
+    // the chapter blocks at stale heights until a manual refresh.
+    var _sceHeightObserver = null;
+    function sceWatchTimelineHeights_() {
+      var tl = document.getElementById("sceTimeline");
+      if (!tl || typeof ResizeObserver === "undefined") return;
+      if (_sceHeightObserver) return;
+      var raf = 0;
+      _sceHeightObserver = new ResizeObserver(function () {
+        if (raf) cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(function () {
+          raf = 0;
+          sceSyncSceneGroupHeights();
+        });
+      });
+      _sceHeightObserver.observe(tl);
+    }
+
     function sceSyncSceneGroupHeights() {
+      // Measuring a hidden timeline yields all-zero heights and silently
+      // poisons the min-heights, so skip while hidden: the ResizeObserver
+      // below (or the initSCE re-entry sync) runs the sync on visibility.
+      var tlProbe = document.getElementById("sceTimeline");
+      if (tlProbe && !tlProbe.getClientRects().length) return;
+
       // Force a layout flush so text has re-wrapped at the current column
       // widths before we measure anything.
       var tl = document.getElementById("sceTimeline");

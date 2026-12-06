@@ -553,6 +553,11 @@ log("double-click inline edits in SCE rename the plan node too (both kinds)",
   /sceStartInlineEditScene[\s\S]*?scene\.title = titleInput\.value;[\s\S]*?updatePlanNodeTitle\(String\(scene\.scene_key\), scene\.title\)/.test(timelineSrc));
 log("the rename push re-renders SCE immediately - no refresh needed",
   /storyRenamePushToSce_[\s\S]*?renderSCETimeline\(\);/.test(coreSrc));
+log("height sync refuses to measure a hidden timeline (zero-height poisoning)",
+  /function sceSyncSceneGroupHeights\(\)[\s\S]{0,640}?getClientRects\(\)\.length\) return;/.test(timelineSrc));
+log("a ResizeObserver re-syncs heights when the timeline shows or resizes",
+  /function sceWatchTimelineHeights_\(\)[\s\S]*?ResizeObserver[\s\S]*?sceSyncSceneGroupHeights\(\)/.test(timelineSrc) &&
+  /sceSyncSceneGroupHeights\(\);[\s\S]{0,80}?sceWatchTimelineHeights_\(\);/.test(timelineSrc));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
