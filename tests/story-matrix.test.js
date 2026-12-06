@@ -541,6 +541,13 @@ log("moves flow Plan -> SCE (chapter and scene order)",
 log("moves travel as sort_order only - placement states untouched",
   /storyMovePushToSce_[\s\S]{0,600}?row\.sort_order = idx \+ 1;[\s\S]{0,200}?\}/.test(coreSrc) &&
   !/function storyMovePushToSce_[\s\S]{0,600}?(start_state|end_state)\s*=/.test(coreSrc));
+log("mirrors work without the Story tab ever being opened (lazy composition)",
+  /function storyEnsureSceComposition_\(cb\)[\s\S]*?sceGetComposition\(bookId\)/.test(coreSrc) &&
+  /loadSCEChaptersAndScenes\(function \(\) \{ cb\(composition\); \}\)/.test(coreSrc));
+log("rename/move pushes cannot be lost when rows are not loaded yet",
+  /storyRenamePushToSce_[\s\S]*?storyEnsureSceComposition_\(function \(composition\) \{ if \(composition\) push\(\); \}\)/.test(coreSrc) &&
+  /storyMovePushToSce_[\s\S]*?storyEnsureSceComposition_\(function \(composition\) \{ if \(composition\) push\(\); \}\)/.test(coreSrc) &&
+  /storyMovePushScenesToSce_[\s\S]*?storyEnsureSceComposition_\(function \(composition\) \{ if \(composition\) push\(\); \}\)/.test(coreSrc));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
