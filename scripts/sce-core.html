@@ -1285,10 +1285,13 @@ var SCE_DEFAULT_LAYERS = [
         }
         var act = sceInferActForPlacement_(outline, statePos, sortOrder) || outline.acts[outline.acts.length - 1];
         act.children = act.children || [];
+        // Global numbering across acts (see addPlanChapter) - an act-local
+        // count would re-use "Chapter 1" inside Act 2.
+        var totalChapters = (outline.acts || []).reduce(function (n, a) { return n + ((a.children || []).length); }, 0);
         var chapter = {
           id: generateOutlineNodeId(),
           type: "chapter",
-          title: String(title || "").trim() || ("Chapter " + (act.children.length + 1)),
+          title: String(title || "").trim() || ("Chapter " + (totalChapters + 1)),
           sortOrder: act.children.length,
           children: []
         };
@@ -1401,7 +1404,7 @@ var SCE_DEFAULT_LAYERS = [
     // Story Spine Phase B: a chapter/scene created in Plan must appear in SCE
     // too (one data spine, three views). Placement: inherit the previous linked
     // chapter's end_state so ordering holds; fall back to state 1.
-    function storyCreatePlacementForChapter_(chapterNode, prevChapterKey) {
+    function storyCreatePlacementForChapter_(chapterNode) {
       if (!chapterNode || !chapterNode.id) return;
       storyEnsureSceComposition_(function (composition) {
         if (!composition) return;
@@ -1409,14 +1412,29 @@ var SCE_DEFAULT_LAYERS = [
           return c.chapter_key && String(c.chapter_key) === String(chapterNode.id);
         });
         if (exists) return;
-        var statePos = 1;
-        if (prevChapterKey) {
-          var prev = (_sceState.chapters || []).find(function (c) {
-            return c.chapter_key && String(c.chapter_key) === String(prevChapterKey);
-          });
-          if (prev) statePos = Number(prev.end_state || prev.start_state || 1) || 1;
+        // Placement follows the OUTLINE-GLOBAL predecessor (walks across acts):
+        // a chapter opening a new act must land after the previous act's last
+        // chapter on the timeline, or the act order scrambles.
+        var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+        var flat = [];
+        ((outline && outline.acts) || []).forEach(function (act) {
+          (act.children || []).forEach(function (ch) { if (ch && ch.id) flat.push(ch); });
+        });
+        var idx = -1;
+        for (var fi = 0; fi < flat.length; fi++) {
+          if (String(flat[fi].id) === String(chapterNode.id)) { idx = fi; break; }
         }
-        var sortOrder = (_sceState.chapters || []).filter(function (c) { return c.start_state === statePos; }).length + 1;
+        var rows = _sceState.chapters || [];
+        var statePos = 1;
+        var prevRow = null;
+        for (var fj = idx - 1; fj >= 0; fj--) {
+          prevRow = rows.find(function (c) {
+            return c.chapter_key && String(c.chapter_key) === String(flat[fj].id);
+          }) || null;
+          if (prevRow) break;
+        }
+        if (prevRow) statePos = Number(prevRow.end_state || prevRow.start_state || 1) || 1;
+        var sortOrder = rows.filter(function (c) { return c.start_state === statePos; }).length + 1;
         supabaseRunner
           .withSuccessHandler(function (json) {
             var result = typeof json === 'string' ? JSON.parse(json) : json;

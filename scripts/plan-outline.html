@@ -176,10 +176,13 @@
       var act = (outline.acts || []).find(function (a) { return a.id === actId; });
       if (!act) return;
       act.children = act.children || [];
+      // Auto-numbers are global across acts: per-act counters restart at
+      // "Chapter 1" inside Act 2, which collides in title-based matching.
+      var totalChapters = (outline.acts || []).reduce(function (n, a) { return n + ((a.children || []).length); }, 0);
       var newChapter = {
         id: generateOutlineNodeId(),
         type: "chapter",
-        title: "Chapter " + (act.children.length + 1),
+        title: "Chapter " + (totalChapters + 1),
         sortOrder: act.children.length,
         children: []
       };
@@ -189,9 +192,9 @@
         if (typeof initNotesAndFixesForChapter === "function") initNotesAndFixesForChapter(project.project_id, newChapter.id);
       }
       // Story Spine Phase B: a chapter added in Plan exists in SCE too.
+      // Placement follows the outline-global order (including across acts).
       if (typeof storyCreatePlacementForChapter_ === "function") {
-        var prev = act.children[act.children.length - 2];
-        storyCreatePlacementForChapter_(newChapter, prev ? prev.id : null);
+        storyCreatePlacementForChapter_(newChapter);
       }
       renderPlanOutline();
       syncOutlineToSegments();

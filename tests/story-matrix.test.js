@@ -524,12 +524,18 @@ log("renames find the linked row by chapter_key and scene_key",
   /String\(c\.chapter_key\) === safeKey/.test(coreSrc) &&
   /String\(s\.scene_key\) === safeKey/.test(coreSrc));
 log("creates flow Plan -> SCE (chapters and scenes)",
-  /function storyCreatePlacementForChapter_\(chapterNode, prevChapterKey\)/.test(coreSrc) &&
+  /function storyCreatePlacementForChapter_\(chapterNode\)/.test(coreSrc) &&
   /function storyCreatePlacementForScene_\(sceneNode, chapterNode\)/.test(coreSrc) &&
-  /storyCreatePlacementForChapter_\(newChapter, prev \? prev\.id : null\)/.test(planSrc2) &&
+  /storyCreatePlacementForChapter_\(newChapter\)/.test(planSrc2) &&
   /storyCreatePlacementForScene_\(newScene, chapter\)/.test(planSrc2));
-log("placement inherits the previous chapter's end_state",
-  /storyCreatePlacementForChapter_[\s\S]*?prev\.end_state \|\| prev\.start_state \|\| 1/.test(coreSrc));
+log("placement follows the outline-global predecessor across acts",
+  /for \(var fi = 0; fi < flat\.length; fi\+\+\)/.test(coreSrc) &&
+  /for \(var fj = idx - 1; fj >= 0; fj--\)/.test(coreSrc) &&
+  /prevRow\.end_state \|\| prevRow\.start_state \|\| 1/.test(coreSrc));
+log("auto chapter numbers are global across acts (never restart at 1)",
+  /totalChapters = \(outline\.acts \|\| \[\]\)\.reduce/.test(coreSrc) &&
+  /title: String\(title \|\| ""\)\.trim\(\) \|\| \("Chapter " \+ \(totalChapters \+ 1\)\)/.test(coreSrc) &&
+  /title: "Chapter " \+ \(totalChapters \+ 1\)/.test(planSrc2));
 log("mirrored creates stamp the link and never duplicate (idempotent)",
   /if \(exists\) return;[\s\S]*?chapter_key: String\(chapterNode\.id\)/.test(coreSrc) &&
   /if \(exists\) return;[\s\S]*?scene_key: String\(sceneNode\.id\)/.test(coreSrc));
