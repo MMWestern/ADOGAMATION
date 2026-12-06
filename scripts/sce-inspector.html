@@ -1040,25 +1040,10 @@
           if (sceMutationBlocked("add scene")) return;
           var title = prompt("Scene title:");
           if (!title) return;
-          supabaseRunner
-            .withSuccessHandler(function (json) {
-              var result = typeof json === 'string' ? JSON.parse(json) : json;
-              if (result.scene) {
-                sceUndoAddScene(result.scene);
-                loadSCEChaptersAndScenes(function () {
-                  loadSCEChapterScenes(chapter.id);
-                  renderSCETimeline();
-                });
-              }
-            })
-            .withFailureHandler(function (err) {
-              console.error("[SCE] Failed to add scene:", err);
-            })
-            .sceSaveScene(JSON.stringify({
-              chapter_id: chapter.id,
-              title: title,
-              sort_order: Date.now() % 1000000
-            }));
+          sceCreateLinkedScene(chapter, title, function () {
+            loadSCEChapterScenes(chapter.id);
+            renderSCETimeline();
+          });
         });
       }
     }
@@ -1115,6 +1100,14 @@
       html += "<input id='sceSceneTitle' type='text' class='sce-inspector-input' value='" + escapeHtml(scene.title || "") + "' />";
       html += "</div>";
 
+      // Story Spine Phase A: link this row to the plan/writing scene it
+      // represents (one scene identity across the tabs).
+      var sceneChapter = _sceState.chapters.find(function (c) { return Number(c.id) === Number(scene.chapter_id); }) || null;
+      html += "<div class='sce-inspector-section'>";
+      html += "<label class='sce-inspector-label'>Plan / Writing Scene</label>";
+      html += "<select id='sceSceneLink' class='sce-inspector-select'>" + sceSceneLinkOptionsHtml_(scene, sceneChapter) + "</select>";
+      html += "</div>";
+
       html += "<div class='sce-inspector-section'>";
       html += "<label class='sce-inspector-label'>Notes</label>";
       html += "<textarea id='sceSceneNotes' class='sce-inspector-textarea' rows='2' placeholder='Notes for this scene...'>" + escapeHtml(scene.notes || "") + "</textarea>";
@@ -1162,6 +1155,7 @@
         saveBtn.addEventListener("click", function () {
           if (sceMutationBlocked("save scene")) return;
           scene.title = document.getElementById("sceSceneTitle").value;
+          scene.scene_key = document.getElementById("sceSceneLink").value || null;
           scene.before_text = document.getElementById("sceSceneBefore").value;
           scene.what_happens = document.getElementById("sceSceneWhat").value;
           scene.after_text = document.getElementById("sceSceneAfter").value;
@@ -1177,6 +1171,12 @@
               console.error("[SCE] Failed to save scene:", err);
             })
             .sceSaveScene(JSON.stringify(scene));
+          // One scene identity: renaming a linked scene renames the
+          // plan/writing scene too (title only - text stays untouched).
+          if (scene.scene_key && typeof updatePlanNodeTitle === "function") {
+            updatePlanNodeTitle(String(scene.scene_key), scene.title);
+            if (typeof scheduleWritingWorkspaceAutoSave === "function") scheduleWritingWorkspaceAutoSave();
+          }
         });
       }
 

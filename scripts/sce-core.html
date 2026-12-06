@@ -1110,12 +1110,19 @@ var SCE_DEFAULT_LAYERS = [
                 var result2 = typeof json2 === 'string' ? JSON.parse(json2) : json2;
                 sceSceneCache()[chapter.id] = result2.scenes || [];
                 scenesLoaded++;
-                if (scenesLoaded >= chapterIds.length) finish();
+                if (scenesLoaded >= chapterIds.length) {
+                  // Story Spine Phase A: lazily link scene rows to plan scenes.
+                  sceLinkScenesToOutline_(null);
+                  finish();
+                }
               })
               .withFailureHandler(function () {
                 sceSceneCache()[chapter.id] = [];
                 scenesLoaded++;
-                if (scenesLoaded >= chapterIds.length) finish();
+                if (scenesLoaded >= chapterIds.length) {
+                  sceLinkScenesToOutline_(null);
+                  finish();
+                }
               })
               .sceGetScenes(chapter.id);
           });
@@ -1265,6 +1272,171 @@ var SCE_DEFAULT_LAYERS = [
           end_state: statePos,
           sort_order: sortOrder,
           chapter_key: key || null
+        }));
+    }
+
+    // --- Story scenes (Story Spine Phase A): one scene identity ---
+    // Same contract as chapters: a sce_scenes row is the placement + the
+    // construction fields (before/what/after/next); the scene itself lives in
+    // projects.outline as its chapter's child ("ol-*" id). scene_key links the
+    // two. Linking is additive and scene matching is scoped to the linked
+    // chapter, so two "Scene 1"s in different chapters can never collide.
+
+    function sceOutlineScenesForChapter_(chapter) {
+      var out = [];
+      if (!chapter) return out;
+      var key = chapter.chapter_key ? String(chapter.chapter_key) : "";
+      var outline = (typeof getPlanOutline === "function")
+        ? getPlanOutline()
+        : ((appState.writingWorkspace && appState.writingWorkspace.outline) || {});
+      var acts = (outline.acts || []).slice();
+      var chapterNode = null;
+      acts.forEach(function (act) {
+        (act.children || []).forEach(function (ch) {
+          if (!ch) return;
+          if (key && String(ch.id) === key) { chapterNode = ch; return; }
+          if (!chapterNode && !key && String(ch.title || "").trim().toLowerCase() === String(chapter.title || "").trim().toLowerCase() && String(ch.title || "").trim()) {
+            chapterNode = ch;
+          }
+        });
+      });
+      (chapterNode && chapterNode.children || []).forEach(function (sc) {
+        if (sc && sc.id && sc.type === "scene") {
+          out.push({ id: String(sc.id), title: String(sc.title || "").trim() });
+        }
+      });
+      return out;
+    }
+
+    // Match rules (pinned): an existing link always wins; then exact title;
+    // then the "Scene N" number when subtitles agree or one side has none.
+    // Candidates are the scenes of ONE chapter (the row's own chapter).
+    function sceSceneMatchKey_(row, scenes) {
+      if (!row) return null;
+      if (row.scene_key) return String(row.scene_key);
+      var rowTitle = String(row.title || "").trim();
+      if (!rowTitle) return null;
+      var sceneNum = function (t) {
+        var m = String(t || "").match(/^scene\s+(\d+)/i);
+        return m ? Number(m[1]) : 0;
+      };
+      var subtitle = function (t) {
+        return String(t || "").trim().replace(/^scene\s+\d+(?:\s*[-:]\s*)?/i, "").trim().toLowerCase();
+      };
+      var found = null;
+      (scenes || []).forEach(function (sc) {
+        if (found) return;
+        var scTitle = String(sc.title || "").trim();
+        if (!scTitle) return;
+        if (scTitle.toLowerCase() === rowTitle.toLowerCase()) { found = String(sc.id); return; }
+        var rn = sceneNum(rowTitle);
+        var sn = sceneNum(scTitle);
+        if (rn && sn && rn === sn && (!subtitle(rowTitle) || !subtitle(scTitle) || subtitle(rowTitle) === subtitle(scTitle))) {
+          found = String(sc.id);
+        }
+      });
+      return found;
+    }
+
+    // Lazy backfill: link unlinked scene rows to same-named plan scenes WITHIN
+    // their own chapter. Runs cheaply on every load; writes only rows that gain
+    // a link.
+    function sceLinkScenesToOutline_(onDone) {
+      var rows = [];
+      var cache = sceSceneCache();
+      Object.keys(cache).forEach(function (cid) {
+        (cache[cid] || []).forEach(function (s) { rows.push(s); });
+      });
+      if (!rows.length) { if (onDone) onDone(); return; }
+      var pending = [];
+      rows.forEach(function (row) {
+        if (row.scene_key) return;
+        var parent = (_sceState.chapters || []).find(function (c) {
+          return Number(c.id) === Number(row.chapter_id);
+        }) || null;
+        var key = sceSceneMatchKey_(row, sceOutlineScenesForChapter_(parent));
+        if (!key) return;
+        row.scene_key = key;
+        pending.push(row);
+      });
+      if (!pending.length) { if (onDone) onDone(); return; }
+      var left = pending.length;
+      pending.forEach(function (row) {
+        sceWriteSceneRow(row, function () {
+          left--;
+          if (left <= 0 && onDone) onDone();
+        });
+      });
+    }
+
+    function sceSceneLinkOptionsHtml_(scene, chapter) {
+      var scenes = sceOutlineScenesForChapter_(chapter);
+      var current = scene && scene.scene_key ? String(scene.scene_key) : "";
+      var html = "<option value=''" + (current ? "" : " selected") + ">- not linked -</option>";
+      scenes.forEach(function (sc, i) {
+        var label = "SCENE " + (i + 1) + (sc.title && !/^scene\s+\d+$/i.test(sc.title) ? " - " + sc.title : "");
+        html += "<option value='" + escapeHtml(sc.id) + "'" + (current === String(sc.id) ? " selected" : "") + ">" + escapeHtml(label) + "</option>";
+      });
+      return html;
+    }
+
+    // Create a real scene (plan/writing identity) plus its SCE row, linked.
+    // Mirrors sceCreateLinkedChapter: undo of the add removes the SCE row only.
+    function sceCreateLinkedScene(chapter, title, onDone) {
+      if (!chapter) { if (onDone) onDone(); return; }
+      var key = "";
+      var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+      if (outline && typeof generateOutlineNodeId === "function") {
+        var chapterNode = null;
+        (outline.acts || []).forEach(function (act) {
+          (act.children || []).forEach(function (ch) {
+            if (chapter.chapter_key && String(ch.id) === String(chapter.chapter_key)) chapterNode = ch;
+          });
+        });
+        if (chapterNode) {
+          chapterNode.children = chapterNode.children || [];
+          var scene = {
+            id: generateOutlineNodeId(),
+            type: "scene",
+            title: String(title || "").trim() || ("Scene " + (chapterNode.children.length + 1)),
+            sortOrder: chapterNode.children.length,
+            purpose: "",
+            povType: "",
+            povCharacterId: "",
+            targetWordCount: 0,
+            mainPlotFunction: "",
+            notes: "",
+            text: "",
+            characterIds: []
+          };
+          chapterNode.children.push(scene);
+          key = String(scene.id);
+          if (typeof renderPlanOutline === "function") renderPlanOutline();
+          if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
+          if (typeof scheduleWritingWorkspaceAutoSave === "function") scheduleWritingWorkspaceAutoSave();
+        }
+      }
+      var existing = sceSceneCache()[chapter.id] || [];
+      var rowTitle = String(title || "").trim() || ("Scene " + (existing.length + 1));
+      supabaseRunner
+        .withSuccessHandler(function (json) {
+          var result = typeof json === 'string' ? JSON.parse(json) : json;
+          if (result.scene) sceUndoAddScene(result.scene);
+          loadSCEChaptersAndScenes(function () {
+            renderSCETimeline();
+            if (onDone) onDone();
+          });
+        })
+        .withFailureHandler(function (err) {
+          console.error("[SCE] Failed to add scene:", err);
+          alert("Failed to add scene: " + (err.message || err));
+          if (onDone) onDone();
+        })
+        .sceSaveScene(JSON.stringify({
+          chapter_id: chapter.id,
+          title: rowTitle,
+          sort_order: existing.length + 1,
+          scene_key: key || null
         }));
     }
 
@@ -1810,6 +1982,7 @@ var SCE_DEFAULT_LAYERS = [
               chapter_id: s.chapter_id,
               title: s.title,
               sort_order: s.sort_order,
+              scene_key: s.scene_key != null ? s.scene_key : null,
               before_text: s.before_text,
               what_happens: s.what_happens,
               after_text: s.after_text,

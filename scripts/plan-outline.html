@@ -209,10 +209,12 @@
         title: "Scene " + (chapter.children.length + 1),
         sortOrder: chapter.children.length,
         purpose: "",
-        pov: "",
+        povType: "",
+        povCharacterId: "",
         targetWordCount: 3000,
         mainPlotFunction: "",
         notes: "",
+        text: "",
         characterIds: []
       });
       renderPlanOutline();
@@ -327,6 +329,13 @@
       }
     }
 
+    // Story Spine Phase A: one POV model. povType/povCharacterId are canonical;
+    // the legacy `pov` field (written by old scene creators) normalizes on read
+    // so existing scenes keep showing their POV.
+    function scenePovType_(scene) {
+      return String((scene && scene.povType) || (scene && scene.pov) || "").trim();
+    }
+
     function findPlanNodeById(outline, nodeId) {
       var acts = outline.acts || [];
       for (var i = 0; i < acts.length; i++) {
@@ -410,8 +419,9 @@
               var headerParts = [];
               headerParts.push("<span style='font-size:11px;font-weight:800;color:#60a5fa;'>SCENE " + (sIdx + 1) + "</span>");
               var povPills = [];
-              if (scene.povType) {
-                povPills.push("<span style='display:inline-block;padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600;background:#1e293b;color:#94a3b8;'>" + escapeHtml(scene.povType) + "</span>");
+              var scenePovType = scenePovType_(scene);
+              if (scenePovType) {
+                povPills.push("<span style='display:inline-block;padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600;background:#1e293b;color:#94a3b8;'>" + escapeHtml(scenePovType) + "</span>");
               }
               if (scene.povCharacterId) {
                 var povCharName = "";
@@ -626,7 +636,7 @@
                       '<div class="plan-scene-fields">' +
                         '<div class="plan-scene-field">' +
                           '<span class="plan-scene-pov-chip" data-scene-id="' + escapeHtml(scene.id) + '">' +
-                            '<span class="plan-scene-pov-type">' + escapeHtml(scene.povType || "Type") + '</span>' +
+                            '<span class="plan-scene-pov-type">' + escapeHtml(scenePovType_(scene) || "Type") + '</span>' +
                             '<span class="plan-scene-pov-sep">·</span>' +
                             '<span class="plan-scene-pov-who"' + (function() { var cid = String(scene.povCharacterId || ""); if (!cid || cid === "narrator") return ""; var match = characters.find(function(c) { return String(c.id || "") === cid; }); var col = match ? String(match.color || "").trim() : ""; return col ? ' style="background:' + escapeHtml(col) + 'dd;color:#fff;border-radius:3px;padding:0 4px;"' : ""; })() + '>' + escapeHtml(_getPovCharacterName(scene, characters) || "Who") + '</span>' +
                             '<span class="plan-scene-pov-arrow">&#9660;</span>' +
@@ -1012,7 +1022,7 @@
       var povTypes = ["First Person", "Second Person", "Third Person Limited", "Third Person Omniscient", "Third Person Close", "Omniscient"];
       html += "<div style='display:flex;flex-wrap:wrap;gap:3px;margin-bottom:6px;padding:0 4px;'>";
       povTypes.forEach(function (t) {
-        var active = scene.povType === t ? " background:#3b82f6;color:#fff" : " background:#0f1729;color:#94a3b8";
+        var active = scenePovType_(scene) === t ? " background:#3b82f6;color:#fff" : " background:#0f1729;color:#94a3b8";
         html += "<span class='plan-pov-option' data-pov-type='" + escapeHtml(t) + "' style='cursor:pointer;padding:2px 6px;border-radius:3px;font-size:10px;" + active + "'>" + escapeHtml(t) + "</span>";
       });
       html += "</div>";
@@ -1630,10 +1640,12 @@
               title: "Scene " + (s + 1),
               sortOrder: s,
               purpose: "",
-              pov: "",
+              povType: "",
+              povCharacterId: "",
               targetWordCount: Math.round(config.words / config.scenes),
               mainPlotFunction: "",
               notes: "",
+              text: "",
               characterIds: []
             });
           }

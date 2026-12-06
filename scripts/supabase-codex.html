@@ -1918,9 +1918,45 @@
         .then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true, scenes: res.data || [] }); });
     });
 
+    // sce_scenes.scene_key arrives with 20261206_add_sce_scene_key.sql
+    // (Story Spine Phase A: one scene identity - a sce_scenes row links to the
+    // canonical plan/writing scene id). Probed like sce_states.notes and
+    // sce_chapters.chapter_key: a blind reference would break scene creation on
+    // any database that has not run the migration yet. The field is only sent
+    // when the caller provides it, so partial saves can never wipe a link.
+    var _sceSceneKeyColumn = null;
+    var _sceSceneKeyColumnWarned = false;
+
+    function sceHasSceneKeyColumn() {
+      // Always hand back a promise. Callers chain .then, and the cached value is
+      // a plain boolean.
+      if (_sceSceneKeyColumn !== null) return Promise.resolve(_sceSceneKeyColumn);
+      return sbClient.from('sce_scenes').select('scene_key').limit(1)
+        .then(function (res) {
+          if (res.error) {
+            if (!_sceSceneKeyColumnWarned) {
+              _sceSceneKeyColumnWarned = true;
+              console.warn("[SCE] sce_scenes.scene_key is missing. Run migrations/20261206_add_sce_scene_key.sql to link Story scenes to plan/writing scenes. Scenes save unlinked until then.");
+            }
+            _sceSceneKeyColumn = false;
+          } else {
+            _sceSceneKeyColumn = true;
+          }
+          return _sceSceneKeyColumn;
+        });
+    }
+
+    _sbDefine('sceSceneKeyScopeReady', function () {
+      return sceHasSceneKeyColumn().then(function (ready) {
+        return JSON.stringify({ ok: true, ready: ready });
+      });
+    });
+
     _sbDefine('sceSaveScene', function (sceneJson) {
       var parsed = typeof sceneJson === 'string' ? JSON.parse(sceneJson) : (sceneJson || {});
       var sceneId = Number(parsed.id || 0);
+      var hasKeyField = Object.prototype.hasOwnProperty.call(parsed, 'scene_key');
+      var sceneKeyText = parsed.scene_key ? String(parsed.scene_key).trim() : null;
       var payload = {
         chapter_id: Number(parsed.chapter_id || 0),
         title: String(parsed.title || 'Untitled Scene').trim(),
@@ -1932,11 +1968,37 @@
         notes: parsed.notes ? String(parsed.notes).trim() : null
       };
       if (sceneId) payload.id = sceneId;
-      // Upsert for the same reason as sceSaveChapter: restoring a deleted scene
-      // under its original id has to work, and update() cannot do that.
-      var op = sceneId ? sbClient.from('sce_scenes').upsert(payload).select().single()
-        : sbClient.from('sce_scenes').insert([payload]).select().single();
-      return op.then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true, scene: res.data }); });
+      function write(fields) {
+        // Upsert for the same reason as sceSaveChapter: restoring a deleted scene
+        // under its original id has to work, and update() cannot do that.
+        var op = sceneId ? sbClient.from('sce_scenes').upsert(fields).select().single()
+          : sbClient.from('sce_scenes').insert([fields]).select().single();
+        return op.then(function (res) { if (res.error) throw res.error; return res.data; });
+      }
+      return sceHasSceneKeyColumn().then(function (hasColumn) {
+        var withKey = Object.assign({}, payload);
+        if (hasColumn && hasKeyField) withKey.scene_key = sceneKeyText;
+        return write(withKey).catch(function (err) {
+          // Fall through rather than lose the whole scene edit if the column
+          // turns out to be missing after the probe succeeded.
+          if (!hasColumn) throw err;
+          var err2 = new Error(err.message || String(err));
+          err2.code = err.code;
+          err2.sceneKeyFailed = true;
+          return write(payload).then(function (row) {
+            return { saved: row, degraded: err2 };
+          });
+        }).then(function (out) {
+          if (out && out.degraded) {
+            console.error("[SCE] sce_scenes.scene_key rejected, saved the scene without the link:", out.degraded.message);
+            return JSON.stringify({
+              ok: true, scene: out.saved, sceneKeyFailed: true,
+              sceneKeyError: out.degraded.code ? out.degraded.code + ": " + out.degraded.message : out.degraded.message
+            });
+          }
+          return JSON.stringify({ ok: true, scene: out });
+        });
+      });
     });
 
     _sbDefine('sceDeleteScene', function (sceneId) {

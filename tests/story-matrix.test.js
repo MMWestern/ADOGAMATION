@@ -398,6 +398,121 @@ log("fresh outlines no longer grow the dead fields",
   !("brainstorming" in fresh) && !("characterArcs" in fresh) && !("worldBuilding" in fresh) &&
   Array.isArray(fresh.acts));
 
+console.log("\n== scene identity (Phase A): one scene model ==");
+const sceneMigration = fs.existsSync(path.join(ROOT, "migrations", "20261206_add_sce_scene_key.sql"))
+  ? fs.readFileSync(path.join(ROOT, "migrations", "20261206_add_sce_scene_key.sql"), "utf8")
+  : "";
+log("scene_key migration exists and is additive only",
+  sceneMigration.length > 0 &&
+  /ADD COLUMN IF NOT EXISTS scene_key TEXT/i.test(sceneMigration) &&
+  !/DROP\s+(TABLE|COLUMN)/i.test(sceneMigration) &&
+  !/DELETE\s+FROM/i.test(sceneMigration) &&
+  !/UPDATE\s+/i.test(sceneMigration));
+log("the scene migration states its RLS position", /No RLS change is needed/i.test(sceneMigration));
+
+log("scene_key is probed like sce_chapters.chapter_key",
+  /function sceHasSceneKeyColumn\(\)[\s\S]*?return Promise\.resolve\(_sceSceneKeyColumn\)[\s\S]*?select\('scene_key'\)/.test(codexSrc) &&
+  codexSrc.indexOf("20261206_add_sce_scene_key.sql") !== -1 &&
+  /_sbDefine\('sceSceneKeyScopeReady'/.test(codexSrc));
+log("sceSaveScene gates scene_key on the probe with a fallback retry",
+  /_sbDefine\('sceSaveScene'[\s\S]*?sceHasSceneKeyColumn\(\)\.then[\s\S]*?return write\(withKey\)\.catch[\s\S]*?return write\(payload\)[\s\S]*?sceneKeyFailed: true/.test(codexSrc));
+log("partial scene saves can never wipe an existing link",
+  /hasOwnProperty\.call\(parsed, 'scene_key'\)/.test(codexSrc) &&
+  /if \(hasColumn && hasKeyField\) withKey\.scene_key = sceneKeyText/.test(codexSrc));
+log("scene snapshots carry scene_key and every saved column",
+  /function sceSnapshotScene\(sceneId\)[\s\S]*?scene_key:[\s\S]*?before_text:[\s\S]*?next_text:/.test(coreSrc));
+
+const sceneSandbox = new Function(
+  "appState", "getPlanOutline", "_sceState", "sceSceneCache", "sceWriteSceneRow", "escapeHtml",
+  extractFunction(coreSrc, "sceOutlineScenesForChapter_") + "\n\n" +
+  extractFunction(coreSrc, "sceSceneMatchKey_") + "\n\n" +
+  extractFunction(coreSrc, "sceLinkScenesToOutline_") + "\n" +
+  "return { sceOutlineScenesForChapter_, sceSceneMatchKey_, sceLinkScenesToOutline_ };"
+);
+const sceneOutline = {
+  acts: [{ id: "a1", children: [
+    { id: "ol-c1", type: "chapter", title: "Chapter 1", children: [
+      { id: "ol-s1", type: "scene", title: "Scene 1" },
+      { id: "ol-s2", type: "scene", title: "Scene 2: The Letter" },
+      { id: "ol-s3", type: "scene", title: "The Betrayal" }
+    ] },
+    { id: "ol-c2", type: "chapter", title: "Chapter 2", children: [
+      { id: "ol-s4", type: "scene", title: "Scene 1" }
+    ] }
+  ] }]
+};
+const sceneWrites = [];
+const sceneCache = { 11: [], 12: [] };
+const sc = sceneSandbox(
+  { writingWorkspace: { outline: sceneOutline } },
+  function () { return sceneOutline; },
+  { chapters: [
+    { id: 11, title: "Chapter 1", chapter_key: "ol-c1" },
+    { id: 12, title: "Chapter 2", chapter_key: "ol-c2" }
+  ] },
+  function () { return sceneCache; },
+  function (row, cb) { sceneWrites.push(row.id + "->" + row.scene_key); cb(); },
+  function (s) { return String(s); }
+);
+const sceneMatch = sc.sceSceneMatchKey_;
+log("scene match keeps an existing link",
+  sceneMatch({ scene_key: "ol-s9", title: "Scene 1" }, [{ id: "ol-s1", title: "Scene 1" }]) === "ol-s9");
+log("scene match finds exact titles",
+  sceneMatch({ title: "The Betrayal" }, sc.sceOutlineScenesForChapter_({ chapter_key: "ol-c1" })) === "ol-s3");
+log("scene match falls back to the Scene N number within the chapter",
+  sceneMatch({ title: "Scene 2" }, sc.sceOutlineScenesForChapter_({ chapter_key: "ol-c1" })) === "ol-s2" &&
+  sceneMatch({ title: "Scene 1" }, sc.sceOutlineScenesForChapter_({ chapter_key: "ol-c2" })) === "ol-s4");
+log("two 'Scene 1's in different chapters cannot collide",
+  sc.sceOutlineScenesForChapter_({ chapter_key: "ol-c1" }).map(function (s) { return s.id; }).join() === "ol-s1,ol-s2,ol-s3");
+log("scene match rejects conflicting subtitles",
+  sceneMatch({ title: "Scene 2: Falling" }, [{ id: "ol-s2", title: "Scene 2: The Letter" }]) === null);
+
+sceneCache[11] = [
+  { id: 1, chapter_id: 11, title: "The Betrayal", scene_key: null },
+  { id: 2, chapter_id: 11, title: "Scene 1", scene_key: null },
+  { id: 3, chapter_id: 11, title: "Scene 404", scene_key: null },
+  { id: 4, chapter_id: 11, title: "Linked", scene_key: "ol-s7" }
+];
+sceneCache[12] = [{ id: 5, chapter_id: 12, title: "Scene 1", scene_key: null }];
+sceneWrites.length = 0;
+sc.sceLinkScenesToOutline_(null);
+log("scene backfill links within the chapter and writes only gains",
+  sceneCache[11][0].scene_key === "ol-s3" &&
+  sceneCache[11][1].scene_key === "ol-s1" &&
+  sceneCache[11][2].scene_key === null &&
+  sceneCache[12][0].scene_key === "ol-s4" &&
+  sceneWrites.length === 3);
+log("scene backfill never touches an existing link", sceneCache[11][3].scene_key === "ol-s7");
+
+log("SCE add-scene routes through the linked creator",
+  /function quickCreateScene\(chapterId\)[\s\S]*?sceCreateLinkedScene\(chapter, ""\)/.test(timelineSrc) &&
+  /sceCreateLinkedScene\(chapter, title, function \(\)/.test(inspector));
+log("the linked scene creator makes a plan scene and an SCE row",
+  /function sceCreateLinkedScene\(chapter, title, onDone\)[\s\S]*?chapterNode\.children\.push\(scene\)[\s\S]*?scene_key: key \|\| null/.test(coreSrc));
+log("the scene inspector links to plan/writing scenes",
+  /id='sceSceneLink'[\s\S]*?sceSceneLinkOptionsHtml_\(scene, sceneChapter\)/.test(inspector) &&
+  /scene\.scene_key = document\.getElementById\("sceSceneLink"\)\.value \|\| null/.test(inspector));
+log("renaming a linked scene renames the plan/writing scene",
+  /if \(scene\.scene_key && typeof updatePlanNodeTitle === "function"\)[\s\S]*?updatePlanNodeTitle\(String\(scene\.scene_key\), scene\.title\)/.test(inspector));
+log("the scene link pass runs when scenes finish loading",
+  /sceLinkScenesToOutline_\(null\);[\s\S]{0,80}?finish\(\)/.test(coreSrc));
+
+const planSrc2 = fs.readFileSync(path.join(ROOT, "scripts", "plan-outline.html"), "utf8");
+const povSandbox = new Function(
+  extractFunction(planSrc2, "scenePovType_") + "\nreturn scenePovType_;"
+)();
+log("one POV model: povType/povCharacterId are what scene creators write",
+  /type: "scene"[\s\S]{0,240}?povType: ""[\s\S]{0,80}?povCharacterId: ""/.test(planSrc2) &&
+  !/type: "scene"[\s\S]{0,240}?pov: ""/.test(planSrc2));
+log("legacy pov values normalize on read",
+  povSandbox({ povType: "First Person", pov: "ignored" }) === "First Person" &&
+  povSandbox({ pov: "Third Person Limited" }) === "Third Person Limited" &&
+  povSandbox({}) === "" && povSandbox(null) === "");
+log("renderers read POV through the normalizer",
+  /scenePovType_\(scene\) \|\| "Type"/.test(planSrc2) &&
+  /scenePovType_\(scene\) === t/.test(planSrc2) &&
+  /var scenePovType = scenePovType_\(scene\)/.test(planSrc2));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);

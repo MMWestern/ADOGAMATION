@@ -1860,31 +1860,13 @@ var title = block.short_title || "Untitled";
       sceCreateLinkedChapter(statePos, title);
     }
 
+    // Add scene = a real scene (plan/writing identity) plus its placement on
+    // the story track (Story Spine Phase A).
     function quickCreateScene(chapterId) {
       if (sceMutationBlocked("add scene")) return;
       var chapter = _sceState.chapters.find(function (c) { return Number(c.id) === chapterId; });
       if (!chapter) return;
-
-      var existing = sceSceneCache()[chapter.id] || [];
-      var title = "Scene " + (existing.length + 1);
-
-      supabaseRunner
-        .withSuccessHandler(function (json) {
-          var result = typeof json === 'string' ? JSON.parse(json) : json;
-          if (result.scene) sceUndoAddScene(result.scene);
-          loadSCEChaptersAndScenes(function () {
-            renderSCETimeline();
-          });
-        })
-        .withFailureHandler(function (err) {
-          console.error("[SCE] Failed to add scene:", err);
-          alert("Failed to add scene: " + (err.message || err));
-        })
-        .sceSaveScene(JSON.stringify({
-          chapter_id: chapter.id,
-          title: title,
-          sort_order: existing.length + 1
-        }));
+      sceCreateLinkedScene(chapter, "");
     }
 
     // Fast add chapter: same linked create, auto-titled.
