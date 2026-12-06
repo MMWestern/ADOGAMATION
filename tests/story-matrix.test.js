@@ -286,10 +286,12 @@ log("chapter snapshots carry every saved column (undo cannot unlink or blank)",
 
 const chapSandbox = new Function(
   "appState", "getPlanOutline", "_sceState", "sceWriteChapterRow", "escapeHtml",
+  extractFunction(coreSrc, "sceOutlineIndexMap_") + "\n\n" +
   extractFunction(coreSrc, "sceOutlineChapters_") + "\n\n" +
   extractFunction(coreSrc, "sceChapterMatchKey_") + "\n\n" +
+  extractFunction(coreSrc, "storyRepairChapterPlacement_") + "\n\n" +
   extractFunction(coreSrc, "sceLinkChaptersToOutline_") + "\n" +
-  "return { sceOutlineChapters_, sceChapterMatchKey_, sceLinkChaptersToOutline_ };"
+  "return { sceOutlineChapters_, sceChapterMatchKey_, sceLinkChaptersToOutline_, storyRepairChapterPlacement_ };"
 );
 const fakeOutline = {
   acts: [{ id: "a1", children: [
@@ -303,7 +305,7 @@ const ch = chapSandbox(
   { writingWorkspace: { outline: fakeOutline } },
   function () { return fakeOutline; },
   { chapters: [] },
-  function (row, cb) { writes.push(row.chapter_key); cb(); },
+  function (row, cb) { writes.push(row.chapter_key); if (cb) cb(); },
   function (s) { return String(s); }
 );
 const match = ch.sceChapterMatchKey_;
@@ -315,16 +317,16 @@ log("match rejects conflicting subtitles", match({ title: "Chapter 2: Falling" }
 log("match rejects unrelated titles", match({ title: "Chapter 9" }, ch.sceOutlineChapters_()) === null && match({ title: "" }, ch.sceOutlineChapters_()) === null);
 
 const linkState = { chapters: [
-  { id: 1, title: "The Betrayal", chapter_key: null },
-  { id: 2, title: "Chapter 1", chapter_key: null },
-  { id: 3, title: "Chapter 404", chapter_key: null },
-  { id: 4, title: "Linked", chapter_key: "ol-7" }
+  { id: 1, title: "The Betrayal", chapter_key: null, start_state: 1, sort_order: 3 },
+  { id: 2, title: "Chapter 1", chapter_key: null, start_state: 1, sort_order: 1 },
+  { id: 3, title: "Chapter 404", chapter_key: null, start_state: 1, sort_order: 2 },
+  { id: 4, title: "Linked", chapter_key: "ol-7", start_state: 1, sort_order: 4 }
 ] };
 const ch2 = chapSandbox(
   { writingWorkspace: { outline: fakeOutline } },
   function () { return fakeOutline; },
   linkState,
-  function (row, cb) { writes.push(row.id + "->" + row.chapter_key); cb(); },
+  function (row, cb) { writes.push(row.id + "->" + row.chapter_key); if (cb) cb(); },
   function (s) { return String(s); }
 );
 writes.length = 0;
@@ -451,7 +453,7 @@ const sc = sceneSandbox(
     { id: 12, title: "Chapter 2", chapter_key: "ol-c2" }
   ] },
   function () { return sceneCache; },
-  function (row, cb) { sceneWrites.push(row.id + "->" + row.scene_key); cb(); },
+  function (row, cb) { sceneWrites.push(row.id + "->" + row.scene_key); if (cb) cb(); },
   function (s) { return String(s); }
 );
 const sceneMatch = sc.sceSceneMatchKey_;
@@ -536,6 +538,25 @@ log("auto chapter numbers are global across acts (never restart at 1)",
   /totalChapters = \(outline\.acts \|\| \[\]\)\.reduce/.test(coreSrc) &&
   /title: String\(title \|\| ""\)\.trim\(\) \|\| \("Chapter " \+ \(totalChapters \+ 1\)\)/.test(coreSrc) &&
   /title: "Chapter " \+ \(totalChapters \+ 1\)/.test(planSrc2));
+
+console.log("\n== one source of truth: outline owns order and titles ==");
+log("canonical sort exists and is outline-ordered for linked chapters",
+  /function sceSortChaptersCanonically_\(chs\)[\s\S]*?sceChapterOrderKey_\(a, map\) - sceChapterOrderKey_\(b, map\)/.test(coreSrc) &&
+  /indexMap\[String\(ch\.chapter_key\)\] != null\) \{\s*return indexMap\[String\(ch\.chapter_key\)\]/.test(coreSrc));
+log("display titles come from the outline for linked chapters",
+  /function sceChapterDisplayTitle_\(chapter\)[\s\S]*?String\(ch\.id\) === String\(chapter\.chapter_key\)\) found = String\(ch\.title/.test(coreSrc) &&
+  /sceChapterDisplayTitle_\(chapter\)/.test(timelineSrc));
+log("the timeline renders in canonical order in BOTH group branches",
+  (timelineSrc.match(/chs = sceSortChaptersCanonically_\(chs\);/g) || []).length === 2 &&
+  !/chs\.sort\(function \(a, b\)/.test(timelineSrc));
+log("the ChN numbering is canonical too",
+  /function getChapterNumber\(chapterId\) \{[\s\S]*?sceSortChaptersCanonically_\(_sceState\.chapters/.test(timelineSrc));
+log("placements that contradict outline order self-repair (text untouched)",
+  /function storyRepairChapterPlacement_\(\)[\s\S]*?newStart = \(prevStart != null && start < prevStart\) \? prevStart : start[\s\S]*?wantSort = map\[String\(row\.chapter_key\)\] \+ 1/.test(coreSrc) &&
+  !/function storyRepairChapterPlacement_\(\)[\s\S]{0,1600}?(before_text|what_happens|after_text|next_text)\s*=/.test(coreSrc));
+log("the repair pass runs on every load (idempotent, writes only changes)",
+  /if \(!pending\.length\) \{[\s\S]{0,220}?storyRepairChapterPlacement_\(\);/.test(coreSrc) &&
+  /changed\.forEach\(function \(row\) \{ sceWriteChapterRow\(row\); \}\)/.test(coreSrc));
 log("mirrored creates stamp the link and never duplicate (idempotent)",
   /if \(exists\) return;[\s\S]*?chapter_key: String\(chapterNode\.id\)/.test(coreSrc) &&
   /if \(exists\) return;[\s\S]*?scene_key: String\(sceneNode\.id\)/.test(coreSrc));

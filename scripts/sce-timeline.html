@@ -569,16 +569,15 @@ function renderSCETimeline() {
             if (ch.episode_id) return Number(ch.episode_id) === Number(group.episode.id);
             return ch.start_state >= group.episode.start_state && ch.start_state <= group.episode.end_state;
           });
-          chs.sort(function (a, b) {
-            if (a.start_state !== b.start_state) return a.start_state - b.start_state;
-            return (a.sort_order || 0) - (b.sort_order || 0);
-          });
+          // One source of truth: display order is outline order (canonical),
+          // never the raw placement fields.
+          chs = sceSortChaptersCanonically_(chs);
         } else {
           representativePos = group.state.position;
           chs = chapters.filter(function (ch) {
             return ch.start_state === group.state.position && !ch.episode_id;
           });
-          chs.sort(function (a, b) { return (a.sort_order || 0) - (b.sort_order || 0); });
+          chs = sceSortChaptersCanonically_(chs);
         }
         var entries = [];
         var total = 0;
@@ -735,7 +734,7 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
             var chColor = groupColor;
             var chNum = getChapterNumber(chapter.id);
             bodyHtml += "<div class='sce-chapter-block' data-chapter-id='" + chapter.id + "' draggable='true' style='background:" + chColor + "22;border:1px solid " + chColor + "55;border-radius:4px;padding:4px 8px;cursor:grab;'>";
-            bodyHtml += "<div class='sce-chapter-title'><span style='color:" + chColor + "'>Ch" + chNum + "</span> - " + escapeHtml(chapter.title || "Untitled") + "</div>";
+            bodyHtml += "<div class='sce-chapter-title'><span style='color:" + chColor + "'>Ch" + chNum + "</span> - " + escapeHtml((typeof sceChapterDisplayTitle_ === "function" ? sceChapterDisplayTitle_(chapter) : (chapter.title || "Untitled"))) + "</div>";
             if (String(chapter.notes || "").trim()) {
               bodyHtml += "<div class='sce-block-desc'>" + escapeHtml(chapter.notes) + "</div>";
             }
@@ -1934,10 +1933,8 @@ var title = block.short_title || "Untitled";
     }
 
     function getChapterNumber(chapterId) {
-      var sorted = (_sceState.chapters || []).slice().sort(function (a, b) {
-        if (a.start_state !== b.start_state) return a.start_state - b.start_state;
-        return (a.sort_order || 0) - (b.sort_order || 0);
-      });
+      // One source of truth: the ChN numbering follows outline order too.
+      var sorted = sceSortChaptersCanonically_(_sceState.chapters || []);
       for (var i = 0; i < sorted.length; i++) {
         if (Number(sorted[i].id) === Number(chapterId)) return i + 1;
       }

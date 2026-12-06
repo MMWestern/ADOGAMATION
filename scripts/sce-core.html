@@ -1138,6 +1138,98 @@ var SCE_DEFAULT_LAYERS = [
     // working exactly as before, and nothing here deletes rows or renames
     // titles on its own.
 
+    // --- One source of truth (Story Spine): the outline owns structure ---
+    // Chapter ORDER and TITLES always come from the outline; sce_chapters rows
+    // own only PLACEMENT (which states a chapter covers). Every render sorts
+    // and labels through these helpers, so two stores can never disagree about
+    // sequence again - and storyRepairChapterPlacement_ snaps placements that
+    // contradict outline order (later chapters can never sit earlier on the
+    // arc than earlier chapters).
+    function sceOutlineIndexMap_() {
+      var map = {};
+      var n = 0;
+      var outline = (typeof getPlanOutline === "function")
+        ? getPlanOutline()
+        : ((appState.writingWorkspace && appState.writingWorkspace.outline) || {});
+      (outline.acts || []).forEach(function (act) {
+        (act.children || []).forEach(function (ch) {
+          if (ch && ch.id) map[String(ch.id)] = n;
+          n++;
+        });
+      });
+      return map;
+    }
+
+    // Sort key: linked chapters follow outline order; unlinked rows keep the
+    // legacy (start_state, sort_order) order, always after the linked ones.
+    function sceChapterOrderKey_(ch, indexMap) {
+      if (ch && ch.chapter_key && indexMap[String(ch.chapter_key)] != null) {
+        return indexMap[String(ch.chapter_key)];
+      }
+      return 1000000 + Number(ch && ch.start_state || 0) * 1000 + Number(ch && ch.sort_order || 0);
+    }
+
+    function sceSortChaptersCanonically_(chs) {
+      var map = sceOutlineIndexMap_();
+      return (chs || []).slice().sort(function (a, b) {
+        return sceChapterOrderKey_(a, map) - sceChapterOrderKey_(b, map);
+      });
+    }
+
+    // Titles: the outline title wins for linked chapters (SCE titles are kept
+    // in sync but the render never trusts them).
+    function sceChapterDisplayTitle_(chapter) {
+      if (chapter && chapter.chapter_key) {
+        var outline = (typeof getPlanOutline === "function")
+          ? getPlanOutline()
+          : ((appState.writingWorkspace && appState.writingWorkspace.outline) || {});
+        var found = null;
+        (outline.acts || []).forEach(function (act) {
+          (act.children || []).forEach(function (ch) {
+            if (ch && String(ch.id) === String(chapter.chapter_key)) found = String(ch.title || "").trim();
+          });
+        });
+        if (found) return found;
+      }
+      return String(chapter && chapter.title || "Untitled").trim() || "Untitled";
+    }
+
+    // Self-repair: walk linked chapters in outline order and snap placements
+    // that contradict it (a later chapter starting earlier on the arc than its
+    // predecessor moves forward to the predecessor's start, span preserved).
+    // sort_order mirrors the outline position. Writes ONLY rows that changed -
+    // text columns are never touched. Idempotent: a clean book costs zero
+    // writes.
+    function storyRepairChapterPlacement_() {
+      if (typeof sceWriteChapterRow !== "function") return;
+      var map = sceOutlineIndexMap_();
+      var linked = (_sceState.chapters || []).filter(function (c) {
+        return c.chapter_key && map[String(c.chapter_key)] != null;
+      });
+      linked.sort(function (a, b) {
+        return map[String(a.chapter_key)] - map[String(b.chapter_key)];
+      });
+      var prevStart = null;
+      var changed = [];
+      linked.forEach(function (row) {
+        var start = Number(row.start_state || 1);
+        var end = Number(row.end_state != null ? row.end_state : start);
+        if (end < start) end = start;
+        var span = end - start + 1;
+        var newStart = (prevStart != null && start < prevStart) ? prevStart : start;
+        var newEnd = newStart + span - 1;
+        var wantSort = map[String(row.chapter_key)] + 1;
+        if (newStart !== start || newEnd !== end || Number(row.sort_order || 0) !== wantSort) {
+          row.start_state = newStart;
+          row.end_state = newEnd;
+          row.sort_order = wantSort;
+          changed.push(row);
+        }
+        prevStart = newStart;
+      });
+      changed.forEach(function (row) { sceWriteChapterRow(row); });
+    }
+
     function sceOutlineChapters_() {
       var out = [];
       var outline = (typeof getPlanOutline === "function")
@@ -1214,12 +1306,21 @@ var SCE_DEFAULT_LAYERS = [
         row.chapter_key = key;
         pending.push(row);
       });
-      if (!pending.length) { if (onDone) onDone(); return; }
+      if (!pending.length) {
+        // One source of truth: even with no new links, snap placements that
+        // contradict outline order.
+        storyRepairChapterPlacement_();
+        if (onDone) onDone();
+        return;
+      }
       var left = pending.length;
       pending.forEach(function (row) {
         sceWriteChapterRow(row, function () {
           left--;
-          if (left <= 0 && onDone) onDone();
+          if (left <= 0) {
+            storyRepairChapterPlacement_();
+            if (onDone) onDone();
+          }
         });
       });
     }
