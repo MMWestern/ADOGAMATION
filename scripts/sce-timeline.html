@@ -1536,6 +1536,13 @@ var title = block.short_title || "Untitled";
         chapter.title = titleInput.value;
         chapter.notes = notesInput.value;
         saveSCEChapter(chapter);
+        // Story Spine Phase B: a rename in SCE renames the Plan/Writing
+        // chapter too (title only). Without this the double-click edit path
+        // silently desynced the two views.
+        if (chapter.chapter_key && typeof updatePlanNodeTitle === "function") {
+          updatePlanNodeTitle(String(chapter.chapter_key), chapter.title);
+          if (typeof renderPlanOutline === "function") renderPlanOutline();
+        }
         blockEl.classList.remove("is-editing");
         renderSCETimeline();
       }
@@ -1589,6 +1596,12 @@ var title = block.short_title || "Untitled";
         document.removeEventListener("mousedown", onDocClick);
         scene.title = titleInput.value;
         scene.notes = notesInput.value;
+        // Story Spine Phase B: a scene rename in SCE renames the Plan scene too.
+        var sceneTitlePushed = scene.scene_key && typeof updatePlanNodeTitle === "function";
+        if (sceneTitlePushed) {
+          updatePlanNodeTitle(String(scene.scene_key), scene.title);
+          if (typeof renderPlanOutline === "function") renderPlanOutline();
+        }
         supabaseRunner
           .withSuccessHandler(function () {
             blockEl.classList.remove("is-editing");

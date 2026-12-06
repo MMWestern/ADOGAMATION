@@ -548,6 +548,11 @@ log("rename/move pushes cannot be lost when rows are not loaded yet",
   /storyRenamePushToSce_[\s\S]*?storyEnsureSceComposition_\(function \(composition\) \{ if \(composition\) push\(\); \}\)/.test(coreSrc) &&
   /storyMovePushToSce_[\s\S]*?storyEnsureSceComposition_\(function \(composition\) \{ if \(composition\) push\(\); \}\)/.test(coreSrc) &&
   /storyMovePushScenesToSce_[\s\S]*?storyEnsureSceComposition_\(function \(composition\) \{ if \(composition\) push\(\); \}\)/.test(coreSrc));
+log("double-click inline edits in SCE rename the plan node too (both kinds)",
+  /sceStartInlineEditChapter[\s\S]*?chapter\.title = titleInput\.value;[\s\S]*?updatePlanNodeTitle\(String\(chapter\.chapter_key\), chapter\.title\)/.test(timelineSrc) &&
+  /sceStartInlineEditScene[\s\S]*?scene\.title = titleInput\.value;[\s\S]*?updatePlanNodeTitle\(String\(scene\.scene_key\), scene\.title\)/.test(timelineSrc));
+log("the rename push re-renders SCE immediately - no refresh needed",
+  /storyRenamePushToSce_[\s\S]*?renderSCETimeline\(\);/.test(coreSrc));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
