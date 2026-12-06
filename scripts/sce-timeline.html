@@ -2008,6 +2008,14 @@ var title = block.short_title || "Untitled";
       stateChapters.splice(insertIdx, 0, chapter);
       stateChapters.forEach(function (ch, idx) { ch.sort_order = idx + 1; });
 
+      // One source of truth: the drop is an outline reorder too - move the
+      // outline node between its new neighbors (cross-act drops re-parent).
+      if (chapter.chapter_key && typeof storyMoveOutlineChapterBetween_ === "function") {
+        var beforeKey = stateChapters[insertIdx - 1] ? stateChapters[insertIdx - 1].chapter_key : null;
+        var afterKey = stateChapters[insertIdx + 1] ? stateChapters[insertIdx + 1].chapter_key : null;
+        storyMoveOutlineChapterBetween_(String(chapter.chapter_key), beforeKey ? String(beforeKey) : null, afterKey ? String(afterKey) : null);
+      }
+
       sceCommitChapterMove(before, sceChapterOrderSnapshot(stateChapters));
     }
 
@@ -2031,6 +2039,13 @@ var title = block.short_title || "Untitled";
 
       // Update sort_order
       stateChapters.forEach(function (ch, idx) { ch.sort_order = idx + 1; });
+
+      // One source of truth: reorder follows into the outline.
+      if (dragged.chapter_key && typeof storyMoveOutlineChapterBetween_ === "function") {
+        var beforeKey2 = stateChapters[insertIdx - 1] ? stateChapters[insertIdx - 1].chapter_key : null;
+        var afterKey2 = stateChapters[insertIdx + 1] ? stateChapters[insertIdx + 1].chapter_key : null;
+        storyMoveOutlineChapterBetween_(String(dragged.chapter_key), beforeKey2 ? String(beforeKey2) : null, afterKey2 ? String(afterKey2) : null);
+      }
 
       sceCommitChapterMove(before, sceChapterOrderSnapshot(stateChapters));
     }

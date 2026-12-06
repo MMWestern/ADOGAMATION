@@ -939,6 +939,18 @@
           renderPlanOutline();
           syncOutlineToSegments();
           schedulePlanOutlineSave();
+          // One source of truth: a drag-between-acts is a reorder - push the
+          // new order to SCE and pull the dragged chapter into its new gap on
+          // the arc (the repair moves just it, never its neighbors).
+          if (typeof storyMovePushToSce_ === "function") {
+            var flatKeys = [];
+            outline.acts.forEach(function (act) {
+              (act.children || []).forEach(function (c) { if (c.id) flatKeys.push(String(c.id)); });
+            });
+            storyMovePushToSce_(flatKeys);
+            if (typeof storyRepairChapterPlacement_ === "function") storyRepairChapterPlacement_();
+            if (typeof renderSCETimeline === "function") renderSCETimeline();
+          }
         });
       });
       var outline = getPlanOutline();

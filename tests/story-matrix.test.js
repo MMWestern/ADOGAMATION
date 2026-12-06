@@ -552,11 +552,26 @@ log("the timeline renders in canonical order in BOTH group branches",
 log("the ChN numbering is canonical too",
   /function getChapterNumber\(chapterId\) \{[\s\S]*?sceSortChaptersCanonically_\(_sceState\.chapters/.test(timelineSrc));
 log("placements that contradict outline order self-repair (text untouched)",
-  /function storyRepairChapterPlacement_\(\)[\s\S]*?newStart = \(prevStart != null && start < prevStart\) \? prevStart : start[\s\S]*?wantSort = map\[String\(row\.chapter_key\)\] \+ 1/.test(coreSrc) &&
+  /function storyRepairChapterPlacement_\(\)[\s\S]*?var floor = prevStart != null \? prevStart : start;[\s\S]*?wantSort = map\[String\(row\.chapter_key\)\] \+ 1/.test(coreSrc) &&
   !/function storyRepairChapterPlacement_\(\)[\s\S]{0,1600}?(before_text|what_happens|after_text|next_text)\s*=/.test(coreSrc));
 log("the repair pass runs on every load (idempotent, writes only changes)",
   /if \(!pending\.length\) \{[\s\S]{0,220}?storyRepairChapterPlacement_\(\);/.test(coreSrc) &&
   /changed\.forEach\(function \(row\) \{ sceWriteChapterRow\(row\); \}\)/.test(coreSrc));
+
+console.log("\n== drags move one source of truth (both views) ==");
+log("Plan drag-between-acts pushes the new order to SCE and re-renders",
+  /targetAct\.children = newChildren;[\s\S]{0,700}?storyMovePushToSce_\(flatKeys\);[\s\S]{0,240}?storyRepairChapterPlacement_\(\);[\s\S]{0,200}?renderSCETimeline\(\)/.test(planSrc2));
+log("SCE drops move the outline node between its new neighbors (cross-act)",
+  /function storyMoveOutlineChapterBetween_\(chapterKey, beforeKey, afterKey\)/.test(coreSrc) &&
+  /var targetAct = \(before && before\.act\) \|\| \(after && after\.act\) \|\| nodeAct;/.test(coreSrc) &&
+  /storyMoveOutlineChapterBetween_\(String\(chapter\.chapter_key\), beforeKey/.test(timelineSrc) &&
+  /storyMoveOutlineChapterBetween_\(String\(dragged\.chapter_key\), beforeKey2/.test(timelineSrc));
+log("the outline move keeps sortOrder fresh for segments and export",
+  /storyMoveOutlineChapterBetween_[\s\S]{0,2600}?renumberOutlineChapters\(\);[\s\S]{0,160}?syncOutlineToSegments\(\);[\s\S]{0,160}?schedulePlanOutlineSave\(\)/.test(coreSrc));
+log("repair pulls a reordered chapter into its gap (never moves neighbors)",
+  /newStart = Math\.max\(start, floor\);[\s\S]{0,320}?newStart > nextStart && nextStart >= floor\) newStart = nextStart;/.test(coreSrc));
+log("both SCE drop paths push the outline move",
+  (timelineSrc.match(/storyMoveOutlineChapterBetween_\(String\(/g) || []).length === 2);
 log("mirrored creates stamp the link and never duplicate (idempotent)",
   /if \(exists\) return;[\s\S]*?chapter_key: String\(chapterNode\.id\)/.test(coreSrc) &&
   /if \(exists\) return;[\s\S]*?scene_key: String\(sceneNode\.id\)/.test(coreSrc));

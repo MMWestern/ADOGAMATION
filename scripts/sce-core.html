@@ -1194,14 +1194,63 @@ var SCE_DEFAULT_LAYERS = [
       return String(chapter && chapter.title || "Untitled").trim() || "Untitled";
     }
 
-    // Self-repair: walk linked chapters in outline order and snap placements
-    // that contradict it (a later chapter starting earlier on the arc than its
-    // predecessor moves forward to the predecessor's start, span preserved).
-    // sort_order mirrors the outline position. Writes ONLY rows that changed -
-    // text columns are never touched. Idempotent: a clean book costs zero
-    // writes.
-    function storyRepairChapterPlacement_() {
-      if (typeof sceWriteChapterRow !== "function") return;
+    // Self-repair: walk linked chapters in outline order and make placements
+    // consistent with it. Minimal-change semantics: a chapter is pulled INTO
+    // the gap between its new neighbors (so a reordering drag moves just the
+    // dragged chapter along the arc) and only pushed forward when it has no
+    // gap to fit in. Never touches OTHER rows, never touches text. Idempotent:
+    // a clean book costs zero writes.
+    // Move the outline node of a dragged chapter to sit between the nodes of
+    // its new neighbors (either may be null = start/end). Re-parents across
+    // acts when the neighbors live in different acts - the drop tells us the
+    // order, the outline follows.
+    function storyMoveOutlineChapterBetween_(chapterKey, beforeKey, afterKey) {
+      if (!chapterKey) return;
+      var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+      if (!outline || !outline.acts) return;
+      var node = null, nodeAct = null, nodeIdx = -1;
+      (outline.acts || []).forEach(function (act) {
+        (act.children || []).forEach(function (ch, i) {
+          if (ch && String(ch.id) === String(chapterKey)) { node = ch; nodeAct = act; nodeIdx = i; }
+        });
+      });
+      if (!node || !nodeAct) return;
+      // Find the neighbor nodes and their acts.
+      function locate(key) {
+        if (!key) return null;
+        var hit = null;
+        (outline.acts || []).forEach(function (act) {
+          (act.children || []).forEach(function (ch, i) {
+            if (ch && String(ch.id) === String(key)) hit = { act: act, idx: i, node: ch };
+          });
+        });
+        return hit;
+      }
+      var before = locate(beforeKey);
+      var after = locate(afterKey);
+      // Already in place?
+      if (before && before.act === nodeAct && before.idx === nodeIdx - 1) return;
+      if (after && after.act === nodeAct && after.idx === nodeIdx + 1) return;
+      nodeAct.children.splice(nodeIdx, 1);
+      var targetAct = (before && before.act) || (after && after.act) || nodeAct;
+      // Insertion index within the target act: after the before-neighbor,
+      // else before the after-neighbor, else append.
+      var insertAt = targetAct.children.length;
+      if (before && before.act === targetAct) {
+        var bi = targetAct.children.indexOf(before.node);
+        insertAt = bi + 1;
+      } else if (after && after.act === targetAct) {
+        var ai = targetAct.children.indexOf(after.node);
+        insertAt = ai;
+      }
+      targetAct.children.splice(insertAt, 0, node);
+      // Keep sortOrder fresh so segments/export follow.
+      if (typeof renumberOutlineChapters === "function") renumberOutlineChapters();
+      if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
+      if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
+    }
+
+    function storyRepairChapterPlacement_() {      if (typeof sceWriteChapterRow !== "function") return;
       var map = sceOutlineIndexMap_();
       var linked = (_sceState.chapters || []).filter(function (c) {
         return c.chapter_key && map[String(c.chapter_key)] != null;
@@ -1211,12 +1260,18 @@ var SCE_DEFAULT_LAYERS = [
       });
       var prevStart = null;
       var changed = [];
-      linked.forEach(function (row) {
+      linked.forEach(function (row, i) {
         var start = Number(row.start_state || 1);
         var end = Number(row.end_state != null ? row.end_state : start);
         if (end < start) end = start;
         var span = end - start + 1;
-        var newStart = (prevStart != null && start < prevStart) ? prevStart : start;
+        var floor = prevStart != null ? prevStart : start;
+        var next = linked[i + 1] || null;
+        var nextStart = next ? Number(next.start_state || 1) : null;
+        var newStart = Math.max(start, floor);
+        // Pull down into the gap when the next chapter allows it - this is
+        // what makes a drag-between-acts move only the dragged chapter.
+        if (nextStart != null && newStart > nextStart && nextStart >= floor) newStart = nextStart;
         var newEnd = newStart + span - 1;
         var wantSort = map[String(row.chapter_key)] + 1;
         if (newStart !== start || newEnd !== end || Number(row.sort_order || 0) !== wantSort) {
