@@ -886,7 +886,19 @@
           var dragged = document.querySelector(".plan-chapter.dragging");
           if (!dragged) return;
           var chapter = e.target.closest(".plan-chapter");
-          if (!chapter || chapter === dragged) { _dragOverTarget = null; _dragConfirmChapter = null; _dragConfirmCount = 0; return; }
+          if (!chapter || chapter === dragged) {
+            _dragOverTarget = null; _dragConfirmChapter = null; _dragConfirmCount = 0;
+            // Empty act (or hovering the card itself): dropping here appends.
+            // Pull the card into this grid NOW so the drop can find it - an
+            // act without chapters must stay a valid target.
+            if (chapter !== dragged && !g.querySelector(".plan-chapter:not(.dragging)") && dragged.parentNode !== g) {
+              var gridsE = [g];
+              var srcGridE = dragged.parentNode;
+              if (srcGridE && srcGridE !== g) gridsE.push(srcGridE);
+              _flipMulti(gridsE, function () { g.appendChild(dragged); });
+            }
+            return;
+          }
           var chapterRect = chapter.getBoundingClientRect();
           var best = chapter, bestDist = Math.abs(e.clientX - (chapterRect.left + chapterRect.width / 2));
           g.querySelectorAll(".plan-chapter:not(.dragging)").forEach(function (c) {
@@ -929,6 +941,10 @@
           if (!targetActId) { renderPlanOutline(); return; }
           var domIds = [];
           this.querySelectorAll(".plan-chapter").forEach(function (c) { var id = c.getAttribute("data-chapter-id"); if (id) domIds.push(id); });
+          // Safety: the dragged chapter must land SOMEWHERE. A drop on a
+          // freshly-empty grid can fire before any dragover pull happened -
+          // append it rather than letting the rebuild below swallow it.
+          if (_draggedChapterId && domIds.indexOf(_draggedChapterId) === -1) domIds.push(_draggedChapterId);
           var outline = getPlanOutline();
           var sourceAct = null, srcIdx = -1;
           outline.acts.forEach(function (act) {

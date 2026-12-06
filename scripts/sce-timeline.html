@@ -1233,6 +1233,7 @@ tl.style.setProperty("--sce-col-state", (widths.state || SCE_COL_DEFAULTS.state)
       document.querySelectorAll(".sce-chapter-drop-zone").forEach(function (zone) {
         zone.addEventListener("dragover", function (e) {
           e.preventDefault();
+          e.stopPropagation();
           e.dataTransfer.dropEffect = "move";
           if (!e.dataTransfer.types || e.dataTransfer.types.indexOf("text/plain") === -1) return;
           zone.classList.add("is-drop-target");
@@ -1244,6 +1245,7 @@ tl.style.setProperty("--sce-col-state", (widths.state || SCE_COL_DEFAULTS.state)
 
         zone.addEventListener("drop", function (e) {
           e.preventDefault();
+          e.stopPropagation();
           zone.classList.remove("is-drop-target");
 
           var data = e.dataTransfer.getData("text/plain");
@@ -1255,6 +1257,47 @@ tl.style.setProperty("--sce-col-state", (widths.state || SCE_COL_DEFAULTS.state)
           if (!dragged) return;
 
           moveChapterToStateAt(draggedId, statePos, 0);
+        });
+      });
+
+      // Wire the chapter CELL itself: a state (and therefore an act) without
+      // chapters yet must still accept drops anywhere in its cell - the whole
+      // cell is the target, not just the tiny + button. Blocks and zones
+      // handle their own drops; anything else lands at the end of the state.
+      document.querySelectorAll(".sce-state-cell-chapters").forEach(function (cellEl) {
+        cellEl.addEventListener("dragover", function (e) {
+          if (e.target.closest(".sce-chapter-block, .sce-chapter-drop-zone")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          if (!e.dataTransfer.types || e.dataTransfer.types.indexOf("text/plain") === -1) return;
+          cellEl.classList.add("is-drop-target");
+        });
+
+        cellEl.addEventListener("dragleave", function (e) {
+          if (e.relatedTarget && cellEl.contains(e.relatedTarget)) return;
+          cellEl.classList.remove("is-drop-target");
+        });
+
+        cellEl.addEventListener("drop", function (e) {
+          if (e.target.closest(".sce-chapter-block, .sce-chapter-drop-zone")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          cellEl.classList.remove("is-drop-target");
+
+          var data = e.dataTransfer.getData("text/plain");
+          if (!data || data.indexOf("chapter:") !== 0) return;
+          var draggedId = Number(data.split(":")[1]);
+          var stateRow = cellEl.closest(".sce-state-row");
+          if (!stateRow) return;
+          var statePos = Number(stateRow.getAttribute("data-state"));
+
+          var dragged = _sceState.chapters.find(function (c) { return Number(c.id) === draggedId; });
+          if (!dragged) return;
+          var targetChapters = _sceState.chapters.filter(function (c) {
+            return c.start_state === statePos && Number(c.id) !== draggedId;
+          });
+          moveChapterToStateAt(draggedId, statePos, targetChapters.length);
         });
       });
 

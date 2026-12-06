@@ -803,6 +803,25 @@ log("without the framework, SCE creates still land in the nearest act",
   /sceInferActForPlacement_\(outline, statePos, sortOrder\) \|\| outline\.acts\[outline\.acts\.length - 1\]/.test(coreSrc) &&
   /before && actOfKey\(before\.chapter_key\)[\s\S]{0,80}?after && actOfKey\(after\.chapter_key\)/.test(coreSrc));
 
+console.log("\n== empty acts and states are valid drop targets ==");
+log("an empty act grid is a real drop target (hoverable height + hint)",
+  /\.plan-chapter-grid:empty \{[\s\S]{0,200}?min-height:/.test(stylesSrc) &&
+  /\.plan-chapter-grid:empty::after/.test(stylesSrc));
+log("hovering an empty act pulls the card in so the drop can find it",
+  /chapter !== dragged && !g\.querySelector\("\.plan-chapter:not\(\.dragging\)"\) && dragged\.parentNode !== g/.test(planSrc2) &&
+  /_flipMulti\(gridsE, function \(\) \{ g\.appendChild\(dragged\); \}\)/.test(planSrc2));
+log("the Plan drop can never swallow the dragged chapter (auto-append)",
+  /if \(_draggedChapterId && domIds\.indexOf\(_draggedChapterId\) === -1\) domIds\.push\(_draggedChapterId\);/.test(planSrc2));
+log("the chapter cell accepts drops anywhere (not just blocks and the +)",
+  /document\.querySelectorAll\("\.sce-state-cell-chapters"\)\.forEach/.test(timelineSrc) &&
+  /if \(e\.target\.closest\("\.sce-chapter-block, \.sce-chapter-drop-zone"\)\) return;/.test(timelineSrc) &&
+  /moveChapterToStateAt\(draggedId, statePos, targetChapters\.length\);/.test(timelineSrc) &&
+  /targetChapters = _sceState\.chapters\.filter\(function \(c\) \{[\s\S]{0,120}?Number\(c\.id\) !== draggedId;/.test(timelineSrc));
+log("zone drops stop propagation (no double move under the cell handler)",
+  /zone\.addEventListener\("drop", function \(e\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);/.test(timelineSrc));
+log("the cell drop highlight exists",
+  /\.sce-state-cell-chapters\.is-drop-target/.test(stylesSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
