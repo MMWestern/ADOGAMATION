@@ -532,6 +532,23 @@ log("the rename push carries title only - never text fields",
 log("renames find the linked row by chapter_key and scene_key",
   /String\(c\.chapter_key\) === safeKey/.test(coreSrc) &&
   /String\(s\.scene_key\) === safeKey/.test(coreSrc));
+log("renames flow Writing -> outline -> SCE in one path (no refresh needed)",
+  /function syncSegmentTitleToOutline\(segmentKey, newTitle\)[\s\S]{0,1200}?storyRenamePushToSce_\(segmentKey, chapters\[j\]\.title\)/.test(planSrc2));
+log("the rename push re-renders SCE in BOTH branches (chapter path included)",
+  /if \(chapter\) \{[\s\S]{0,260}?sceWriteChapterRow\(chapter\);[\s\S]{0,180}?\} else \{/.test(coreSrc) &&
+  /function storyRenamePushToSce_[\s\S]{0,1600}?renderSCETimeline\(\);[\s\S]{0,140}?renderSCEInspector\(\);/.test(coreSrc));
+const renameFn = new Function(
+  "getPlanOutline", "storyRenamePushToSce_",
+  extractFunction(planSrc2, "syncSegmentTitleToOutline") + "\nreturn syncSegmentTitleToOutline;"
+);
+const renameOutline = { acts: [{ id: "a1", children: [{ id: "k1", title: "Old" }] }] };
+let renamePush = null;
+const renameOk = renameFn(
+  function () { return renameOutline; },
+  function (id, title) { renamePush = id + "->" + title; }
+)("k1", "New Title");
+log("a Writing rename updates the outline AND pushes to SCE (behavioral)",
+  renameOk === true && renameOutline.acts[0].children[0].title === "New Title" && renamePush === "k1->New Title");
 log("creates flow Plan -> SCE (chapters and scenes)",
   /function storyCreatePlacementForChapter_\(chapterNode\)/.test(coreSrc) &&
   /function storyCreatePlacementForScene_\(sceneNode, chapterNode\)/.test(coreSrc) &&

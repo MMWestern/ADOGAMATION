@@ -1735,25 +1735,27 @@ var SCE_DEFAULT_LAYERS = [
           return c.chapter_key && String(c.chapter_key) === safeKey;
         }) || null;
         if (chapter) {
-          if (String(chapter.title || "").trim() === safeTitle) return;
-          chapter.title = safeTitle;
-          sceWriteChapterRow(chapter);
-          return;
+          if (String(chapter.title || "").trim() !== safeTitle) {
+            chapter.title = safeTitle;
+            sceWriteChapterRow(chapter);
+          }
+        } else {
+          // Linked scene row?
+          var cache = sceSceneCache();
+          Object.keys(cache).forEach(function (cid) {
+            (cache[cid] || []).forEach(function (s) {
+              if (s.scene_key && String(s.scene_key) === safeKey && String(s.title || "").trim() !== safeTitle) {
+                s.title = safeTitle;
+                sceWriteSceneRow(s);
+              }
+            });
+          });
         }
 
-        // Linked scene row?
-        var cache = sceSceneCache();
-        Object.keys(cache).forEach(function (cid) {
-          (cache[cid] || []).forEach(function (s) {
-            if (s.scene_key && String(s.scene_key) === safeKey && String(s.title || "").trim() !== safeTitle) {
-              s.title = safeTitle;
-              sceWriteSceneRow(s);
-            }
-          });
-        });
-
-        // Show it immediately - no refresh needed.
+        // Show it immediately - no refresh needed. BOTH branches render: the
+        // chapter path used to return early and leave the timeline stale.
         if (typeof renderSCETimeline === "function") renderSCETimeline();
+        if (typeof renderSCEInspector === "function") renderSCEInspector();
       }
 
       // Rows may not be loaded yet (Story tab never opened) - load lazily so
