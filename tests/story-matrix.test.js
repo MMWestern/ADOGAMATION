@@ -559,6 +559,27 @@ log("a ResizeObserver re-syncs heights when the timeline shows or resizes",
   /function sceWatchTimelineHeights_\(\)[\s\S]*?ResizeObserver[\s\S]*?sceSyncSceneGroupHeights\(\)/.test(timelineSrc) &&
   /sceSyncSceneGroupHeights\(\);[\s\S]{0,80}?sceWatchTimelineHeights_\(\);/.test(timelineSrc));
 
+console.log("\n== act separators (Phase B): derived from Plan, drawn in SCE ==");
+log("acts are derived from the chapter link - never stored on SCE rows",
+  /function sceActForChapter_\(chapter\)[\s\S]*?chapter\.chapter_key/.test(coreSrc) &&
+  !/sceSaveChapter\([\s\S]{0,400}?act_id/.test(coreSrc));
+log("the derivation walks the outline acts",
+  /function sceActForChapter_\(chapter\)[\s\S]*?outline\.acts[\s\S]*?act\.children[\s\S]*?String\(ch\.id\) === key/.test(coreSrc));
+log("act boundaries are marked on entries in visual order",
+  /entry\.actStarts = !!\(act && act\.id !== _lastActId\)/.test(timelineSrc) &&
+  /groups\.forEach\(function \(group\) \{[\s\S]{0,480}?sceActForChapter_\(entry\.chapter\)/.test(timelineSrc));
+log("every column draws the boundary at the same entry (alignment safe)",
+  (timelineSrc.match(/entry\.actStarts\) bodyHtml \+= "<div class='sce-act-sep/g) || []).length === 3 &&
+  /sce-act-sep sce-act-sep-line/.test(timelineSrc));
+log("separators are equal fixed height in both variants",
+  /\.sce-act-sep \{[\s\S]{0,200}?height: 18px;[\s\S]{0,80}?min-height: 18px;/.test(stylesSrc));
+log("chapters created in SCE land in the act of their nearest neighbor",
+  /function sceInferActForPlacement_\(outline, statePos, sortOrder\)/.test(coreSrc) &&
+  /sceInferActForPlacement_\(outline, statePos, sortOrder\) \|\| outline\.acts\[outline\.acts\.length - 1\]/.test(coreSrc) &&
+  /before && actOfKey\(before\.chapter_key\)[\s\S]{0,80}?after && actOfKey\(after\.chapter_key\)/.test(coreSrc));
+log("unlinked chapters never open an act separator",
+  /entry\.actTitle = act \? act\.title : "";\s*\n\s*entry\.actStarts = !!\(act &&/.test(timelineSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);

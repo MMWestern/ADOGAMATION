@@ -1151,6 +1151,26 @@ var SCE_DEFAULT_LAYERS = [
       return out;
     }
 
+    // --- Act separators (Story Spine Phase B): derived, never stored ---
+    // Acts are Plan-owned structure (outline.acts[]). The SCE timeline derives
+    // each chapter's act from its chapter_key, so act renames, moves and
+    // re-ordering in Plan show up here with zero sync code. Unlinked chapters
+    // have no act and render without a separator.
+    function sceActForChapter_(chapter) {
+      if (!chapter || !chapter.chapter_key) return null;
+      var key = String(chapter.chapter_key);
+      var outline = (typeof getPlanOutline === "function")
+        ? getPlanOutline()
+        : ((appState.writingWorkspace && appState.writingWorkspace.outline) || {});
+      var found = null;
+      (outline.acts || []).forEach(function (act) {
+        if (found) return;
+        var hit = (act.children || []).some(function (ch) { return ch && String(ch.id) === key; });
+        if (hit) found = { id: String(act.id), title: String(act.title || "").trim() };
+      });
+      return found;
+    }
+
     // Match rules (pinned): an existing link always wins; then exact title;
     // then the "Chapter N" number when subtitles agree or one side has none.
     function sceChapterMatchKey_(row, chapters) {
@@ -1217,6 +1237,38 @@ var SCE_DEFAULT_LAYERS = [
       return html;
     }
 
+    // Which Plan act does a chapter created at statePos belong to? The act of
+    // its nearest linked neighbor on the timeline (the one before it, else the
+    // one after) - so an SCE-side create lands inside the right act instead of
+    // always appending to the last one. Returns the act node (or the last act).
+    function sceInferActForPlacement_(outline, statePos, sortOrder) {
+      var acts = (outline && outline.acts) || [];
+      if (!acts.length) return null;
+      var linked = (_sceState.chapters || []).filter(function (c) { return !!c.chapter_key; });
+      linked.sort(function (a, b) {
+        if (a.start_state !== b.start_state) return a.start_state - b.start_state;
+        return (a.sort_order || 0) - (b.sort_order || 0);
+      });
+      function actOfKey(key) {
+        var found = null;
+        acts.forEach(function (act) {
+          if (found) return;
+          if ((act.children || []).some(function (ch) { return ch && String(ch.id) === String(key); })) found = act;
+        });
+        return found;
+      }
+      var before = null;
+      var after = null;
+      linked.forEach(function (c) {
+        var pos = Number(c.start_state || 0);
+        if (pos < statePos || (pos === statePos && Number(c.sort_order || 0) <= Number(sortOrder || 0))) before = c;
+        else if (!after) after = c;
+      });
+      return (before && actOfKey(before.chapter_key)) ||
+             (after && actOfKey(after.chapter_key)) ||
+             acts[acts.length - 1];
+    }
+
     // Create a real chapter (plan/writing identity) plus its SCE placement.
     // Undo of the add removes the placement row only - the plan chapter stays
     // (deliberate: cross-system undo replays would corrupt both stores).
@@ -1224,13 +1276,14 @@ var SCE_DEFAULT_LAYERS = [
       var compositionId = _sceState.composition ? _sceState.composition.id : 0;
       if (!compositionId) { if (onDone) onDone(); return; }
       var key = "";
+      var sortOrder = (_sceState.chapters || []).filter(function (c) { return c.start_state === statePos; }).length + 1;
       var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
       if (outline && typeof generateOutlineNodeId === "function") {
         if (typeof initOutlineFromSegments === "function") initOutlineFromSegments();
         if (!outline.acts || !outline.acts.length) {
           outline.acts = [{ id: generateOutlineNodeId(), type: "act", title: "Act 1", sortOrder: 0, children: [] }];
         }
-        var act = outline.acts[outline.acts.length - 1];
+        var act = sceInferActForPlacement_(outline, statePos, sortOrder) || outline.acts[outline.acts.length - 1];
         act.children = act.children || [];
         var chapter = {
           id: generateOutlineNodeId(),
@@ -1250,7 +1303,6 @@ var SCE_DEFAULT_LAYERS = [
         }
       }
       var rowTitle = String(title || "").trim() || ("Chapter " + ((_sceState.chapters || []).length + 1));
-      var sortOrder = (_sceState.chapters || []).filter(function (c) { return c.start_state === statePos; }).length + 1;
       supabaseRunner
         .withSuccessHandler(function (json) {
           var result = typeof json === 'string' ? JSON.parse(json) : json;

@@ -591,6 +591,21 @@ function renderSCETimeline() {
         stateSlots[representativePos] = { entries: entries, total: total, count: entries.length };
       });
 
+      // Act separators (derived from chapter_key -> its Plan act): mark the
+      // entry where each act starts so every column draws the same boundary
+      // and slot alignment survives. Unlinked chapters have no act and never
+      // open a separator. Runs over groups in visual order.
+      var _lastActId = null;
+      groups.forEach(function (group) {
+        var representativePos = group.type === "episode" ? group.episode.start_state : group.state.position;
+        ((stateSlots[representativePos] || {}).entries || []).forEach(function (entry) {
+          var act = (typeof sceActForChapter_ === "function") ? sceActForChapter_(entry.chapter) : null;
+          entry.actTitle = act ? act.title : "";
+          entry.actStarts = !!(act && act.id !== _lastActId);
+          if (act) _lastActId = act.id;
+        });
+      });
+
       // Render header (layer columns)
       var headerHtml = "<div class='sce-layer-header-row'>";
       headerHtml += "<div class='sce-state-header-spacer'>States<div class='sce-col-resizer' data-col-key='state'></div></div>";
@@ -715,6 +730,7 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
         if (!sceGetColHidden("chapters")) {
           bodyHtml += "<div class='sce-state-cell sce-state-cell-chapters' data-state='" + representativePos + "'>";
           model.entries.forEach(function (entry) {
+            if (entry.actStarts) bodyHtml += "<div class='sce-act-sep'><span>" + escapeHtml(entry.actTitle || "Act") + "</span></div>";
             var chapter = entry.chapter;
             var chColor = groupColor;
             var chNum = getChapterNumber(chapter.id);
@@ -733,6 +749,7 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
         if (!sceGetColHidden("scenes")) {
           bodyHtml += "<div class='sce-state-cell sce-state-cell-scenes' data-state='" + representativePos + "'>";
           model.entries.forEach(function (entry) {
+            if (entry.actStarts) bodyHtml += "<div class='sce-act-sep sce-act-sep-line'></div>";
             var chapter = entry.chapter;
             var scenes = entry.scenes;
             var chColor = groupColor;
@@ -762,6 +779,7 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
           model.entries.forEach(function (entry) {
             var chapter = entry.chapter;
             var entryColor = groupColor;
+            if (entry.actStarts) bodyHtml += "<div class='sce-act-sep sce-act-sep-line'></div>";
             bodyHtml += "<div class='sce-slot-group' data-chapter-id='" + chapter.id + "' style='background:" + entryColor + "13;'>";
             for (var si = 0; si < entry.slots; si++) {
               var scene = entry.scenes[si];
