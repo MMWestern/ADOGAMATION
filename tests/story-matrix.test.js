@@ -513,6 +513,35 @@ log("renderers read POV through the normalizer",
   /scenePovType_\(scene\) === t/.test(planSrc2) &&
   /var scenePovType = scenePovType_\(scene\)/.test(planSrc2));
 
+console.log("\n== one structure API (Phase B): edits propagate both ways ==");
+log("renames flow Plan -> SCE through one path",
+  /function storyRenamePushToSce_\(nodeId, title\)/.test(coreSrc) &&
+  /storyRenamePushToSce_\(nodeId, node\.title\)/.test(planSrc2));
+log("the rename push carries title only - never text fields",
+  /function storyRenamePushToSce_\(nodeId, title\)[\s\S]*?chapter\.title = safeTitle[\s\S]*?sceWriteChapterRow\(chapter\)/.test(coreSrc) &&
+  !/function storyRenamePushToSce_\(nodeId, title\)[\s\S]{0,900}?(before_text|what_happens|after_text|next_text)\s*=/.test(coreSrc));
+log("renames find the linked row by chapter_key and scene_key",
+  /String\(c\.chapter_key\) === safeKey/.test(coreSrc) &&
+  /String\(s\.scene_key\) === safeKey/.test(coreSrc));
+log("creates flow Plan -> SCE (chapters and scenes)",
+  /function storyCreatePlacementForChapter_\(chapterNode, prevChapterKey\)/.test(coreSrc) &&
+  /function storyCreatePlacementForScene_\(sceneNode, chapterNode\)/.test(coreSrc) &&
+  /storyCreatePlacementForChapter_\(newChapter, prev \? prev\.id : null\)/.test(planSrc2) &&
+  /storyCreatePlacementForScene_\(newScene, chapter\)/.test(planSrc2));
+log("placement inherits the previous chapter's end_state",
+  /storyCreatePlacementForChapter_[\s\S]*?prev\.end_state \|\| prev\.start_state \|\| 1/.test(coreSrc));
+log("mirrored creates stamp the link and never duplicate (idempotent)",
+  /if \(exists\) return;[\s\S]*?chapter_key: String\(chapterNode\.id\)/.test(coreSrc) &&
+  /if \(exists\) return;[\s\S]*?scene_key: String\(sceneNode\.id\)/.test(coreSrc));
+log("moves flow Plan -> SCE (chapter and scene order)",
+  /function storyMovePushToSce_\(chapterKeysInOrder\)[\s\S]*?row\.sort_order = idx \+ 1/.test(coreSrc) &&
+  /function storyMovePushScenesToSce_\(chapterNodeId, sceneKeysInOrder\)/.test(coreSrc) &&
+  /storyMovePushToSce_\(chapters\.map/.test(planSrc2) &&
+  /storyMovePushScenesToSce_\(chapter\.id, scenes\.map/.test(planSrc2));
+log("moves travel as sort_order only - placement states untouched",
+  /storyMovePushToSce_[\s\S]{0,600}?row\.sort_order = idx \+ 1;[\s\S]{0,200}?\}/.test(coreSrc) &&
+  !/function storyMovePushToSce_[\s\S]{0,600}?(start_state|end_state)\s*=/.test(coreSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);

@@ -1275,6 +1275,148 @@ var SCE_DEFAULT_LAYERS = [
         }));
     }
 
+    // --- Story structure API (Story Spine Phase B): one rename path ---
+    // Renames flow BOTH ways: editing a title in Plan pushes it into the linked
+    // SCE row (chapter_key/scene_key), and editing in SCE already pushes into
+    // the outline via updatePlanNodeTitle / syncSegmentTitleToOutline. Only the
+    // title travels - never any text field.
+    function storyRenamePushToSce_(nodeId, title) {
+      var safeKey = String(nodeId || "").trim();
+      if (!safeKey || !title) return;
+      var safeTitle = String(title).trim();
+      if (!safeTitle) return;
+
+      // Linked chapter placement row?
+      var chapter = (_sceState.chapters || []).find(function (c) {
+        return c.chapter_key && String(c.chapter_key) === safeKey;
+      }) || null;
+      if (chapter) {
+        if (String(chapter.title || "").trim() === safeTitle) return;
+        chapter.title = safeTitle;
+        sceWriteChapterRow(chapter);
+        return;
+      }
+
+      // Linked scene row?
+      var cache = sceSceneCache();
+      Object.keys(cache).forEach(function (cid) {
+        (cache[cid] || []).forEach(function (s) {
+          if (s.scene_key && String(s.scene_key) === safeKey && String(s.title || "").trim() !== safeTitle) {
+            s.title = safeTitle;
+            sceWriteSceneRow(s);
+          }
+        });
+      });
+    }
+
+    // Story Spine Phase B: a chapter/scene created in Plan must appear in SCE
+    // too (one data spine, three views). Placement: inherit the previous linked
+    // chapter's end_state so ordering holds; fall back to state 1.
+    function storyCreatePlacementForChapter_(chapterNode, prevChapterKey) {
+      if (!chapterNode || !chapterNode.id) return;
+      var compositionId = _sceState.composition ? _sceState.composition.id : 0;
+      if (!compositionId) return;
+      var exists = (_sceState.chapters || []).find(function (c) {
+        return c.chapter_key && String(c.chapter_key) === String(chapterNode.id);
+      });
+      if (exists) return;
+      var statePos = 1;
+      if (prevChapterKey) {
+        var prev = (_sceState.chapters || []).find(function (c) {
+          return c.chapter_key && String(c.chapter_key) === String(prevChapterKey);
+        });
+        if (prev) statePos = Number(prev.end_state || prev.start_state || 1) || 1;
+      }
+      var sortOrder = (_sceState.chapters || []).filter(function (c) { return c.start_state === statePos; }).length + 1;
+      supabaseRunner
+        .withSuccessHandler(function (json) {
+          var result = typeof json === 'string' ? JSON.parse(json) : json;
+          if (result.chapter) sceUndoAddChapter(result.chapter);
+          loadSCEChaptersAndScenes(function () {
+            renderSCETimeline();
+          });
+        })
+        .withFailureHandler(function (err) {
+          console.error("[SCE] Failed to mirror plan chapter:", err);
+        })
+        .sceSaveChapter(JSON.stringify({
+          composition_id: compositionId,
+          title: String(chapterNode.title || "").trim() || "Untitled Chapter",
+          start_state: statePos,
+          end_state: statePos,
+          sort_order: sortOrder,
+          chapter_key: String(chapterNode.id)
+        }));
+    }
+
+    // Mirror of the chapter case: a plan scene materializes as an SCE scene row
+    // under its chapter's placement.
+    function storyCreatePlacementForScene_(sceneNode, chapterNode) {
+      if (!sceneNode || !sceneNode.id || !chapterNode || !chapterNode.id) return;
+      var chapter = (_sceState.chapters || []).find(function (c) {
+        return c.chapter_key && String(c.chapter_key) === String(chapterNode.id);
+      }) || null;
+      if (!chapter) return;
+      var exists = (sceSceneCache()[chapter.id] || []).find(function (s) {
+        return s.scene_key && String(s.scene_key) === String(sceneNode.id);
+      });
+      if (exists) return;
+      var sortOrder = (sceSceneCache()[chapter.id] || []).length + 1;
+      supabaseRunner
+        .withSuccessHandler(function (json) {
+          var result = typeof json === 'string' ? JSON.parse(json) : json;
+          if (result.scene) sceUndoAddScene(result.scene);
+          loadSCEChaptersAndScenes(function () {
+            renderSCETimeline();
+          });
+        })
+        .withFailureHandler(function (err) {
+          console.error("[SCE] Failed to mirror plan scene:", err);
+        })
+        .sceSaveScene(JSON.stringify({
+          chapter_id: chapter.id,
+          title: String(sceneNode.title || "").trim() || "Untitled Scene",
+          sort_order: sortOrder,
+          scene_key: String(sceneNode.id)
+        }));
+    }
+
+    // Story Spine Phase B: moving a chapter in Plan rewrites the linked SCE
+    // rows' sort_order so the two views keep the same order. Placement states
+    // are untouched - only the order travels.
+    function storyMovePushToSce_(chapterKeysInOrder) {
+      if (typeof sceWriteChapterRow !== "function") return;
+      (chapterKeysInOrder || []).forEach(function (key, idx) {
+        var row = (_sceState.chapters || []).find(function (c) {
+          return c.chapter_key && String(c.chapter_key) === String(key);
+        });
+        if (row && Number(row.sort_order || 0) !== idx + 1) {
+          row.sort_order = idx + 1;
+          sceWriteChapterRow(row);
+        }
+      });
+    }
+
+    // Same for scenes: the outline order within a chapter becomes sort_order
+    // on the linked rows. Matching is by scene_key within the linked chapter.
+    function storyMovePushScenesToSce_(chapterNodeId, sceneKeysInOrder) {
+      if (typeof sceWriteSceneRow !== "function") return;
+      var chapter = (_sceState.chapters || []).find(function (c) {
+        return c.chapter_key && String(c.chapter_key) === String(chapterNodeId);
+      }) || null;
+      if (!chapter) return;
+      var cacheRows = sceSceneCache()[chapter.id] || [];
+      (sceneKeysInOrder || []).forEach(function (key, idx) {
+        var row = cacheRows.find(function (s) {
+          return s.scene_key && String(s.scene_key) === String(key);
+        });
+        if (row && Number(row.sort_order || 0) !== idx + 1) {
+          row.sort_order = idx + 1;
+          sceWriteSceneRow(row);
+        }
+      });
+    }
+
     // --- Story scenes (Story Spine Phase A): one scene identity ---
     // Same contract as chapters: a sce_scenes row is the placement + the
     // construction fields (before/what/after/next); the scene itself lives in
