@@ -822,6 +822,75 @@ log("zone drops stop propagation (no double move under the cell handler)",
 log("the cell drop highlight exists",
   /\.sce-state-cell-chapters\.is-drop-target/.test(stylesSrc));
 
+console.log("\n== creation and destruction respect the whole story spine ==");
+log("a Plan-created chapter is placed inside its ACT's states (band clamp)",
+  /statePos = Math\.min\(Math\.max\(statePos, band0\.from\), band0\.to\);/.test(coreSrc) &&
+  /\(\(outline && outline\.acts\) \|\| \[\]\)\.forEach\(function \(act, ai\) \{[\s\S]{0,200}?actIdx = ai;/.test(coreSrc));
+const createFn = new Function(
+  "storyEnsureSceComposition_", "_sceState", "getPlanOutline", "SCE_ACT_FRAMEWORK",
+  "supabaseRunner", "sceUndoAddChapter", "renderSCETimeline",
+  extractFunction(coreSrc, "storyCreatePlacementForChapter_") + "\nreturn storyCreatePlacementForChapter_;"
+);
+let createPayload = null;
+const createRunner = {
+  withSuccessHandler: function () { return this; },
+  withFailureHandler: function () { return this; },
+  sceSaveChapter: function (json) { createPayload = JSON.parse(json); }
+};
+const createOutline = { acts: [
+  { id: "ca1", children: [{ id: "cA", title: "A" }] },
+  { id: "ca2a", children: [] },
+  { id: "ca2b", children: [{ id: "cC", title: "C" }] },
+  { id: "ca3", children: [{ id: "cNew", title: "New" }] }
+] };
+const createApi = createFn(
+  function (cb) { cb({ id: 99 }); },
+  { chapters: [] },
+  function () { return createOutline; },
+  actApi.SCE_ACT_FRAMEWORK,
+  createRunner,
+  function () {},
+  undefined
+);
+createApi({ id: "cNew", title: "New" });
+log("with no SCE rows loaded, a chapter created in Act III lands at 13-15 (not state 1)",
+  !!createPayload && createPayload.start_state >= 13 && createPayload.start_state <= 15 &&
+  createPayload.chapter_key === "cNew");
+createPayload = null;
+const createOutline2 = { acts: [
+  { id: "ca1", children: [{ id: "cA", title: "A" }] },
+  { id: "ca2a", children: [] },
+  { id: "ca2b", children: [{ id: "cC", title: "C" }, { id: "cNew2", title: "New2" }] },
+  { id: "ca3", children: [] }
+] };
+const createApi2 = createFn(
+  function (cb) { cb({ id: 99 }); },
+  { chapters: [{ id: 7, chapter_key: "cC", start_state: 11, end_state: 11 }] },
+  function () { return createOutline2; },
+  actApi.SCE_ACT_FRAMEWORK,
+  createRunner,
+  function () {},
+  undefined
+);
+createApi2({ id: "cNew2", title: "New2" });
+log("the predecessor still fine-tunes position WITHIN the act's band",
+  !!createPayload && createPayload.start_state === 11);
+log("Plan 'Delete all' and SCE 'Reset' both wipe the whole story spine",
+  /function storyWipeStorySpine_\(\)/.test(coreSrc) &&
+  /function deleteAllPlanOutline\(\)[\s\S]{0,1600}?storyWipeStorySpine_\(\); return;/.test(planSrc2) &&
+  /function sceResetAll\(\) \{\s*storyWipeStorySpine_\(\);\s*\}/.test(coreSrc));
+log("the wipe clears BOTH stores: SCE rows + outline + sections + notes",
+  /function storyWipeStorySpine_\(\)[\s\S]*?sceDeleteChapter\(ch\.id\)/.test(coreSrc) &&
+  /function storyWipeStorySpine_\(\)[\s\S]*?sceDeleteEpisode\(ep\.id\)/.test(coreSrc) &&
+  /function storyWipeStorySpine_\(\)[\s\S]*?outline\.acts = \[\];/.test(coreSrc) &&
+  /function storyWipeStorySpine_\(\)[\s\S]*?deleteSupabaseProjectSectionsByKeysFromClient/.test(coreSrc) &&
+  /function storyWipeStorySpine_\(\)[\s\S]*?savedOutlineChapterStates = \{\};/.test(coreSrc));
+log("the wipe loads DB rows first (Plan-created rows can never survive it)",
+  /storyEnsureSceComposition_\(function \(\) \{ deleteRows\(\); \}\);/.test(coreSrc));
+log("both confirms name the cross-store scope (no silent surprises)",
+  /DELETE ALL STORY DATA\?[\s\S]{0,400}?Story \(SCE\) tab/.test(planSrc2) &&
+  /Plan outline and writing sections/.test(fs.readFileSync(path.join(ROOT, "Index.html"), "utf8")));
+
 console.log("\n== drops move what the user SEES (canonical order) ==");
 log("moves insert in canonical order, never raw sort_order order",
   /var stateChapters = sceSortChaptersCanonically_\(_sceState\.chapters\.filter\(function \(c\) \{ return c\.start_state === statePos && Number\(c\.id\) !== chapterId; \}\)\)/.test(timelineSrc) &&

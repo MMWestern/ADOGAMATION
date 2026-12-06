@@ -235,27 +235,11 @@
     }
 
     function deleteAllPlanOutline() {
-      if (!confirm("DELETE ALL OUTLINE DATA?\n\nThis will permanently remove every act, chapter, and scene from your outline. The writing workspace will be empty. This action cannot be undone.\n\nAre you absolutely sure?")) return;
+      if (!confirm("DELETE ALL STORY DATA?\n\nThis removes every act, chapter and scene from your outline AND the Story (SCE) tab - placements, scenes and episodes. The writing workspace will be empty. This action cannot be undone.\n\nAre you absolutely sure?")) return;
       if (!confirm("Really delete everything? There is no undo.")) return;
-      var outline = getPlanOutline();
-      var allKeys = [];
-      (outline.acts || []).forEach(function (a) { (a.children || []).forEach(function (c) { if (c.id) allKeys.push(c.id); }); });
-      outline.acts = [];
-      syncOutlineToSegments();
-      renderPlanOutline();
-      schedulePlanOutlineSave();
-      if (allKeys.length && typeof callAppsScriptJson === "function") {
-        var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
-        if (project && Number(project.project_id || 0)) {
-          callAppsScriptJson("deleteSupabaseProjectSectionsByKeysFromClient", [project.project_id, "draft", JSON.stringify(allKeys)]).catch(function () {});
-          callAppsScriptJson("deleteSupabaseProjectSectionsByKeysFromClient", [project.project_id, "notes", JSON.stringify(allKeys)]).catch(function () {});
-          callAppsScriptJson("deleteSupabaseProjectSectionsByKeysFromClient", [project.project_id, "fixes", JSON.stringify(allKeys)]).catch(function () {});
-        }
-      }
-      allKeys.forEach(function (key) {
-        if (appState.writingWorkspace.chapterNotes) delete appState.writingWorkspace.chapterNotes[key];
-        if (appState.writingWorkspace.chapterFixes) delete appState.writingWorkspace.chapterFixes[key];
-      });
+      // Cross-store: the Story tab is wiped too - cleaning only this tab left
+      // SCE rows orphaned behind deleted chapters (see storyWipeStorySpine_).
+      if (typeof storyWipeStorySpine_ === "function") { storyWipeStorySpine_(); return; }
     }
 
     function deletePlanNode(nodeId) {

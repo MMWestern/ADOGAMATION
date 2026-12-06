@@ -797,48 +797,83 @@ var SCE_DEFAULT_LAYERS = [
 
     // --- Reset and Templates ---
 
-    // Delete all chapters and scenes, reset episodes to 1 per state.
-    function sceResetAll() {
+    // --- Full story-spine wipe (both stores, one action) ---
+    // "Delete all" in Plan and "Reset" in the Story tab each used to clean
+    // only their own tab, leaving the other store full of orphans (SCE rows
+    // pointing at deleted chapters; a Plan outline pointing at deleted
+    // placements). Both buttons mean the same thing to the user - clear the
+    // story - so both route HERE: SCE rows first (chapters + episodes, scenes
+    // cascade), then the Plan outline, its writing sections and notes/fixes.
+    function storyWipeStorySpine_() {
       if (sceMutationBlocked("reset")) return;
-      var chapters = _sceState.chapters || [];
-      var episodes = _sceState.episodes || [];
-      var totalOps = chapters.length + episodes.length;
 
-      function afterReset() {
+      function wipePlanOutline_() {
+        var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+        if (!outline) return;
+        var allKeys = [];
+        (outline.acts || []).forEach(function (a) {
+          (a.children || []).forEach(function (c) { if (c.id) allKeys.push(c.id); });
+        });
+        outline.acts = [];
+        if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
+        if (allKeys.length && typeof callAppsScriptJson === "function") {
+          var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+          if (project && Number(project.project_id || 0)) {
+            ["draft", "notes", "fixes"].forEach(function (doc) {
+              callAppsScriptJson("deleteSupabaseProjectSectionsByKeysFromClient", [project.project_id, doc, JSON.stringify(allKeys)]).catch(function () {});
+            });
+          }
+        }
+        allKeys.forEach(function (key) {
+          if (appState.writingWorkspace.chapterNotes) delete appState.writingWorkspace.chapterNotes[key];
+          if (appState.writingWorkspace.chapterFixes) delete appState.writingWorkspace.chapterFixes[key];
+        });
+        appState.writingWorkspace.savedOutlineChapterStates = {};
+        appState.writingWorkspace.savedSegmentTexts = {};
+        if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
+        if (typeof renderPlanOutline === "function") renderPlanOutline();
+      }
+
+      function afterSceWiped() {
         _sceState.chapters = [];
         _sceState.sceneCache = {};
         _sceState.episodes = [];
         sceEnsureAllStatesHaveEpisodes(function () {
+          wipePlanOutline_();
           sceReloadAndRender();
         });
       }
 
-      if (totalOps === 0) {
-        afterReset();
-        return;
+      function deleteRows() {
+        var chapters = _sceState.chapters || [];
+        var episodes = _sceState.episodes || [];
+        var totalOps = chapters.length + episodes.length;
+        if (totalOps === 0) { afterSceWiped(); return; }
+        var pending = totalOps;
+        function onDone() {
+          pending--;
+          if (pending <= 0) afterSceWiped();
+        }
+        // Delete chapters (scenes cascade via ON DELETE CASCADE).
+        chapters.forEach(function (ch) {
+          supabaseRunner.withSuccessHandler(onDone).withFailureHandler(onDone).sceDeleteChapter(ch.id);
+        });
+        // Delete episodes (chapters are already being deleted).
+        episodes.forEach(function (ep) {
+          supabaseRunner.withSuccessHandler(onDone).withFailureHandler(onDone).sceDeleteEpisode(ep.id);
+        });
       }
 
-      var pending = totalOps;
-      function onDone() {
-        pending--;
-        if (pending <= 0) afterReset();
-      }
+      // Rows can live only in the DB (chapters created from Plan before the
+      // Story tab was ever opened) - load them first so NOTHING survives.
+      storyEnsureSceComposition_(function () { deleteRows(); });
+    }
 
-      // Delete chapters (scenes cascade via ON DELETE CASCADE).
-      chapters.forEach(function (ch) {
-        supabaseRunner
-          .withSuccessHandler(onDone)
-          .withFailureHandler(onDone)
-          .sceDeleteChapter(ch.id);
-      });
-
-      // Delete episodes (chapters are already being deleted).
-      episodes.forEach(function (ep) {
-        supabaseRunner
-          .withSuccessHandler(onDone)
-          .withFailureHandler(onDone)
-          .sceDeleteEpisode(ep.id);
-      });
+    // "Reset" in the Story tab wipes the WHOLE story spine - see
+    // storyWipeStorySpine_. The old reset only cleared this tab and left the
+    // Plan outline orphaned behind it.
+    function sceResetAll() {
+      storyWipeStorySpine_();
     }
 
     // Open the template confirmation modal.
@@ -1787,6 +1822,19 @@ var SCE_DEFAULT_LAYERS = [
           if (prevRow) break;
         }
         if (prevRow) statePos = Number(prevRow.end_state || prevRow.start_state || 1) || 1;
+        // Territory: the chapter's ACT decides where it lands on the arc.
+        // The predecessor fallback alone placed everything at state 1
+        // whenever the SCE rows weren't loaded yet (fresh tab, async create
+        // races), so every new chapter piled into Act I's states until the
+        // next load's repair re-clamped it. Land in the act's band NOW.
+        var actIdx = -1;
+        ((outline && outline.acts) || []).forEach(function (act, ai) {
+          if ((act.children || []).some(function (ch) { return ch && String(ch.id) === String(chapterNode.id); })) actIdx = ai;
+        });
+        if (actIdx >= 0 && typeof SCE_ACT_FRAMEWORK !== "undefined" && SCE_ACT_FRAMEWORK[actIdx]) {
+          var band0 = SCE_ACT_FRAMEWORK[actIdx];
+          statePos = Math.min(Math.max(statePos, band0.from), band0.to);
+        }
         var sortOrder = rows.filter(function (c) { return c.start_state === statePos; }).length + 1;
         supabaseRunner
           .withSuccessHandler(function (json) {
