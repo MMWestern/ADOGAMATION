@@ -234,17 +234,22 @@ log("thread creation stamps layerBindings on new columns",
   /kind: cfg\.kind,\s*layerBindings: \{\}/.test(clientSrc));
 
 const layersSrc = fs.readFileSync(path.join(ROOT, "scripts", "sce-layers.html"), "utf8");
-log("SCE lane rows render the thread selector",
-  layersSrc.indexOf("sce-layer-thread-select") !== -1 &&
-  /html \+= sceThreadSelectHtml_\(layer\);/.test(layersSrc));
-log("the selector offers join/register and unbind",
-  layersSrc.indexOf("__register__") !== -1 &&
-  layersSrc.indexOf("+ add this lane to the thread list") !== -1 &&
-  /sce-layer-thread-select[\s\S]*?addEventListener\("change"/.test(layersSrc) &&
-  layersSrc.indexOf("plotThreadUnbind_") !== -1);
-log("the lane selector is wired into the SCE layer panel",
-  /function sceThreadSelectHtml_\(layer\)/.test(layersSrc) &&
+log("the layer editor manages lanes only - no thread dropdowns",
+  layersSrc.indexOf("sce-layer-thread-select") === -1 &&
+  layersSrc.indexOf("__register__") === -1 &&
+  layersSrc.indexOf("+ add this lane to the thread list") === -1 &&
+  !/function sceThreadSelectHtml_/.test(layersSrc));
+log("lanes still auto-bind to same-named threads (silent registry backfill)",
+  /function plotThreadsEnsure\(scope, layers\)[\s\S]*?plotThreadMatchByLabel_\(data, layer\)[\s\S]*?plotThreadBind_\(data, match\.id/.test(clientSrc) &&
   /plotThreadsEnsure\(threadScope, layers\)/.test(layersSrc));
+log("the stored layerBindings data is retained untouched (never cleaned)",
+  /function plotThreadNormalize_\(col\)[\s\S]*?col\.layerBindings = \{\}/.test(clientSrc) &&
+  !/delete col\.layerBindings[^[]/.test(clientSrc) &&
+  clientSrc.indexOf("layerBindings: {}") !== -1);
+log("thread columns are created in the Plot tab, not the layer editor",
+  /Shared wiring for the add-column buttons/.test(clientSrc) &&
+  /live\.data\.columns\.push\(\{/.test(clientSrc) &&
+  layersSrc.indexOf("plotThreadRegister_(") === -1);
 
 log("both plot column headers render the codex link button",
   (clientSrc.match(/plot-col-link' data-col-link=/g) || []).length === 2);

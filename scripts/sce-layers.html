@@ -11,20 +11,11 @@ function sceThreadScope_() {
     return typeof plotThreadScopeForProject_ === "function" ? plotThreadScopeForProject_(p) : null;
 }
 
-function sceThreadSelectHtml_(layer) {
-    var scope = sceThreadScope_();
-    var data = (typeof plotThreadData === "function" && scope) ? plotThreadData(scope) : null;
-    var threads = data ? plotThreadsFromData_(data) : [];
-    var cid = layer && layer.composition_id != null ? layer.composition_id : (_sceState.composition && _sceState.composition.id);
-    var bound = (data && cid != null) ? plotThreadForLayer_(data, cid, layer.id) : null;
-    var html = "<select class='sce-layer-thread-select' data-layer-id='" + layer.id + "' title='Story thread this lane belongs to (shared with the Plot grid)'>";
-    html += "<option value=''" + (bound ? "" : " selected") + ">— own lane —</option>";
-    threads.forEach(function (col) {
-      html += "<option value='" + escapeHtml(col.id) + "'" + (bound && bound.id === col.id ? " selected" : "") + ">" + escapeHtml(col.label || "Untitled thread") + "</option>";
-    });
-    html += "<option value='__register__'>+ add this lane to the thread list</option>";
-    return html + "</select>";
-}
+// NOTE: the per-lane thread dropdown (bind/unbind/register) was removed -
+// it wrote layerBindings that nothing but the dropdown itself ever read.
+// Threads (and their codex links) are managed in the Plot tab, and lanes
+// still auto-bind to same-named threads below. The stored layerBindings data
+// is retained untouched (thread registry retention list).
 
 function renderSCELayerControls() {
     var container = document.getElementById("sceLayerControls");
@@ -72,7 +63,6 @@ function renderSCELayerControls() {
     html += "<div class='sce-layer-drag-handle' title='Drag to reorder'>&#9776;</div>";
     html += "<div class='sce-layer-color-dot' style='background:" + (layer.color || '#3b82f6') + ";'></div>";
     html += "<span class='sce-layer-name'>" + escapeHtml(layer.name) + "</span>";
-    html += sceThreadSelectHtml_(layer);
     html += "<div class='sce-layer-actions'>";
     html += "<button type='button' class='sce-layer-btn sce-layer-rename-btn' data-layer-id='" + layer.id + "' title='Rename layer'>&#9998;</button>";
     html += "<button type='button' class='sce-layer-btn sce-layer-hide-btn" + (layer.is_hidden ? " is-off" : "") + "' data-layer-id='" + layer.id + "' title='" + (layer.is_hidden ? "Show" : "Hide") + "'>&#128065;</button>";
@@ -128,33 +118,6 @@ function wireSCELayerControls() {
         renderSCELayerControls();
       });
     });
-
-      // Story thread binding (Story Matrix Phase 2): a lane can join the
-      // shared thread list, bind to an existing thread, or stay its own lane.
-      document.querySelectorAll(".sce-layer-thread-select").forEach(function (sel) {
-        sel.addEventListener("change", function () {
-          var layerId = Number(sel.getAttribute("data-layer-id"));
-          var layer = (_sceState.layers || []).find(function (l) { return Number(l.id) === layerId; });
-          if (!layer) return;
-          var scope = sceThreadScope_();
-          if (!scope || typeof plotThreadRegistry_ !== "function") return;
-          var cid = layer.composition_id != null ? layer.composition_id : (_sceState.composition && _sceState.composition.id);
-          if (cid == null) return;
-          var val = sel.value;
-          var done = function () { renderSCELayerControls(); };
-          if (val === "__register__") {
-            plotThreadRegistry_(scope, function (data) {
-              var col = plotThreadRegister_(data, layer, "book");
-              plotThreadBind_(data, col.id, cid, layer.id);
-              return col;
-            }).then(done, done);
-            return;
-          }
-          plotThreadRegistry_(scope, function (data) {
-            return val ? plotThreadBind_(data, val, cid, layer.id) : plotThreadUnbind_(data, cid, layer.id);
-          }).then(done, done);
-        });
-      });
 
     // Hide buttons
       document.querySelectorAll(".sce-layer-hide-btn").forEach(function (btn) {
