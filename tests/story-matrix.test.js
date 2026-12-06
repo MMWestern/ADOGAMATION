@@ -815,12 +815,28 @@ log("the Plan drop can never swallow the dragged chapter (auto-append)",
 log("the chapter cell accepts drops anywhere (not just blocks and the +)",
   /document\.querySelectorAll\("\.sce-state-cell-chapters"\)\.forEach/.test(timelineSrc) &&
   /if \(e\.target\.closest\("\.sce-chapter-block, \.sce-chapter-drop-zone"\)\) return;/.test(timelineSrc) &&
-  /moveChapterToStateAt\(draggedId, statePos, targetChapters\.length\);/.test(timelineSrc) &&
+  /moveChapterToStateAt\(draggedId, appendState, targetChapters\.length\);/.test(timelineSrc) &&
   /targetChapters = _sceState\.chapters\.filter\(function \(c\) \{[\s\S]{0,120}?Number\(c\.id\) !== draggedId;/.test(timelineSrc));
 log("zone drops stop propagation (no double move under the cell handler)",
   /zone\.addEventListener\("drop", function \(e\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);/.test(timelineSrc));
 log("the cell drop highlight exists",
   /\.sce-state-cell-chapters\.is-drop-target/.test(stylesSrc));
+
+console.log("\n== drops move what the user SEES (canonical order) ==");
+log("moves insert in canonical order, never raw sort_order order",
+  /var stateChapters = sceSortChaptersCanonically_\(_sceState\.chapters\.filter\(function \(c\) \{ return c\.start_state === statePos && Number\(c\.id\) !== chapterId; \}\)\)/.test(timelineSrc) &&
+  /var stateChapters = sceSortChaptersCanonically_\(_sceState\.chapters\.filter\(function \(c\) \{ return c\.start_state === statePos; \}\)\)/.test(timelineSrc) &&
+  /var withoutDragged = sceSortChaptersCanonically_\(_sceState\.chapters\.filter/.test(timelineSrc));
+log("episode-row drops land at the TARGET chapter's state (no silent no-op)",
+  /var targetRow = _sceState\.chapters\.find\(function \(c\) \{ return Number\(c\.id\) === targetId; \}\);[\s\S]{0,200}?var statePos = Number\(targetRow\.start_state\);/.test(timelineSrc) &&
+  /function sceRowChapters_\(stateRow, draggedId\)/.test(timelineSrc));
+log("row-level drops append at the end of what the row shows (episodes too)",
+  /var rowChs = sceRowChapters_\(stateRow, draggedId\);[\s\S]{0,480}?moveChapterToStateAt\(draggedId, appendState, targetChapters\.length\);/.test(timelineSrc) &&
+  (timelineSrc.match(/sceRowChapters_\(stateRow, draggedId\);/g) || []).length === 2);
+log("moves preserve spans (end_state follows the drop, never collapses)",
+  /var spanLen = Math\.max\(0, Number\(chapter\.end_state[\s\S]{0,200}?chapter\.end_state = Number\(statePos\) \+ spanLen;/.test(timelineSrc));
+log("the reload callback never calls a boolean as a function",
+  /sceWriteChapterRows\(after, function \(\) \{ sceReloadAndRender\(\); \}\);/.test(timelineSrc));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");

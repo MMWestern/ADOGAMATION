@@ -1200,15 +1200,23 @@ tl.style.setProperty("--sce-col-state", (widths.state || SCE_COL_DEFAULTS.state)
 
           var stateRow = cell.closest(".sce-state-row");
           if (!stateRow) return;
-          var statePos = Number(stateRow.getAttribute("data-state"));
 
           var rect = cell.getBoundingClientRect();
           var before = (e.clientY - rect.top) < rect.height / 2;
 
-          // Mirror the list moveChapterToStateAt builds: target state minus the dragged chapter
-          var withoutDragged = _sceState.chapters.filter(function (c) {
+          // The TARGET chapter decides the drop state. Episode rows merge
+          // several states into one list, so the row's data-state (the episode
+          // start) is wrong for anything but the first state - the old lookup
+          // filtered on it and silently did nothing for those drops.
+          var targetRow = _sceState.chapters.find(function (c) { return Number(c.id) === targetId; });
+          if (!targetRow) return;
+          var statePos = Number(targetRow.start_state);
+
+          // Mirror the list moveChapterToStateAt builds: target state minus
+          // the dragged chapter, in canonical order (what the user sees).
+          var withoutDragged = sceSortChaptersCanonically_(_sceState.chapters.filter(function (c) {
             return c.start_state === statePos && Number(c.id) !== draggedId;
-          }).sort(function (a, b) { return (a.sort_order || 0) - (b.sort_order || 0); });
+          }));
 
           var tIdx = -1;
           for (var i = 0; i < withoutDragged.length; i++) {
@@ -1294,10 +1302,15 @@ tl.style.setProperty("--sce-col-state", (widths.state || SCE_COL_DEFAULTS.state)
 
           var dragged = _sceState.chapters.find(function (c) { return Number(c.id) === draggedId; });
           if (!dragged) return;
+          // Append at the end of what this ROW shows (episode rows merge
+          // states - the last one wins, not the representative state).
+          var rowChs = sceRowChapters_(stateRow, draggedId);
+          var lastRow = rowChs[rowChs.length - 1] || null;
+          var appendState = lastRow ? Number(lastRow.start_state) : statePos;
           var targetChapters = _sceState.chapters.filter(function (c) {
-            return c.start_state === statePos && Number(c.id) !== draggedId;
+            return c.start_state === appendState && Number(c.id) !== draggedId;
           });
-          moveChapterToStateAt(draggedId, statePos, targetChapters.length);
+          moveChapterToStateAt(draggedId, appendState, targetChapters.length);
         });
       });
 
@@ -1329,13 +1342,20 @@ tl.style.setProperty("--sce-col-state", (widths.state || SCE_COL_DEFAULTS.state)
           if (!stateRow) return;
           var statePos = Number(stateRow.getAttribute("data-state"));
 
-          // Chapters move between states as before.
+          // Chapters move between states as before. Append at the end of what
+          // this ROW shows: for episode rows that is the last merged state,
+          // not the row's representative state.
           if (data.startsWith("chapter:")) {
             var draggedId = Number(data.split(":")[1]);
             var dragged = _sceState.chapters.find(function (c) { return Number(c.id) === draggedId; });
             if (!dragged) return;
-            var targetChapters = _sceState.chapters.filter(function (c) { return c.start_state === statePos; });
-            moveChapterToStateAt(draggedId, statePos, targetChapters.length);
+            var rowChs = sceRowChapters_(stateRow, draggedId);
+            var lastRow = rowChs[rowChs.length - 1] || null;
+            var appendState = lastRow ? Number(lastRow.start_state) : statePos;
+            var targetChapters = _sceState.chapters.filter(function (c) {
+              return c.start_state === appendState && Number(c.id) !== draggedId;
+            });
+            moveChapterToStateAt(draggedId, appendState, targetChapters.length);
             return;
           }
 
@@ -1978,6 +1998,26 @@ var title = block.short_title || "Untitled";
       sceCreateLinkedChapter(statePos, "");
     }
 
+    // The chapters a state row SHOWS: for episode rows the merged set (by
+    // episode_id or state range), for plain rows that state's chapters - in
+    // canonical order. Drop handlers must mirror the RENDER or drops compute
+    // their insert position against a different order than the user sees.
+    function sceRowChapters_(stateRow, draggedId) {
+      var pos = Number(stateRow.getAttribute("data-state"));
+      var epId = stateRow.getAttribute("data-episode-id");
+      var rows = _sceState.chapters.filter(function (c) {
+        if (Number(c.id) === Number(draggedId)) return false;
+        if (epId) {
+          var ep = (_sceState.episodes || []).filter(function (e) { return Number(e.id) === Number(epId); })[0];
+          if (ep && c.episode_id) return Number(c.episode_id) === Number(epId);
+          if (ep) return c.start_state >= ep.start_state && c.start_state <= ep.end_state;
+          return false;
+        }
+        return c.start_state === pos && !c.episode_id;
+      });
+      return sceSortChaptersCanonically_(rows);
+    }
+
     function getChapterNumber(chapterId) {
       // One source of truth: the ChN numbering follows outline order too.
       var sorted = sceSortChaptersCanonically_(_sceState.chapters || []);
@@ -2030,7 +2070,7 @@ var title = block.short_title || "Untitled";
         undo: function (done) { sceWriteChapterRows(before, function (failed) { sceReloadAndRender(function () { done(failed); }); }); },
         redo: function (done) { sceWriteChapterRows(after, function (failed) { sceReloadAndRender(function () { done(failed); }); }); }
       });
-      sceWriteChapterRows(after, sceReloadAndRender);
+      sceWriteChapterRows(after, function () { sceReloadAndRender(); });
     }
 
     function moveChapterToStateAt(chapterId, statePos, insertIdx) {
@@ -2045,12 +2085,18 @@ var title = block.short_title || "Untitled";
       });
       var before = sceChapterOrderSnapshot(touched);
 
+      // Move the chapter to the drop state. The SPAN is preserved: a chapter
+      // covering 3 states still covers 3 (the repair clamps it into its act's
+      // territory). The old code collapsed end_state to the drop state.
+      var spanLen = Math.max(0, Number(chapter.end_state != null ? chapter.end_state : chapter.start_state) - Number(chapter.start_state || 0));
       chapter.start_state = statePos;
-      chapter.end_state = statePos;
+      chapter.end_state = Number(statePos) + spanLen;
 
-      // Set sort_order to insert at position
-      var stateChapters = _sceState.chapters.filter(function (c) { return c.start_state === statePos && Number(c.id) !== chapterId; });
-      stateChapters.sort(function (a, b) { return (a.sort_order || 0) - (b.sort_order || 0); });
+      // Insert at the drop position - ordered by what the USER SEES (canonical
+      // outline order). Raw sort_order order diverges from it whenever linked
+      // and unlinked chapters share a state, which made drops land "somewhere
+      // else" and the ChN numbering appear frozen.
+      var stateChapters = sceSortChaptersCanonically_(_sceState.chapters.filter(function (c) { return c.start_state === statePos && Number(c.id) !== chapterId; }));
       stateChapters.splice(insertIdx, 0, chapter);
       stateChapters.forEach(function (ch, idx) { ch.sort_order = idx + 1; });
 
@@ -2068,8 +2114,9 @@ var title = block.short_title || "Untitled";
 
     function reorderChapterToIndex(chapterId, statePos, insertIdx) {
       if (sceMutationBlocked("chapter reorder")) return;
-      var stateChapters = _sceState.chapters.filter(function (c) { return c.start_state === statePos; });
-      stateChapters.sort(function (a, b) { return (a.sort_order || 0) - (b.sort_order || 0); });
+      // Ordered by what the USER SEES (canonical outline order) - see
+      // moveChapterToStateAt.
+      var stateChapters = sceSortChaptersCanonically_(_sceState.chapters.filter(function (c) { return c.start_state === statePos; }));
 
       var before = sceChapterOrderSnapshot(stateChapters);
 
