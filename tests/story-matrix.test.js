@@ -286,6 +286,8 @@ log("chapter snapshots carry every saved column (undo cannot unlink or blank)",
 
 const chapSandbox = new Function(
   "appState", "getPlanOutline", "_sceState", "sceWriteChapterRow", "escapeHtml",
+  extractVar(coreSrc, "SCE_ACT_FRAMEWORK") + "\n" +
+  extractFunction(coreSrc, "sceActFrameworkActs_") + "\n\n" +
   extractFunction(coreSrc, "sceOutlineIndexMap_") + "\n\n" +
   extractFunction(coreSrc, "sceOutlineChapters_") + "\n\n" +
   extractFunction(coreSrc, "sceChapterMatchKey_") + "\n\n" +
@@ -562,12 +564,12 @@ console.log("\n== drags move one source of truth (both views) ==");
 log("Plan drag-between-acts pushes the new order to SCE and re-renders",
   /targetAct\.children = newChildren;[\s\S]{0,700}?storyMovePushToSce_\(flatKeys\);[\s\S]{0,240}?storyRepairChapterPlacement_\(\);[\s\S]{0,200}?renderSCETimeline\(\)/.test(planSrc2));
 log("SCE drops move the outline node between its new neighbors (cross-act)",
-  /function storyMoveOutlineChapterBetween_\(chapterKey, beforeKey, afterKey\)/.test(coreSrc) &&
+  /function storyMoveOutlineChapterBetween_\(chapterKey, beforeKey, afterKey, targetActId, statePos\)/.test(coreSrc) &&
   /var targetAct = \(before && before\.act\) \|\| \(after && after\.act\) \|\| nodeAct;/.test(coreSrc) &&
   /storyMoveOutlineChapterBetween_\(String\(chapter\.chapter_key\), beforeKey/.test(timelineSrc) &&
   /storyMoveOutlineChapterBetween_\(String\(dragged\.chapter_key\), beforeKey2/.test(timelineSrc));
 log("the outline move keeps sortOrder fresh for segments and export",
-  /storyMoveOutlineChapterBetween_[\s\S]{0,2600}?renumberOutlineChapters\(\);[\s\S]{0,160}?syncOutlineToSegments\(\);[\s\S]{0,160}?schedulePlanOutlineSave\(\)/.test(coreSrc));
+  /storyMoveOutlineChapterBetween_[\s\S]{0,4200}?renumberOutlineChapters\(\);[\s\S]{0,160}?syncOutlineToSegments\(\);[\s\S]{0,160}?schedulePlanOutlineSave\(\)/.test(coreSrc));
 log("repair pulls a reordered chapter into its gap (never moves neighbors)",
   /newStart = Math\.max\(start, floor\);[\s\S]{0,320}?newStart > nextStart && nextStart >= floor\) newStart = nextStart;/.test(coreSrc));
 log("both SCE drop paths push the outline move",
@@ -601,26 +603,205 @@ log("a ResizeObserver re-syncs heights when the timeline shows or resizes",
   /function sceWatchTimelineHeights_\(\)[\s\S]*?ResizeObserver[\s\S]*?sceSyncSceneGroupHeights\(\)/.test(timelineSrc) &&
   /sceSyncSceneGroupHeights\(\);[\s\S]{0,80}?sceWatchTimelineHeights_\(\);/.test(timelineSrc));
 
-console.log("\n== act separators (Phase B): derived from Plan, drawn in SCE ==");
-log("acts are derived from the chapter link - never stored on SCE rows",
-  /function sceActForChapter_\(chapter\)[\s\S]*?chapter\.chapter_key/.test(coreSrc) &&
-  !/sceSaveChapter\([\s\S]{0,400}?act_id/.test(coreSrc));
-log("the derivation walks the outline acts",
-  /function sceActForChapter_\(chapter\)[\s\S]*?outline\.acts[\s\S]*?act\.children[\s\S]*?String\(ch\.id\) === key/.test(coreSrc));
-log("act boundaries are marked on entries in visual order",
-  /entry\.actStarts = !!\(act && act\.id !== _lastActId\)/.test(timelineSrc) &&
-  /groups\.forEach\(function \(group\) \{[\s\S]{0,480}?sceActForChapter_\(entry\.chapter\)/.test(timelineSrc));
-log("every column draws the boundary at the same entry (alignment safe)",
-  (timelineSrc.match(/entry\.actStarts\) bodyHtml \+= "<div class='sce-act-sep/g) || []).length === 3 &&
-  /sce-act-sep sce-act-sep-line/.test(timelineSrc));
-log("separators are equal fixed height in both variants",
-  /\.sce-act-sep \{[\s\S]{0,200}?height: 18px;[\s\S]{0,80}?min-height: 18px;/.test(stylesSrc));
-log("chapters created in SCE land in the act of their nearest neighbor",
+console.log("\n== universal 4-act framework: acts sit at fixed points ==");
+const actFn = new Function(
+  "appState", "getPlanOutline",
+  extractVar(coreSrc, "SCE_ACT_FRAMEWORK") + "\n" +
+  extractFunction(coreSrc, "sceActBandForState_") + "\n\n" +
+  extractFunction(coreSrc, "sceActFrameworkActs_") + "\n\n" +
+  extractFunction(coreSrc, "sceActBandTitle_") + "\n" +
+  "return { SCE_ACT_FRAMEWORK: SCE_ACT_FRAMEWORK, sceActBandForState_: sceActBandForState_, sceActFrameworkActs_: sceActFrameworkActs_, sceActBandTitle_: sceActBandTitle_ };"
+);
+const fwOutline = { acts: [
+  { id: "fa1", title: "Act I \u2014 Establish", children: [{ id: "c1" }] },
+  { id: "fa2", title: "Act IIa \u2014 My Explore", children: [] },
+  { id: "fa3", title: "Act IIb \u2014 Escalate", children: [] },
+  { id: "fa4", title: "Act III \u2014 Resolve", children: [] }
+] };
+const actApi = actFn({ writingWorkspace: { outline: fwOutline } }, function () { return fwOutline; });
+const bandFor = actApi.sceActBandForState_;
+
+log("four acts on fixed states with the universal names and guides",
+  actApi.SCE_ACT_FRAMEWORK.length === 4 &&
+  actApi.SCE_ACT_FRAMEWORK.map(function (b) { return b.from + "-" + b.to; }).join("|") === "1-4|5-8|9-12|13-15" &&
+  actApi.SCE_ACT_FRAMEWORK.map(function (b) { return b.roman + " " + b.name; }).join("|") ===
+    "Act I Establish|Act IIa Explore|Act IIb Escalate|Act III Resolve" &&
+  actApi.SCE_ACT_FRAMEWORK.map(function (b) { return b.guide; }).join("|") === [
+    "Who are we following, what is their situation and what disrupts it?",
+    "The character engages with the problem, experiments, discovers and learns.",
+    "Understanding changes, consequences accumulate and difficult choices emerge.",
+    "The character applies what they have learned, confronts the problem and experiences the consequences."
+  ].join("|"));
+log("every state maps to exactly one act band (boundaries at 5, 9, 13)",
+  bandFor(1).key === "act1" && bandFor(4).key === "act1" &&
+  bandFor(5).key === "act2a" && bandFor(8).key === "act2a" &&
+  bandFor(9).key === "act2b" && bandFor(12).key === "act2b" &&
+  bandFor(13).key === "act3" && bandFor(15).key === "act3");
+log("the framework is active only for exactly four acts",
+  actApi.sceActFrameworkActs_(fwOutline) === fwOutline.acts &&
+  actApi.sceActFrameworkActs_({ acts: [{ id: "x" }] }) === null &&
+  actApi.sceActFrameworkActs_({ acts: [] }) === null);
+log("band titles are outline-owned, with the framework label as fallback",
+  actApi.sceActBandTitle_(1) === "Act IIa \u2014 My Explore" &&
+  actApi.sceActBandTitle_(0) === "Act I \u2014 Establish" &&
+  actApi.sceActBandTitle_(2, { acts: [{ id: "x" }] }) === "Act IIb \u2014 Escalate");
+log("acts are never stored on SCE rows (the fixed track owns them)",
+  !/sceSaveChapter\([\s\S]{0,400}?act_id/.test(coreSrc) &&
+  !/entry\.actStarts/.test(timelineSrc) && !/sce-act-sep/.test(timelineSrc));
+
+// --- adoption: split by placement, nothing deleted ---
+const adoptFn = new Function(
+  "getPlanOutline", "generateOutlineNodeId", "renumberOutlineChapters",
+  "syncOutlineToSegments", "schedulePlanOutlineSave", "storyRepairChapterPlacement_", "_sceState",
+  extractVar(coreSrc, "SCE_ACT_FRAMEWORK") + "\n" +
+  extractFunction(coreSrc, "sceActBandForState_") + "\n\n" +
+  extractFunction(coreSrc, "storyAdoptActFramework_") + "\n" +
+  "return { storyAdoptActFramework_: storyAdoptActFramework_ };"
+);
+const adoptOutline = { acts: [
+  { id: "a1", title: "Act 1: Setup", children: [
+    { id: "c1", title: "Chapter 1" },
+    { id: "c2", title: "Chapter 2" }
+  ] },
+  { id: "a2", title: "Act 2: Confrontation", children: [
+    { id: "c3", title: "Chapter 3" },
+    { id: "c4", title: "Chapter 4" }
+  ] },
+  { id: "a3", title: "Act 3: Resolution", children: [
+    { id: "c5", title: "Chapter 5" }
+  ] }
+] };
+const adoptC1 = adoptOutline.acts[0].children[0];
+const adoptC5 = adoptOutline.acts[2].children[0];
+const adoptCalls = { renumber: 0, sync: 0, save: 0, repair: 0 };
+let adoptId = 0;
+const adoptApi = adoptFn(
+  function () { return adoptOutline; },
+  function () { return "new-act-" + (++adoptId); },
+  function () { adoptCalls.renumber++; },
+  function () { adoptCalls.sync++; },
+  function () { adoptCalls.save++; },
+  function () { adoptCalls.repair++; },
+  { chapters: [
+    { chapter_key: "c1", start_state: 2 },
+    { chapter_key: "c2", start_state: 6 },
+    { chapter_key: "c3", start_state: 10 },
+    { chapter_key: "c5", start_state: 14 }
+  ] }
+);
+adoptApi.storyAdoptActFramework_();
+const adopted = adoptOutline.acts;
+const idsOf = function (a) { return (a.children || []).map(function (c) { return c.id; }).join(","); };
+log("adoption creates the four acts with the universal labels",
+  adopted.length === 4 &&
+  adopted.map(function (a) { return a.title; }).join("|") ===
+    "Act I \u2014 Establish|Act IIa \u2014 Explore|Act IIb \u2014 Escalate|Act III \u2014 Resolve");
+log("chapters land in the act whose states they sit in (not their old act)",
+  idsOf(adopted[0]) === "c1" && idsOf(adopted[1]) === "c2" &&
+  idsOf(adopted[2]) === "c3,c4" && idsOf(adopted[3]) === "c5");
+log("unplaced chapters follow their neighbours (c4 joins c3 in IIb)",
+  idsOf(adopted[2]) === "c3,c4");
+log("chapters are re-parented, never recreated (identity and count preserved)",
+  adopted[0].children[0] === adoptC1 && adopted[3].children[0] === adoptC5 &&
+  adopted.reduce(function (n, a) { return n + a.children.length; }, 0) === 5);
+log("old act titles survive in the new acts' notes",
+  adopted[0].notes === "Previously: Act 1: Setup" &&
+  adopted[1].notes === "Previously: Act 1: Setup" &&
+  adopted[2].notes === "Previously: Act 2: Confrontation" &&
+  adopted[3].notes === "Previously: Act 3: Resolution");
+log("adoption keeps order fresh, persists, and snaps placements",
+  adoptCalls.renumber === 1 && adoptCalls.sync === 1 && adoptCalls.save === 1 && adoptCalls.repair === 1);
+
+// --- the check: adopt once, never forced ---
+const checkFn = new Function(
+  "appState", "getPlanOutline", "getSelectedProject", "confirm",
+  "storyAdoptActFramework_", "renderPlanOutline", "renderSCETimeline",
+  extractVar(coreSrc, "SCE_ACT_FRAMEWORK") + "\n" +
+  extractFunction(coreSrc, "storyActFrameworkCheck_") + "\n" +
+  "return { storyActFrameworkCheck_: storyActFrameworkCheck_ };"
+);
+let freshAdopted = 0, freshAsked = 0;
+const freshOutline = { acts: [] };
+checkFn(
+  { writingWorkspace: { outline: freshOutline, segments: [] } },
+  function () { return freshOutline; },
+  function () { return { project_id: "p-fresh" }; },
+  function () { freshAsked++; return true; },
+  function () { freshAdopted++; }, function () {}, function () {}
+).storyActFrameworkCheck_();
+log("a fresh empty project starts on the framework without asking",
+  freshAdopted === 1 && freshAsked === 0);
+let asked = 0, adopted2 = 0;
+const oldOutline = { acts: [{ id: "a1", children: [] }] };
+const checkApi2 = checkFn(
+  { writingWorkspace: { outline: oldOutline, segments: [{ key: "s1" }] } },
+  function () { return oldOutline; },
+  function () { return { project_id: "p-ask" }; },
+  function () { asked++; return true; },
+  function () { adopted2++; }, function () {}, function () {}
+);
+checkApi2.storyActFrameworkCheck_();
+checkApi2.storyActFrameworkCheck_();
+log("an existing outline is asked once per project and converges on yes",
+  asked === 1 && adopted2 === 1);
+let asked3 = 0, adopted3 = 0;
+const declineOutline = { acts: [{ id: "a1", children: [] }] };
+const checkApi3 = checkFn(
+  { writingWorkspace: { outline: declineOutline, segments: [{ key: "s1" }] } },
+  function () { return declineOutline; },
+  function () { return { project_id: "p-decline" }; },
+  function () { asked3++; return false; },
+  function () { adopted3++; }, function () {}, function () {}
+);
+checkApi3.storyActFrameworkCheck_();
+checkApi3.storyActFrameworkCheck_();
+log("declining leaves the outline alone and never re-asks",
+  asked3 === 1 && adopted3 === 0 && declineOutline.acts.length === 1);
+
+console.log("\n== act headers on the timeline: fixed, not floating ==");
+log("act headers render at fixed band boundaries, never at chapter positions",
+  /sceActBandForState_\(representativePos\)/.test(timelineSrc) &&
+  /_lastBandKey/.test(timelineSrc) &&
+  !/entry\.actStarts/.test(timelineSrc) && !/sce-act-sep/.test(timelineSrc));
+log("one full-width band row per boundary (no per-column copies to align)",
+  (timelineSrc.match(/class='sce-act-band'/g) || []).length === 1 &&
+  /\.sce-act-band \{[\s\S]{0,240}?border-top: 1px solid var\(--border\);/.test(stylesSrc));
+log("the band header carries the outline's title, its states and its guide",
+  /sceActBandTitle_\(bandIdx\)/.test(timelineSrc) &&
+  /sce-act-band-states/.test(timelineSrc) && /actBand\.guide/.test(timelineSrc));
+log("Plan act headers show the act's fixed territory and guide",
+  /plan-act-guide/.test(planSrc2) && /band\.guide/.test(planSrc2));
+log("the four acts are structure: add/delete hidden while the framework is active",
+  /el\.planOutlineAddAct\.hidden = !!acts4/.test(planSrc2) &&
+  /\(acts4 \? '' : '<button type="button" class="plan-act-action" data-action="delete-act"/.test(planSrc2) &&
+  /storyActFrameworkCheck_\(\)/.test(planSrc2));
+log("fresh outlines and imports start on the four framework acts",
+  /function sceCreateLinkedChapter[\s\S]{0,900}?outline\.acts = SCE_ACT_FRAMEWORK\.map\(function \(band, bi\)/.test(coreSrc) &&
+  /function splitIntoFrameworkActs\(chapters\)/.test(planSrc2) &&
+  (planSrc2.match(/splitIntoFrameworkActs\(chapters\);/g) || []).length === 2);
+
+console.log("\n== territory: placements live inside their act's states ==");
+log("the repair knows each linked chapter's band when the framework is active",
+  /bandByKey\[String\(ch\.id\)\] = SCE_ACT_FRAMEWORK\[bi\]/.test(coreSrc) &&
+  /var acts4 = sceActFrameworkActs_\(/.test(coreSrc));
+log("placements clamp into the act's states (span preserved where it fits)",
+  /s = Math\.min\(Math\.max\(s, band\.from\), Math\.max\(band\.from, band\.to - span \+ 1\)\);/.test(coreSrc) &&
+  /if \(band\) newStart = Math\.min\(Math\.max\(newStart, band\.from\)/.test(coreSrc) &&
+  /if \(band && newEnd > band\.to\) newEnd = band\.to;/.test(coreSrc));
+log("the gap walk compares pre-clamped neighbors (no cross-act dragging)",
+  /var clampInfo = linked\.map\(function \(row\) \{[\s\S]{0,760}?return \{ start: s, end: e, span: e - s \+ 1, band: band \};/.test(coreSrc) &&
+  /var nextStart = next \? next\.start : null;/.test(coreSrc));
+log("territory repair still never touches text",
+  !/function storyRepairChapterPlacement_\(\)[\s\S]{0,2600}?(before_text|what_happens|after_text|next_text)\s*=/.test(coreSrc));
+log("SCE drops parent the chapter into the drop state's act (empty rows too)",
+  /bandAct \? String\(bandAct\.id\) : null, statePos\)/.test(timelineSrc) &&
+  /bandAct2 \? String\(bandAct2\.id\) : null, statePos\)/.test(timelineSrc) &&
+  /if \(targetActId\) \{[\s\S]{0,240}?if \(forced\) targetAct = forced;/.test(coreSrc) &&
+  /else if \(statePos != null && typeof _sceState !== "undefined"\)/.test(coreSrc));
+log("without the framework, SCE creates still land in the nearest act",
   /function sceInferActForPlacement_\(outline, statePos, sortOrder\)/.test(coreSrc) &&
   /sceInferActForPlacement_\(outline, statePos, sortOrder\) \|\| outline\.acts\[outline\.acts\.length - 1\]/.test(coreSrc) &&
   /before && actOfKey\(before\.chapter_key\)[\s\S]{0,80}?after && actOfKey\(after\.chapter_key\)/.test(coreSrc));
-log("unlinked chapters never open an act separator",
-  /entry\.actTitle = act \? act\.title : "";\s*\n\s*entry\.actStarts = !!\(act &&/.test(timelineSrc));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");

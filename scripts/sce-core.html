@@ -1194,17 +1194,11 @@ var SCE_DEFAULT_LAYERS = [
       return String(chapter && chapter.title || "Untitled").trim() || "Untitled";
     }
 
-    // Self-repair: walk linked chapters in outline order and make placements
-    // consistent with it. Minimal-change semantics: a chapter is pulled INTO
-    // the gap between its new neighbors (so a reordering drag moves just the
-    // dragged chapter along the arc) and only pushed forward when it has no
-    // gap to fit in. Never touches OTHER rows, never touches text. Idempotent:
-    // a clean book costs zero writes.
     // Move the outline node of a dragged chapter to sit between the nodes of
-    // its new neighbors (either may be null = start/end). Re-parents across
-    // acts when the neighbors live in different acts - the drop tells us the
-    // order, the outline follows.
-    function storyMoveOutlineChapterBetween_(chapterKey, beforeKey, afterKey) {
+    // its new neighbors (either may be null = start/end). When the drop knows
+    // which act owns its states (4-act framework), the node re-parents into
+    // THAT act - the states decide, even on empty rows. Cross-act otherwise.
+    function storyMoveOutlineChapterBetween_(chapterKey, beforeKey, afterKey, targetActId, statePos) {
       if (!chapterKey) return;
       var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
       if (!outline || !outline.acts) return;
@@ -1233,16 +1227,32 @@ var SCE_DEFAULT_LAYERS = [
       if (after && after.act === nodeAct && after.idx === nodeIdx + 1) return;
       nodeAct.children.splice(nodeIdx, 1);
       var targetAct = (before && before.act) || (after && after.act) || nodeAct;
+      if (targetActId) {
+        var forced = (outline.acts || []).filter(function (act) { return String(act.id) === String(targetActId); })[0] || null;
+        if (forced) targetAct = forced;
+      }
       // Insertion index within the target act: after the before-neighbor,
-      // else before the after-neighbor, else append.
-      var insertAt = targetAct.children.length;
+      // else before the after-neighbor, else by placement (drop state), else
+      // append.
+      var insertAt = -1;
       if (before && before.act === targetAct) {
         var bi = targetAct.children.indexOf(before.node);
         insertAt = bi + 1;
       } else if (after && after.act === targetAct) {
         var ai = targetAct.children.indexOf(after.node);
         insertAt = ai;
+      } else if (statePos != null && typeof _sceState !== "undefined") {
+        // Empty-state drop: keep the outline order consistent with the arc -
+        // insert before the first chapter placed after the drop state.
+        for (var ci = 0; ci < (targetAct.children || []).length; ci++) {
+          var kid = targetAct.children[ci] && String(targetAct.children[ci].id || "");
+          var row = kid ? (_sceState.chapters || []).filter(function (r) {
+            return r.chapter_key && String(r.chapter_key) === kid;
+          })[0] : null;
+          if (row && Number(row.start_state || 1) > Number(statePos)) { insertAt = ci; break; }
+        }
       }
+      if (insertAt < 0) insertAt = targetAct.children.length;
       targetAct.children.splice(insertAt, 0, node);
       // Keep sortOrder fresh so segments/export follow.
       if (typeof renumberOutlineChapters === "function") renumberOutlineChapters();
@@ -1250,31 +1260,71 @@ var SCE_DEFAULT_LAYERS = [
       if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
     }
 
-    function storyRepairChapterPlacement_() {      if (typeof sceWriteChapterRow !== "function") return;
+    // Self-repair: walk linked chapters in outline order and make placements
+    // consistent with it - and, when the 4-act framework is active, inside
+    // their act's fixed states. Minimal-change semantics: a chapter is pulled
+    // INTO the gap between its new neighbors (so a reordering drag moves just
+    // the dragged chapter along the arc) and only pushed forward when it has
+    // no gap to fit in. Never touches OTHER rows, never touches text.
+    // Idempotent: a clean book costs zero writes.
+    function storyRepairChapterPlacement_() {
+      if (typeof sceWriteChapterRow !== "function") return;
       var map = sceOutlineIndexMap_();
+      // 4-act framework: when active, a chapter's placement lives inside its
+      // act's states (act i owns band i). Span is preserved where it fits.
+      var acts4 = sceActFrameworkActs_((typeof getPlanOutline === "function") ? getPlanOutline() : null);
+      var bandByKey = {};
+      if (acts4) {
+        acts4.forEach(function (act, bi) {
+          (act.children || []).forEach(function (ch) {
+            if (ch && ch.id) bandByKey[String(ch.id)] = SCE_ACT_FRAMEWORK[bi];
+          });
+        });
+      }
       var linked = (_sceState.chapters || []).filter(function (c) {
         return c.chapter_key && map[String(c.chapter_key)] != null;
       });
       linked.sort(function (a, b) {
         return map[String(a.chapter_key)] - map[String(b.chapter_key)];
       });
+      // Clamp every row into its act's territory FIRST so the gap walk below
+      // compares like with like (a neighbor in another act can never drag a
+      // chapter out of its band).
+      var clampInfo = linked.map(function (row) {
+        var s = Number(row.start_state || 1);
+        var e = Number(row.end_state != null ? row.end_state : s);
+        if (e < s) e = s;
+        var span = e - s + 1;
+        var band = bandByKey[String(row.chapter_key)] || null;
+        if (band) {
+          s = Math.min(Math.max(s, band.from), Math.max(band.from, band.to - span + 1));
+          e = Math.min(s + span - 1, band.to);
+        }
+        return { start: s, end: e, span: e - s + 1, band: band };
+      });
       var prevStart = null;
       var changed = [];
       linked.forEach(function (row, i) {
-        var start = Number(row.start_state || 1);
-        var end = Number(row.end_state != null ? row.end_state : start);
-        if (end < start) end = start;
-        var span = end - start + 1;
+        var origStart = Number(row.start_state || 1);
+        var origEnd = Number(row.end_state != null ? row.end_state : origStart);
+        if (origEnd < origStart) origEnd = origStart;
+        var info = clampInfo[i];
+        var start = info.start;
+        var span = info.span;
+        var band = info.band;
         var floor = prevStart != null ? prevStart : start;
-        var next = linked[i + 1] || null;
-        var nextStart = next ? Number(next.start_state || 1) : null;
+        var next = clampInfo[i + 1] || null;
+        var nextStart = next ? next.start : null;
         var newStart = Math.max(start, floor);
         // Pull down into the gap when the next chapter allows it - this is
         // what makes a drag-between-acts move only the dragged chapter.
         if (nextStart != null && newStart > nextStart && nextStart >= floor) newStart = nextStart;
+        // ...but never outside the act's territory.
+        if (band) newStart = Math.min(Math.max(newStart, band.from), Math.max(band.from, band.to - span + 1));
         var newEnd = newStart + span - 1;
+        if (band && newEnd > band.to) newEnd = band.to;
         var wantSort = map[String(row.chapter_key)] + 1;
-        if (newStart !== start || newEnd !== end || Number(row.sort_order || 0) !== wantSort) {
+        if (newStart !== origStart || newEnd !== origEnd || Number(row.sort_order || 0) !== wantSort) {
           row.start_state = newStart;
           row.end_state = newEnd;
           row.sort_order = wantSort;
@@ -1298,24 +1348,164 @@ var SCE_DEFAULT_LAYERS = [
       return out;
     }
 
-    // --- Act separators (Story Spine Phase B): derived, never stored ---
-    // Acts are Plan-owned structure (outline.acts[]). The SCE timeline derives
-    // each chapter's act from its chapter_key, so act renames, moves and
-    // re-ordering in Plan show up here with zero sync code. Unlinked chapters
-    // have no act and render without a separator.
-    function sceActForChapter_(chapter) {
-      if (!chapter || !chapter.chapter_key) return null;
-      var key = String(chapter.chapter_key);
-      var outline = (typeof getPlanOutline === "function")
-        ? getPlanOutline()
-        : ((appState.writingWorkspace && appState.writingWorkspace.outline) || {});
-      var found = null;
+    // --- Universal 4-act framework (Story Spine): acts sit at FIXED points ---
+    // The four acts are part of the 15-state story track itself - like the
+    // states and Claire's landmark spans - so they never float around with
+    // chapter placements. The framework owns WHERE acts sit and their guide
+    // questions; the outline owns act TITLES (once adopted, outline acts map
+    // 1:1 onto the bands and chapters are kept inside their act's states).
+    var SCE_ACT_FRAMEWORK = [
+      { key: "act1", roman: "Act I", name: "Establish", from: 1, to: 4,
+        guide: "Who are we following, what is their situation and what disrupts it?" },
+      { key: "act2a", roman: "Act IIa", name: "Explore", from: 5, to: 8,
+        guide: "The character engages with the problem, experiments, discovers and learns." },
+      { key: "act2b", roman: "Act IIb", name: "Escalate", from: 9, to: 12,
+        guide: "Understanding changes, consequences accumulate and difficult choices emerge." },
+      { key: "act3", roman: "Act III", name: "Resolve", from: 13, to: 15,
+        guide: "The character applies what they have learned, confronts the problem and experiences the consequences." }
+    ];
+
+    function sceActBandForState_(position) {
+      var pos = Number(position || 0);
+      for (var i = 0; i < SCE_ACT_FRAMEWORK.length; i++) {
+        if (pos >= SCE_ACT_FRAMEWORK[i].from && pos <= SCE_ACT_FRAMEWORK[i].to) return SCE_ACT_FRAMEWORK[i];
+      }
+      return null;
+    }
+
+    // The framework is ACTIVE when the outline holds exactly the four acts -
+    // adopted or created fresh. Then act i owns band i and placements are kept
+    // inside their act's states. With any other act count the bands show as
+    // fixed signposts and placements stay user-controlled.
+    function sceActFrameworkActs_(outline) {
+      var acts = (outline && outline.acts) || [];
+      return acts.length === SCE_ACT_FRAMEWORK.length ? acts : null;
+    }
+
+    function sceActForStateAct_(position, outline) {
+      var band = sceActBandForState_(position);
+      if (!band) return null;
+      if (!outline) {
+        outline = (typeof getPlanOutline === "function")
+          ? getPlanOutline()
+          : ((appState.writingWorkspace && appState.writingWorkspace.outline) || {});
+      }
+      var acts = sceActFrameworkActs_(outline);
+      return acts ? acts[SCE_ACT_FRAMEWORK.indexOf(band)] : null;
+    }
+
+    // Band header label: the outline act's title wins (the outline owns
+    // titles); before adoption fall back to the framework label.
+    function sceActBandTitle_(bandIndex, outline) {
+      var band = SCE_ACT_FRAMEWORK[bandIndex];
+      if (!band) return "";
+      if (!outline) {
+        outline = (typeof getPlanOutline === "function")
+          ? getPlanOutline()
+          : ((appState.writingWorkspace && appState.writingWorkspace.outline) || {});
+      }
+      var acts = sceActFrameworkActs_(outline);
+      if (acts && acts[bandIndex]) {
+        var t = String(acts[bandIndex].title || "").trim();
+        if (t) return t;
+      }
+      return band.roman + " \u2014 " + band.name;
+    }
+
+    // --- Adoption: converge the outline onto the four framework acts ---
+    // "Split by placement" (user-confirmed): chapters move to the act whose
+    // states they already sit in; unplaced chapters follow their neighbours.
+    // NOTHING is deleted - chapters are re-parented (ids, scenes and links
+    // untouched) and old act titles survive in the new acts' notes.
+    function storyAdoptActFramework_() {
+      var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+      if (!outline || typeof generateOutlineNodeId !== "function") return;
+      var flat = [];
       (outline.acts || []).forEach(function (act) {
-        if (found) return;
-        var hit = (act.children || []).some(function (ch) { return ch && String(ch.id) === key; });
-        if (hit) found = { id: String(act.id), title: String(act.title || "").trim() };
+        (act.children || []).forEach(function (ch) {
+          if (ch) flat.push({ node: ch, actTitle: String(act.title || "").trim() });
+        });
       });
-      return found;
+      function placedStart(ch) {
+        if (!ch.id) return null;
+        var row = (_sceState.chapters || []).find(function (r) {
+          return r.chapter_key && String(r.chapter_key) === String(ch.id);
+        });
+        return row && row.start_state != null ? Number(row.start_state) : null;
+      }
+      // Placement wins; unplaced chapters follow the previous chapter's band
+      // (then the next one's, then a proportional spread).
+      var bandOf = flat.map(function (item) {
+        var s = placedStart(item.node);
+        var band = s != null ? sceActBandForState_(s) : null;
+        return band ? SCE_ACT_FRAMEWORK.indexOf(band) : -1;
+      });
+      for (var i = 0; i < flat.length; i++) {
+        if (bandOf[i] >= 0) continue;
+        bandOf[i] = (i > 0 && bandOf[i - 1] >= 0) ? bandOf[i - 1] : -1;
+      }
+      for (var j = flat.length - 1; j >= 0; j--) {
+        if (bandOf[j] >= 0) continue;
+        bandOf[j] = (j + 1 < flat.length && bandOf[j + 1] >= 0)
+          ? bandOf[j + 1]
+          : Math.min(3, Math.floor(j / Math.max(1, flat.length) * 4));
+      }
+      var buckets = [[], [], [], []];
+      var notesByBand = [[], [], [], []];
+      flat.forEach(function (item, k) {
+        var b = Math.max(0, Math.min(3, bandOf[k]));
+        buckets[b].push(item.node);
+        var label = SCE_ACT_FRAMEWORK[b].roman + " \u2014 " + SCE_ACT_FRAMEWORK[b].name;
+        if (item.actTitle && item.actTitle !== label && notesByBand[b].indexOf(item.actTitle) < 0) {
+          notesByBand[b].push(item.actTitle);
+        }
+      });
+      outline.acts = SCE_ACT_FRAMEWORK.map(function (band, bi) {
+        var act = {
+          id: generateOutlineNodeId(),
+          type: "act",
+          title: band.roman + " \u2014 " + band.name,
+          sortOrder: bi,
+          children: buckets[bi]
+        };
+        if (notesByBand[bi].length) act.notes = "Previously: " + notesByBand[bi].join(", ");
+        return act;
+      });
+      if (typeof renumberOutlineChapters === "function") renumberOutlineChapters();
+      if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
+      if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
+      // Placements now belong to acts with fixed states - snap any that
+      // drifted outside their act's territory.
+      storyRepairChapterPlacement_();
+    }
+
+    // Runs after the outline loads (Plan render / SCE load). Fresh empty
+    // projects silently start on the framework; anything else is asked ONCE
+    // per project per session - adoption is never forced.
+    function storyActFrameworkCheck_() {
+      var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+      if (!outline) return;
+      var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+      var pid = String(project && (project.project_id || project.id) || "");
+      if (!pid) return;
+      if (!appState._actFrameworkAsked) appState._actFrameworkAsked = {};
+      if (appState._actFrameworkAsked[pid]) return;
+      var acts = (outline.acts || []);
+      if (acts.length === SCE_ACT_FRAMEWORK.length) return; // adopted already
+      if (!acts.length && !(appState.writingWorkspace.segments || []).length) {
+        storyAdoptActFramework_();
+        return;
+      }
+      appState._actFrameworkAsked[pid] = true;
+      var msg = "Adopt the universal 4-act framework?\n\n" +
+        SCE_ACT_FRAMEWORK.map(function (b) {
+          return b.roman + " \u2014 " + b.name + " (states " + b.from + "\u2013" + b.to + ")";
+        }).join("\n") +
+        "\n\nChapters move to the act whose states they already sit in (unplaced chapters follow their neighbours). Nothing is deleted - old act titles are kept in the act notes.";
+      if (typeof confirm !== "function" || !confirm(msg)) return;
+      storyAdoptActFramework_();
+      if (typeof renderPlanOutline === "function") renderPlanOutline();
+      if (typeof renderSCETimeline === "function") renderSCETimeline();
     }
 
     // Match rules (pinned): an existing link always wins; then exact title;
@@ -1350,6 +1540,8 @@ var SCE_DEFAULT_LAYERS = [
     // Lazy backfill: link unlinked placement rows to same-named plan chapters.
     // Runs cheaply on every load; writes only rows that gain a link.
     function sceLinkChaptersToOutline_(onDone) {
+      // Universal 4-act framework: converge (or ask once) on load.
+      if (typeof storyActFrameworkCheck_ === "function") storyActFrameworkCheck_();
       var rows = _sceState.chapters || [];
       var chapters = sceOutlineChapters_();
       if (!rows.length || !chapters.length) { if (onDone) onDone(); return; }
@@ -1437,9 +1629,14 @@ var SCE_DEFAULT_LAYERS = [
       if (outline && typeof generateOutlineNodeId === "function") {
         if (typeof initOutlineFromSegments === "function") initOutlineFromSegments();
         if (!outline.acts || !outline.acts.length) {
-          outline.acts = [{ id: generateOutlineNodeId(), type: "act", title: "Act 1", sortOrder: 0, children: [] }];
+          // Fresh outline: the four framework acts ARE the default structure.
+          outline.acts = SCE_ACT_FRAMEWORK.map(function (band, bi) {
+            return { id: generateOutlineNodeId(), type: "act", title: band.roman + " \u2014 " + band.name, sortOrder: bi, children: [] };
+          });
         }
-        var act = sceInferActForPlacement_(outline, statePos, sortOrder) || outline.acts[outline.acts.length - 1];
+        // 4-act framework: the drop state decides the act - its band owns it.
+        var act = sceActForStateAct_(statePos, outline) ||
+          sceInferActForPlacement_(outline, statePos, sortOrder) || outline.acts[outline.acts.length - 1];
         act.children = act.children || [];
         // Global numbering across acts (see addPlanChapter) - an act-local
         // count would re-use "Chapter 1" inside Act 2.

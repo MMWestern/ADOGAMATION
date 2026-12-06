@@ -590,20 +590,9 @@ function renderSCETimeline() {
         stateSlots[representativePos] = { entries: entries, total: total, count: entries.length };
       });
 
-      // Act separators (derived from chapter_key -> its Plan act): mark the
-      // entry where each act starts so every column draws the same boundary
-      // and slot alignment survives. Unlinked chapters have no act and never
-      // open a separator. Runs over groups in visual order.
-      var _lastActId = null;
-      groups.forEach(function (group) {
-        var representativePos = group.type === "episode" ? group.episode.start_state : group.state.position;
-        ((stateSlots[representativePos] || {}).entries || []).forEach(function (entry) {
-          var act = (typeof sceActForChapter_ === "function") ? sceActForChapter_(entry.chapter) : null;
-          entry.actTitle = act ? act.title : "";
-          entry.actStarts = !!(act && act.id !== _lastActId);
-          if (act) _lastActId = act.id;
-        });
-      });
+      // Act headers (universal 4-act framework): acts sit at FIXED states, so
+      // the boundary is a property of the state row - never of where chapters
+      // happen to sit. Drawn once per row below.
 
       // Render header (layer columns)
       var headerHtml = "<div class='sce-layer-header-row'>";
@@ -626,9 +615,26 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
       var bodyHtml = "";
 
       // Group rows (single states and episodes)
+      var _lastBandKey = "";
       groups.forEach(function (group) {
         var isEpisode = group.type === "episode";
         var representativePos = isEpisode ? group.episode.start_state : group.state.position;
+
+        // Act band header: fixed territory (Act I 1-4, IIa 5-8, IIb 9-12,
+        // III 13-15). Full-width row, so every column stays aligned for free.
+        var actBand = (typeof sceActBandForState_ === "function") ? sceActBandForState_(representativePos) : null;
+        if (actBand && actBand.key !== _lastBandKey) {
+          var bandIdx = SCE_ACT_FRAMEWORK.indexOf(actBand);
+          var bandTitle = (typeof sceActBandTitle_ === "function")
+            ? sceActBandTitle_(bandIdx)
+            : (actBand.roman + " \u2014 " + actBand.name);
+          bodyHtml += "<div class='sce-act-band'>";
+          bodyHtml += "<span class='sce-act-band-title'>" + escapeHtml(bandTitle) + "</span>";
+          bodyHtml += "<span class='sce-act-band-states'>States " + actBand.from + "\u2013" + actBand.to + "</span>";
+          bodyHtml += "<span class='sce-act-band-guide'>" + escapeHtml(actBand.guide) + "</span>";
+          bodyHtml += "</div>";
+          _lastBandKey = actBand.key;
+        }
         var model = stateSlots[representativePos] || { entries: [], total: 0, count: 0 };
 
         // For episodes, the row represents all merged states. For single
@@ -729,7 +735,6 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
         if (!sceGetColHidden("chapters")) {
           bodyHtml += "<div class='sce-state-cell sce-state-cell-chapters' data-state='" + representativePos + "'>";
           model.entries.forEach(function (entry) {
-            if (entry.actStarts) bodyHtml += "<div class='sce-act-sep'><span>" + escapeHtml(entry.actTitle || "Act") + "</span></div>";
             var chapter = entry.chapter;
             var chColor = groupColor;
             var chNum = getChapterNumber(chapter.id);
@@ -748,7 +753,6 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
         if (!sceGetColHidden("scenes")) {
           bodyHtml += "<div class='sce-state-cell sce-state-cell-scenes' data-state='" + representativePos + "'>";
           model.entries.forEach(function (entry) {
-            if (entry.actStarts) bodyHtml += "<div class='sce-act-sep sce-act-sep-line'></div>";
             var chapter = entry.chapter;
             var scenes = entry.scenes;
             var chColor = groupColor;
@@ -778,7 +782,6 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
           model.entries.forEach(function (entry) {
             var chapter = entry.chapter;
             var entryColor = groupColor;
-            if (entry.actStarts) bodyHtml += "<div class='sce-act-sep sce-act-sep-line'></div>";
             bodyHtml += "<div class='sce-slot-group' data-chapter-id='" + chapter.id + "' style='background:" + entryColor + "13;'>";
             for (var si = 0; si < entry.slots; si++) {
               var scene = entry.scenes[si];
@@ -2013,7 +2016,8 @@ var title = block.short_title || "Untitled";
       if (chapter.chapter_key && typeof storyMoveOutlineChapterBetween_ === "function") {
         var beforeKey = stateChapters[insertIdx - 1] ? stateChapters[insertIdx - 1].chapter_key : null;
         var afterKey = stateChapters[insertIdx + 1] ? stateChapters[insertIdx + 1].chapter_key : null;
-        storyMoveOutlineChapterBetween_(String(chapter.chapter_key), beforeKey ? String(beforeKey) : null, afterKey ? String(afterKey) : null);
+        var bandAct = (typeof sceActForStateAct_ === "function") ? sceActForStateAct_(statePos) : null;
+        storyMoveOutlineChapterBetween_(String(chapter.chapter_key), beforeKey ? String(beforeKey) : null, afterKey ? String(afterKey) : null, bandAct ? String(bandAct.id) : null, statePos);
       }
 
       sceCommitChapterMove(before, sceChapterOrderSnapshot(stateChapters));
@@ -2044,7 +2048,8 @@ var title = block.short_title || "Untitled";
       if (dragged.chapter_key && typeof storyMoveOutlineChapterBetween_ === "function") {
         var beforeKey2 = stateChapters[insertIdx - 1] ? stateChapters[insertIdx - 1].chapter_key : null;
         var afterKey2 = stateChapters[insertIdx + 1] ? stateChapters[insertIdx + 1].chapter_key : null;
-        storyMoveOutlineChapterBetween_(String(dragged.chapter_key), beforeKey2 ? String(beforeKey2) : null, afterKey2 ? String(afterKey2) : null);
+        var bandAct2 = (typeof sceActForStateAct_ === "function") ? sceActForStateAct_(statePos) : null;
+        storyMoveOutlineChapterBetween_(String(dragged.chapter_key), beforeKey2 ? String(beforeKey2) : null, afterKey2 ? String(afterKey2) : null, bandAct2 ? String(bandAct2.id) : null, statePos);
       }
 
       sceCommitChapterMove(before, sceChapterOrderSnapshot(stateChapters));

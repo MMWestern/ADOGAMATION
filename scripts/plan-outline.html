@@ -536,6 +536,9 @@
 
     function renderPlanOutline() {
       initOutlineFromSegments();
+      // Universal 4-act framework: converge (or ask once) now that the
+      // outline is in - acts must sit at fixed points of the 15 states.
+      if (typeof storyActFrameworkCheck_ === "function") storyActFrameworkCheck_();
       if (typeof refreshWorkspaceTabDisabledState === "function") refreshWorkspaceTabDisabledState();
       var outline = getPlanOutline();
       var grid = el.planOutlineGrid;
@@ -599,10 +602,15 @@
         }
       }
       var globalChapterNum = 0;
-      grid.innerHTML = acts.map(function (act) {
+      // 4-act framework: once adopted, act i owns band i - show its fixed
+      // territory and guide, and the four acts are structure (no add/delete).
+      var acts4 = (typeof sceActFrameworkActs_ === "function") ? sceActFrameworkActs_(outline) : null;
+      if (el.planOutlineAddAct) el.planOutlineAddAct.hidden = !!acts4;
+      grid.innerHTML = acts.map(function (act, actIndex) {
         var chapterCount = (act.children || []).length;
         var sceneCount = (act.children || []).reduce(function (sum, ch) { return sum + (ch.children || []).length; }, 0);
         var countLabel = chapterCount + " chapter" + (chapterCount === 1 ? "" : "s") + ", " + sceneCount + " scene" + (sceneCount === 1 ? "" : "s");
+        var band = (acts4 && typeof SCE_ACT_FRAMEWORK !== "undefined") ? SCE_ACT_FRAMEWORK[actIndex] : null;
         return '<div class="plan-act' + (act.collapsed ? " collapsed" : "") + '" data-act-id="' + escapeHtml(act.id) + '">' +
           '<div class="plan-act-header" data-act-id="' + escapeHtml(act.id) + '">' +
             '<span class="plan-act-chevron">&#9660;</span>' +
@@ -610,9 +618,10 @@
             '<span class="plan-act-count">' + escapeHtml(countLabel) + '</span>' +
             '<div class="plan-act-actions">' +
               '<button type="button" class="plan-act-action" data-action="add-chapter" data-act-id="' + escapeHtml(act.id) + '">+ Chapter</button>' +
-              '<button type="button" class="plan-act-action" data-action="delete-act" data-act-id="' + escapeHtml(act.id) + '">Delete</button>' +
+              (acts4 ? '' : '<button type="button" class="plan-act-action" data-action="delete-act" data-act-id="' + escapeHtml(act.id) + '">Delete</button>') +
             '</div>' +
           '</div>' +
+          (band ? '<div class="plan-act-guide">States ' + band.from + '&#8211;' + band.to + ' &#183; ' + escapeHtml(band.guide) + '</div>' : '') +
           '<div class="plan-chapter-grid">' +
             (act.children || []).map(function (chapter) {
               globalChapterNum += 1;
@@ -1262,11 +1271,26 @@
       return acts;
     }
 
+    // The universal 4-act framework: every import lands on the same four acts
+    // (Act I Establish 1-4, Act IIa Explore 5-8, Act IIb Escalate 9-12,
+    // Act III Resolve 13-15). Chapters spread in quarters of their beat order;
+    // empty acts are fine - the structure is the structure.
+    function splitIntoFrameworkActs(chapters) {
+      var groups = [[], [], [], []];
+      var n = (chapters || []).length;
+      (chapters || []).forEach(function (ch, i) {
+        groups[Math.min(3, Math.floor(i / Math.max(1, n) * 4))].push(ch);
+      });
+      return groups;
+    }
+
     function applyGenreGuideTemplate(text, numActs) {
       var chapters = parseGenreGuideMarkdown(text);
       if (!chapters || !chapters.length) { setStatus("Could not parse any chapters. Check the format.", "error"); return false; }
-      var actGroups = splitIntoActs(chapters, numActs);
-      var actLabels = ["Act 1: Setup", "Act 2: Confrontation", "Act 3: Resolution", "Act 4", "Act 5", "Act 6", "Act 7", "Act 8", "Act 9", "Act 10"];
+      var actGroups = splitIntoFrameworkActs(chapters);
+      var actLabels = (typeof SCE_ACT_FRAMEWORK !== "undefined")
+        ? SCE_ACT_FRAMEWORK.map(function (b) { return b.roman + " \u2014 " + b.name; })
+        : ["Act 1", "Act 2", "Act 3", "Act 4"];
       var outline = getPlanOutline();
       var hasExisting = (outline.acts || []).some(function (act) { return (act.children || []).length > 0; });
       if (hasExisting && !confirm("Replace existing outline? This will remove all existing acts, chapters, and scenes.")) return false;
@@ -1355,8 +1379,10 @@
       if (!text) return '<div class="plan-outline-preset-preview-empty">Paste a genre guide to see a preview.</div>';
       var chapters = parseGenreGuideMarkdown(text);
       if (!chapters || !chapters.length) return '<div class="plan-outline-preset-preview-empty">No chapters could be parsed. Check the format (use ## Chapter N: Title headings).</div>';
-      var actGroups = splitIntoActs(chapters, numActs);
-      var actLabels = ["Act 1: Setup", "Act 2: Confrontation", "Act 3: Resolution", "Act 4", "Act 5", "Act 6", "Act 7", "Act 8", "Act 9", "Act 10"];
+      var actGroups = splitIntoFrameworkActs(chapters);
+      var actLabels = (typeof SCE_ACT_FRAMEWORK !== "undefined")
+        ? SCE_ACT_FRAMEWORK.map(function (b) { return b.roman + " \u2014 " + b.name; })
+        : ["Act 1", "Act 2", "Act 3", "Act 4"];
       var totalScenes = 0;
       var html = "";
       actGroups.forEach(function (group, ai) {
@@ -1899,12 +1925,15 @@
         if (!preview) return;
         var text = el.planOutlinePresetPasteText ? el.planOutlinePresetPasteText.value : "";
         var numActs = parseInt(el.planOutlinePresetPasteActs ? el.planOutlinePresetPasteActs.value : "3", 10) || 3;
+        // Universal 4-act framework: imports always land on the four acts.
+        if (el.planOutlinePresetPasteActs) el.planOutlinePresetPasteActs.hidden = true;
         preview.innerHTML = renderGenreGuidePreview(text, numActs);
         var statsEl = document.getElementById("planOutlinePresetPasteStats");
         if (statsEl) {
           var chapters = parseGenreGuideMarkdown(text);
           if (chapters && chapters.length) {
-            statsEl.textContent = chapters.length + " chapters / " + numActs + " acts";
+            var frameworkCount = (typeof SCE_ACT_FRAMEWORK !== "undefined") ? SCE_ACT_FRAMEWORK.length : 4;
+            statsEl.textContent = chapters.length + " chapters / " + frameworkCount + " acts (4-act framework)";
           } else {
             statsEl.textContent = "No chapters parsed yet";
           }
