@@ -887,14 +887,150 @@ var SCE_DEFAULT_LAYERS = [
         flushPlotGridSave(_sceState.plotCtx);
       }
       _sceState.mode = safe;
+      sceApplyStorySurface_();
+    }
+
+    // Phase E: the Story section's scope toggle - Book (this book) or Series
+    // (every book of the series). Timeline mode shows the series track in
+    // Series scope; Plot mode's block scope follows the toggle (locked: the
+    // plot grid's series semantics - series cells mirrored, per-book blocks).
+    function setSceScope(scope) {
+      var safe = scope === "series" ? "series" : "book";
+      _sceState.scope = safe;
+      var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+      _sceState.plotView = safe === "series" ? "" : String((project && project.rowNumber) || "");
+      sceApplyStorySurface_();
+    }
+
+    // One place that decides which Story surface is visible: this book's
+    // timeline, the series track, or the plot grid.
+    function sceApplyStorySurface_() {
+      var mode = _sceState.mode === "plot" ? "plot" : "timeline";
+      var scope = _sceState.scope === "series" ? "series" : "book";
       var timelineWrap = document.getElementById("sceTimelineWrap");
+      var trackWrap = document.getElementById("sceSeriesTrackWrap");
       var plotWrap = document.getElementById("scePlotWrap");
-      if (timelineWrap) timelineWrap.hidden = safe !== "timeline";
-      if (plotWrap) plotWrap.hidden = safe !== "plot";
+      if (timelineWrap) timelineWrap.hidden = !(mode === "timeline" && scope === "book");
+      if (trackWrap) trackWrap.hidden = !(mode === "timeline" && scope === "series");
+      if (plotWrap) plotWrap.hidden = mode !== "plot";
       document.querySelectorAll("[data-sce-mode]").forEach(function (btn) {
-        btn.classList.toggle("is-active", String(btn.getAttribute("data-sce-mode")) === safe);
+        btn.classList.toggle("is-active", String(btn.getAttribute("data-sce-mode")) === mode);
       });
-      if (safe === "plot" && typeof sceRenderPlot === "function") sceRenderPlot();
+      document.querySelectorAll("[data-sce-scope]").forEach(function (btn) {
+        btn.classList.toggle("is-active", String(btn.getAttribute("data-sce-scope")) === scope);
+      });
+      if (mode === "plot") {
+        if (typeof sceRenderPlot === "function") sceRenderPlot();
+      } else if (scope === "series") {
+        renderSceSeriesTrack_();
+      }
+    }
+
+    // --- Phase E: the series track (Timeline mode, Series scope) ---
+    // Every book's chapter placements over the 15-state story track, one
+    // compact strip per book with Claire's act bands for orientation.
+    // Read-only; "Open" jumps into that book's Story tab. Per-book structure
+    // stays per book, series arcs stay shared (the plot grid's semantics).
+    var _sceSeriesTrackCache = {};
+    var _sceSeriesTrackPending = {};
+
+    function sceSeriesTrackHtml_(books) {
+      if (!books || !books.length) return "<div class='sce-series-empty'>No books in this series yet.</div>";
+      var bands = (typeof SCE_ACT_FRAMEWORK !== "undefined" ? SCE_ACT_FRAMEWORK : []).map(function (band) {
+        return "<div class='sce-series-band' style='grid-column:" + Number(band.from) + " / span " + (Number(band.to) - Number(band.from) + 1) + ";'>" +
+          escapeHtml(String(band.roman || "")) + " \u00b7 " + escapeHtml(String(band.name || "")) + "</div>";
+      }).join("");
+      return "<div class='sce-series-track'>" + books.map(function (b) {
+        var chips = (b.chapters || []).map(function (ch) {
+          var from = Math.max(1, Math.min(15, Number(ch.start_state || 1)));
+          var to = Math.max(from, Math.min(15, Number(ch.end_state != null ? ch.end_state : ch.start_state)));
+          return "<div class='sce-series-chip' style='grid-column:" + from + " / span " + (to - from + 1) + ";' title='" + escapeHtml(String(ch.title || "")) + "'>" +
+            escapeHtml(String(ch.title || "Untitled")) + "</div>";
+        }).join("");
+        return "<div class='sce-series-strip" + (b.isCurrent ? " is-current" : "") + "'>" +
+          "<div class='sce-series-strip-head'>" +
+            "<span class='sce-series-book-label'>BOOK " + escapeHtml(String(b.b_number == null ? "?" : b.b_number)) + "</span>" +
+            "<span class='sce-series-book-title'>" + escapeHtml(String(b.title || "Untitled")) + "</span>" +
+            (b.loaded ? "" : "<span class='sce-series-loading'>loading\u2026</span>") +
+            (b.loaded && !(b.chapters || []).length ? "<span class='sce-series-loading'>no Story rows yet</span>" : "") +
+            "<button type='button' class='sce-toolbar-btn sce-series-open' data-sce-open-row='" + escapeHtml(String(b.rowNumber || "")) + "'>Open</button>" +
+          "</div>" +
+          "<div class='sce-series-mini-track'>" + bands + chips + "</div>" +
+          "</div>";
+      }).join("") + "</div>";
+    }
+
+    function sceLoadBookChapters_(book, cb) {
+      var key = String(book.rowNumber || book.project_id || "");
+      if (!key) { cb([]); return; }
+      if (_sceSeriesTrackCache[key]) { cb(_sceSeriesTrackCache[key]); return; }
+      if (_sceSeriesTrackPending[key]) { _sceSeriesTrackPending[key].push(cb); return; }
+      _sceSeriesTrackPending[key] = [cb];
+      var finish = function (rows) {
+        _sceSeriesTrackCache[key] = rows || [];
+        var cbs = _sceSeriesTrackPending[key] || [];
+        delete _sceSeriesTrackPending[key];
+        cbs.forEach(function (fn) { fn(_sceSeriesTrackCache[key]); });
+      };
+      supabaseRunner
+        .withSuccessHandler(function (json) {
+          var result = typeof json === 'string' ? JSON.parse(json) : json;
+          var composition = result && result.composition;
+          if (!composition) { finish([]); return; }
+          supabaseRunner
+            .withSuccessHandler(function (json2) {
+              var result2 = typeof json2 === 'string' ? JSON.parse(json2) : json2;
+              finish((result2 && result2.chapters) || []);
+            })
+            .withFailureHandler(function () { finish([]); })
+            .sceGetChapters(composition.id);
+        })
+        .withFailureHandler(function () { finish([]); })
+        .sceGetComposition(Number(book.project_id || book.id || 0));
+    }
+
+    function renderSceSeriesTrack_() {
+      var host = document.getElementById("sceSeriesTrackWrap");
+      if (!host) return;
+      var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+      if (!project) {
+        host.innerHTML = "<div class='sce-series-empty'>Select a project to see its series.</div>";
+        return;
+      }
+      var books = (typeof getProjectsForSeries === "function" && project.series)
+        ? getProjectsForSeries(project.series)
+        : (appState.projects || []).filter(function (p) {
+            return Number(p.series_id || 0) && Number(p.series_id || 0) === Number(project.series_id || 0);
+          });
+      if (!books.length) books = [project];
+      var currentRow = Number(project.rowNumber || 0);
+      var rows = books.map(function (b) {
+        var key = String(b.rowNumber || b.project_id || "");
+        return {
+          rowNumber: b.rowNumber,
+          b_number: (typeof homeBookNumber === "function" ? homeBookNumber(b) : ""),
+          title: b.title,
+          isCurrent: Number(b.rowNumber || 0) === currentRow,
+          loaded: !!_sceSeriesTrackCache[key],
+          chapters: _sceSeriesTrackCache[key] || []
+        };
+      });
+      host.innerHTML = sceSeriesTrackHtml_(rows);
+      Array.prototype.forEach.call(host.querySelectorAll("[data-sce-open-row]"), function (btn) {
+        btn.addEventListener("click", function () {
+          var row = Number(btn.getAttribute("data-sce-open-row") || 0);
+          if (!row) return;
+          if (typeof selectProject === "function") selectProject(row);
+          setSceScope("book");
+        });
+      });
+      books.forEach(function (b) {
+        var key = String(b.rowNumber || b.project_id || "");
+        if (_sceSeriesTrackCache[key]) return;
+        sceLoadBookChapters_(b, function () {
+          if (_sceState.scope === "series" && _sceState.mode !== "plot") renderSceSeriesTrack_();
+        });
+      });
     }
 
     // --- Phase C: one delete flow (data security) ---
@@ -2850,6 +2986,15 @@ var SCE_DEFAULT_LAYERS = [
         btn._wiredSceMode = true;
         btn.addEventListener("click", function () {
           setSCEMode(btn.getAttribute("data-sce-mode"));
+        });
+      });
+
+      // Phase E: Story section scope switcher - Book | Series.
+      document.querySelectorAll("[data-sce-scope]").forEach(function (btn) {
+        if (btn._wiredSceScope) return;
+        btn._wiredSceScope = true;
+        btn.addEventListener("click", function () {
+          setSceScope(btn.getAttribute("data-sce-scope"));
         });
       });
 

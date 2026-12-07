@@ -1460,23 +1460,50 @@ log("EVERY chip site routes through the one open path",
 
 // --- Phase D1: Plot is a mode of the Story section (Timeline | Plot) ---
 console.log("\n== Phase D1: Story mode toggle ==");
+// The surface switcher (Phase E) decides what the Story tab shows - both
+// the mode and scope setters route through it, so the sandbox takes all
+// three functions plus the series-track renderer and the project lookup.
 const modeFn = new Function("_sceState", "document", "flushPlotGridSave", "sceRenderPlot",
-  extractFunction(coreSrc, "setSCEMode") + "\nreturn setSCEMode;");
+  "renderSceSeriesTrack_", "getSelectedProject",
+  extractFunction(coreSrc, "setSCEMode") + "\n\n" +
+  extractFunction(coreSrc, "setSceScope") + "\n\n" +
+  extractFunction(coreSrc, "sceApplyStorySurface_") + "\n" +
+  "return { setSCEMode: setSCEMode, setSceScope: setSceScope };");
 function makeModeWorld() {
-  const wraps = { sceTimelineWrap: { hidden: false }, scePlotWrap: { hidden: true } };
+  const wraps = {
+    sceTimelineWrap: { hidden: false },
+    sceSeriesTrackWrap: { hidden: true },
+    scePlotWrap: { hidden: true }
+  };
   const btnState = {};
-  const buttons = ["timeline", "plot"].map((m) => ({
+  const scopeState = { book: true, series: false };
+  const modeBtns = ["timeline", "plot"].map((m) => ({
     getAttribute: () => m,
     classList: { toggle: (cls, on) => { if (cls === "is-active") btnState[m] = on; } }
   }));
+  const scopeBtns = ["book", "series"].map((s) => ({
+    getAttribute: () => s,
+    classList: { toggle: (cls, on) => { if (cls === "is-active") scopeState[s] = on; } }
+  }));
+  // The two selectors MUST return different button sets: one shared set
+  // would let the scope toggle overwrite the mode toggles' state and
+  // silently break D1's pins below.
+  const doc = {
+    getElementById: (id) => wraps[id] || null,
+    querySelectorAll: (sel) =>
+      sel === "[data-sce-mode]" ? modeBtns : sel === "[data-sce-scope]" ? scopeBtns : []
+  };
   const calls = [];
-  const setMode = modeFn(
-    { plotCtx: { scope: {}, data: {} }, mode: "timeline" },
-    { getElementById: (id) => wraps[id] || null, querySelectorAll: () => buttons },
+  const state = { plotCtx: { scope: {}, data: {} }, mode: "timeline", scope: "book", plotView: "7" };
+  const api = modeFn(
+    state,
+    doc,
     () => calls.push("flush"),
-    () => calls.push("renderPlot")
+    () => calls.push("renderPlot"),
+    () => calls.push("renderSeriesTrack"),
+    () => ({ rowNumber: 7, project_id: "p7", series: "Saga", series_id: 3 })
   );
-  return { setMode, wraps, btnState, calls };
+  return { setMode: api.setSCEMode, setScope: api.setSceScope, state, wraps, btnState, scopeState, calls };
 }
 const wMode = makeModeWorld();
 wMode.setMode("plot");
@@ -1506,6 +1533,73 @@ log("thread edits hit the live Story grid and tab switches flush saves",
   /_sceState\.plotCtx\) states\.push\(_sceState\.plotCtx\)/.test(clientSrc) &&
   /flushPlotGridSave\(_sceState\.plotCtx\)/.test(clientSrc) &&
   /data-sce-mode/.test(coreSrc));
+
+// --- Phase E3: Series <-> Book in the Story section (the series track) ---
+console.log("\n== Phase E3: Story Series track ==");
+const trackHtmlFn = new Function("escapeHtml",
+  extractVar(coreSrc, "SCE_ACT_FRAMEWORK") + "\n" +
+  extractFunction(coreSrc, "sceSeriesTrackHtml_") + "\nreturn sceSeriesTrackHtml_;")(
+  (s) => String(s == null ? "" : s));
+const trackHtml = trackHtmlFn([
+  {
+    rowNumber: 7, b_number: 1, title: "Book One", isCurrent: true, loaded: true,
+    chapters: [
+      { title: "Ch 1", start_state: 1, end_state: 4 },
+      { title: "Ch 2", start_state: 5, end_state: 9 },
+      { title: "Ch 3", start_state: 12, end_state: 20 }
+    ]
+  },
+  { rowNumber: 8, b_number: 2, title: "Book Two", isCurrent: false, loaded: false, chapters: [] },
+  { rowNumber: 9, b_number: 3, title: "Book Three", isCurrent: false, loaded: true, chapters: [] }
+]);
+log("the series track shows every book as its own strip (current marked, Open per book)",
+  /class='sce-series-strip is-current'/.test(trackHtml) && /BOOK 1/.test(trackHtml) &&
+  /Book Two/.test(trackHtml) && /data-sce-open-row='8'/.test(trackHtml) &&
+  /data-sce-open-row='9'/.test(trackHtml));
+log("each strip places its chapters on the 15-state track (act bands behind)",
+  /sce-series-chip' style='grid-column:1 \/ span 4;'/.test(trackHtml) &&
+  /sce-series-chip' style='grid-column:5 \/ span 5;'/.test(trackHtml) &&
+  /title='Ch 1'/.test(trackHtml) &&
+  /sce-series-band' style='grid-column:1 \/ span 4;'/.test(trackHtml) &&
+  /sce-series-band' style='grid-column:13 \/ span 3;'/.test(trackHtml) &&
+  /Act I \u00b7 Establish/.test(trackHtml) && /Act III \u00b7 Resolve/.test(trackHtml));
+log("a chapter spilling past state 15 clamps to the track (no off-track chips)",
+  /sce-series-chip' style='grid-column:12 \/ span 4;'/.test(trackHtml));
+log("loading and empty books say so; no books at all says so too",
+  /sce-series-loading'>loading/.test(trackHtml) && /no Story rows yet/.test(trackHtml) &&
+  /sce-series-empty'>No books in this series yet./.test(trackHtmlFn([])));
+const wScope2 = makeModeWorld();
+wScope2.setScope("series");
+log("Series scope swaps this book's timeline for the series track (plot stays hidden)",
+  wScope2.wraps.sceSeriesTrackWrap.hidden === false && wScope2.wraps.sceTimelineWrap.hidden === true &&
+  wScope2.wraps.scePlotWrap.hidden === true &&
+  wScope2.scopeState.series === true && wScope2.scopeState.book === false &&
+  wScope2.calls.indexOf("renderSeriesTrack") !== -1);
+log("Series scope opens the plot to the whole series (plotView cleared)",
+  wScope2.state.plotView === "");
+wScope2.setScope("book");
+log("Book scope returns to this book's timeline and its own blocks",
+  wScope2.wraps.sceTimelineWrap.hidden === false && wScope2.wraps.sceSeriesTrackWrap.hidden === true &&
+  wScope2.state.plotView === "7" && wScope2.scopeState.book === true);
+const wScope3 = makeModeWorld();
+wScope3.setMode("plot");
+wScope3.setScope("series");
+log("in Plot mode the scope follows the toggle but the plot stays the surface",
+  wScope3.wraps.scePlotWrap.hidden === false && wScope3.wraps.sceSeriesTrackWrap.hidden === true &&
+  wScope3.wraps.sceTimelineWrap.hidden === true && wScope3.state.plotView === "" &&
+  wScope3.calls.indexOf("renderSeriesTrack") === -1 &&
+  wScope3.calls.indexOf("renderPlot") !== -1);
+const wScope4 = makeModeWorld();
+wScope4.setScope("bogus");
+log("an unknown scope falls back to Book (never a blank Story tab)",
+  wScope4.wraps.sceTimelineWrap.hidden === false && wScope4.wraps.sceSeriesTrackWrap.hidden === true &&
+  wScope4.state.plotView === "7" && wScope4.scopeState.book === true);
+log("the Story header wires Book | Series and the track sits under the timeline",
+  /data-sce-scope="book"/.test(indexSrc) && /data-sce-scope="series"/.test(indexSrc) &&
+  /id="sceSeriesTrackWrap"/.test(indexSrc) &&
+  /setSceScope\(btn\.getAttribute\("data-sce-scope"\)\)/.test(coreSrc) &&
+  /selectProject\(row\);[\s\S]{0,120}?setSceScope\("book"\)/.test(coreSrc) &&
+  /sce-series-mini-track/.test(coreSrc));
 
 // Extra plot points are created in the Story section and appear as rows.
 const scopeRowsFn = new Function(extractFunction(clientSrc, "plotGridScopeRows") + "\nreturn plotGridScopeRows;")();
