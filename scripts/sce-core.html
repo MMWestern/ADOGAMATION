@@ -877,6 +877,77 @@ var SCE_DEFAULT_LAYERS = [
     }
 
     // --- Phase C: one delete flow (data security) ---
+    // The SCE writes must be SEQUENCED before the confirming reload. The old
+    // fire-and-forget deletes + immediate sceReloadAndRender() repainted the
+    // rows straight back (the reload replaces _sceState.chapters wholesale
+    // with the server's pre-delete answer), so every delete lagged one action
+    // behind until the next delete or a refresh caught up.
+    function storySceRunWrites_(ops) {
+      var pending = (ops || []).length;
+      if (!pending) { sceReloadAndRender(); return; }
+      var settle = function () {
+        pending--;
+        if (pending <= 0) sceReloadAndRender();
+      };
+      ops.forEach(function (op) { op(settle); });
+    }
+
+    // Paint the removal NOW (local state), the confirming reload comes when
+    // the server writes settle. The timeline updates the moment the author
+    // confirms - never one delete behind.
+    function storySceRemoveLocal_(chapterSnaps, sceneSnaps, blocks) {
+      var chapterRowIds = {};
+      (chapterSnaps || []).forEach(function (s) { chapterRowIds[Number(s.id)] = true; });
+      var sceneRowIds = {};
+      (chapterSnaps || []).forEach(function (s) {
+        (s.scenes || []).forEach(function (sc) { sceneRowIds[Number(sc.id)] = true; });
+      });
+      (sceneSnaps || []).forEach(function (s) {
+        if (s.scene) sceneRowIds[Number(s.scene.id)] = true;
+      });
+      var blockIds = {};
+      (blocks || []).forEach(function (b) { blockIds[Number(b.id)] = true; });
+      _sceState.chapters = (_sceState.chapters || []).filter(function (c) {
+        return !chapterRowIds[Number(c.id)];
+      });
+      var cache = sceSceneCache();
+      Object.keys(cache).forEach(function (cid) {
+        cache[cid] = (cache[cid] || []).filter(function (s) { return !sceneRowIds[Number(s.id)]; });
+      });
+      _sceState.blocks = (_sceState.blocks || []).filter(function (b) {
+        return !blockIds[Number(b.id)];
+      });
+      if (typeof renderSCETimeline === "function") renderSCETimeline();
+      if (typeof renderSCEInspector === "function") renderSCEInspector();
+    }
+
+    // Mirror of the removal: paint the restored rows NOW, the confirming
+    // reload comes when the writes settle.
+    function storySceRestoreLocal_(entry) {
+      var cache = sceSceneCache();
+      (entry.chapterSnaps || []).forEach(function (snap) {
+        var row = JSON.parse(JSON.stringify(snap));
+        delete row.scenes;
+        delete row.blocks;
+        if (!(_sceState.chapters || []).some(function (c) { return Number(c.id) === Number(row.id); })) {
+          _sceState.chapters = (_sceState.chapters || []).concat([row]);
+        }
+        cache[row.id] = (snap.scenes || []).map(function (sc) { return JSON.parse(JSON.stringify(sc)); });
+      });
+      (entry.sceneSnaps || []).forEach(function (snap) {
+        if (!snap.scene) return;
+        var sc = JSON.parse(JSON.stringify(snap.scene));
+        var cid = Number(sc.chapter_id);
+        cache[cid] = (cache[cid] || []).filter(function (s) { return Number(s.id) !== Number(sc.id); }).concat([sc]);
+      });
+      (entry.blocks || []).forEach(function (b) {
+        if (!(_sceState.blocks || []).some(function (x) { return Number(x.id) === Number(b.id); })) {
+          _sceState.blocks = (_sceState.blocks || []).concat([JSON.parse(JSON.stringify(b))]);
+        }
+      });
+      if (typeof renderSCETimeline === "function") renderSCETimeline();
+      if (typeof renderSCEInspector === "function") renderSCEInspector();
+    }
     // A chapter / scene / act leaves EVERY store at once or not at all:
     // outline node + draft prose + notes + fixes + SCE rows + the blocks
     // anchored to its scenes + plot beat references. The dialog names
@@ -1039,7 +1110,7 @@ var SCE_DEFAULT_LAYERS = [
       var loadPlot = (typeof plotThreadLoad_ === "function")
         ? plotThreadLoad_((typeof plotThreadScopeForProject_ === "function") ? plotThreadScopeForProject_((typeof getSelectedProject === "function") ? getSelectedProject() : null) : null)
         : Promise.resolve(null);
-      loadPlot.then(function () {
+      var proceed = function () {
         var plotRefs = [];
         var scope = (typeof plotThreadScopeForProject_ === "function")
           ? plotThreadScopeForProject_((typeof getSelectedProject === "function") ? getSelectedProject() : null)
@@ -1098,15 +1169,26 @@ var SCE_DEFAULT_LAYERS = [
         });
 
         // --- remove everything (best effort; the stash keeps it restorable) ---
+        // Paint the removal NOW; storySceRunWrites_ reloads (and repaints from
+        // server truth) only once the deletes have actually landed.
+        storySceRemoveLocal_(chapterSnaps, sceneSnaps, blocks);
+        var delOps = [];
         blocks.forEach(function (b) {
-          supabaseRunner.withSuccessHandler(function () {}).withFailureHandler(function () {}).sceDeleteBlock(b.id);
+          delOps.push(function (done) {
+            supabaseRunner.withSuccessHandler(done).withFailureHandler(done).sceDeleteBlock(b.id);
+          });
         });
         chapterSnaps.forEach(function (snap) {
-          supabaseRunner.withSuccessHandler(function () {}).withFailureHandler(function () {}).sceDeleteChapter(snap.id);
+          delOps.push(function (done) {
+            supabaseRunner.withSuccessHandler(done).withFailureHandler(done).sceDeleteChapter(snap.id);
+          });
         });
         sceneSnaps.forEach(function (snap) {
-          supabaseRunner.withSuccessHandler(function () {}).withFailureHandler(function () {}).sceDeleteScene(snap.scene.id);
+          delOps.push(function (done) {
+            supabaseRunner.withSuccessHandler(done).withFailureHandler(done).sceDeleteScene(snap.scene.id);
+          });
         });
+        storySceRunWrites_(delOps);
         if (chapterIds.length && typeof callAppsScriptJson === "function") {
           var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
           if (project && Number(project.project_id || 0)) {
@@ -1132,11 +1214,13 @@ var SCE_DEFAULT_LAYERS = [
         if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
         storyPlotRefsMutate_(chapterIds, null);
         if (typeof renderPlanOutline === "function") renderPlanOutline();
-        sceReloadAndRender();
         if (typeof swRenderPlot === "function") swRenderPlot();
         if (typeof pwRenderPlot === "function") pwRenderPlot();
         if (onDone) onDone();
-      });
+      };
+      // A failed plot-doc load must never silently kill the delete flow -
+      // proceed with or without the plot references.
+      loadPlot.then(proceed, proceed);
     }
 
     // Restore the whole bundle: outline subtree, prose, notes/fixes, SCE
@@ -1204,28 +1288,33 @@ var SCE_DEFAULT_LAYERS = [
       }
 
       // SCE rows back under their original ids (upsert), blocks likewise.
+      // Painted NOW, confirmed by the reload once the writes settle.
+      storySceRestoreLocal_(entry);
+      var restoreOps = [];
       (entry.chapterSnaps || []).forEach(function (snap) {
         var row = JSON.parse(JSON.stringify(snap));
         delete row.scenes;
         delete row.blocks;
-        sceWriteChapterRow(row);
+        restoreOps.push(function (done) { sceWriteChapterRow(row, done); });
         (snap.scenes || []).forEach(function (sc) {
-          sceWriteSceneRow(JSON.parse(JSON.stringify(sc)));
+          restoreOps.push(function (done) { sceWriteSceneRow(JSON.parse(JSON.stringify(sc)), done); });
         });
       });
       (entry.sceneSnaps || []).forEach(function (snap) {
-        if (snap.scene) sceWriteSceneRow(JSON.parse(JSON.stringify(snap.scene)));
+        if (snap.scene) restoreOps.push(function (done) { sceWriteSceneRow(JSON.parse(JSON.stringify(snap.scene)), done); });
       });
       (entry.blocks || []).forEach(function (b) {
-        supabaseRunner.withSuccessHandler(function () {}).withFailureHandler(function () {}).sceSaveBlock(JSON.stringify(b));
+        restoreOps.push(function (done) {
+          supabaseRunner.withSuccessHandler(done).withFailureHandler(done).sceSaveBlock(JSON.stringify(b));
+        });
       });
+      storySceRunWrites_(restoreOps);
 
       // Plot references back.
       storyPlotRefsMutate_([], entry.plotRefs || []);
       storyDeletedStashDrop_(entry.stamp);
 
       if (typeof renderPlanOutline === "function") renderPlanOutline();
-      sceReloadAndRender();
       if (typeof swRenderPlot === "function") swRenderPlot();
       if (typeof pwRenderPlot === "function") pwRenderPlot();
       if (onDone) onDone();
@@ -1298,13 +1387,19 @@ var SCE_DEFAULT_LAYERS = [
         sceneSnaps: [],
         blocks: JSON.parse(JSON.stringify(blocks))
       });
+      storySceRemoveLocal_(chapterSnaps, [], blocks);
+      var cleanOps = [];
       blocks.forEach(function (b) {
-        supabaseRunner.withSuccessHandler(function () {}).withFailureHandler(function () {}).sceDeleteBlock(b.id);
+        cleanOps.push(function (done) {
+          supabaseRunner.withSuccessHandler(done).withFailureHandler(done).sceDeleteBlock(b.id);
+        });
       });
       chapterSnaps.forEach(function (snap) {
-        supabaseRunner.withSuccessHandler(function () {}).withFailureHandler(function () {}).sceDeleteChapter(snap.id);
+        cleanOps.push(function (done) {
+          supabaseRunner.withSuccessHandler(done).withFailureHandler(done).sceDeleteChapter(snap.id);
+        });
       });
-      sceReloadAndRender();
+      storySceRunWrites_(cleanOps);
       if (onDone) onDone();
     }
 

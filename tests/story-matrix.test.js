@@ -938,17 +938,48 @@ const delFn = new Function(
   "renderPlanOutline", "sceReloadAndRender", "swRenderPlot", "pwRenderPlot",
   "localStorage", "sceWriteChapterRow", "sceWriteSceneRow",
   "sceOutlineChapters_", "alert",
+  "renderSCETimeline", "renderSCEInspector",
   extractFunction(coreSrc, "storyDeletedStashKey_") + "\n\n" +
   extractFunction(coreSrc, "storyDeletedStash_") + "\n\n" +
   extractFunction(coreSrc, "storyDeletedStashPush_") + "\n\n" +
   extractFunction(coreSrc, "storyDeletedStashDrop_") + "\n\n" +
   extractFunction(coreSrc, "storyPlotRefsMutate_") + "\n\n" +
   extractFunction(coreSrc, "sceChapterMatchKey_") + "\n\n" +
+  extractFunction(coreSrc, "storySceRunWrites_") + "\n\n" +
+  extractFunction(coreSrc, "storySceRemoveLocal_") + "\n\n" +
+  extractFunction(coreSrc, "storySceRestoreLocal_") + "\n\n" +
   extractFunction(coreSrc, "storyDeleteNode_") + "\n\n" +
   extractFunction(coreSrc, "storyCleanupOrphanRows_") + "\n\n" +
   extractFunction(coreSrc, "storyRestoreDeleted_") + "\n" +
   "return { storyDeleteNode_: storyDeleteNode_, storyCleanupOrphanRows_: storyCleanupOrphanRows_, storyRestoreDeleted_: storyRestoreDeleted_ };"
 );
+
+// A supabaseRunner fake that CAPTURES each op's settle callbacks, so tests
+// can prove the confirming reload waits for the server writes to land.
+function makeRunner(calls, sceOps) {
+  function chain() {
+    const c = {
+      ok: null, err: null,
+      withSuccessHandler: function (h) { c.ok = h; return c; },
+      withFailureHandler: function (h) { c.err = h; return c; },
+      sceDeleteBlock: (id) => { calls.push("block:" + id); sceOps.push(c); },
+      sceDeleteChapter: (id) => { calls.push("chapter:" + id); sceOps.push(c); },
+      sceDeleteScene: (id) => { calls.push("scene:" + id); sceOps.push(c); },
+      sceSaveBlock: (j) => { calls.push("saveblock:" + JSON.parse(j).id); sceOps.push(c); },
+      sceSaveChapter: (j) => { calls.push("savechapter:" + JSON.parse(j).id); sceOps.push(c); },
+      sceSaveScene: (j) => { calls.push("savescene:" + JSON.parse(j).id); sceOps.push(c); }
+    };
+    return c;
+  }
+  return {
+    withSuccessHandler: function (h) { const c = chain(); c.ok = h; return c; },
+    withFailureHandler: function (h) { const c = chain(); c.err = h; return c; }
+  };
+}
+
+function flushSceOps(sceOps) {
+  sceOps.splice(0).forEach((c) => { if (typeof c.ok === "function") c.ok(); });
+}
 
 function makeDeleteWorld(confirmResult, opts) {
   opts = opts || {};
@@ -963,7 +994,11 @@ function makeDeleteWorld(confirmResult, opts) {
   const plotData = { rows: [{ id: "r1", chapter: "k1", label: "Entry point" }], rowsByScope: {} };
   const store = {};
   const calls = [];
+  const sceOps = [];
   let confirmMsg = "";
+  const plotLoad = opts.plotLoadFails
+    ? () => ({ then: function (res, rej) { rej(new Error("no plot doc")); return this; } })
+    : () => ({ then: function (res) { res(null); return this; } });
   const api = delFn(
     { writingWorkspace: {
       segments: [{ key: "k1", title: "The Storm", text: "PROSE", wordCount: 2, sortOrder: 1 }],
@@ -985,18 +1020,9 @@ function makeDeleteWorld(confirmResult, opts) {
     },
     (id) => ({ scene: { id: Number(id) }, blocks: [] }),
     (msg) => { confirmMsg = msg; return confirmResult; },
-    {
-      withSuccessHandler: function () { return this; },
-      withFailureHandler: function () { return this; },
-      sceDeleteBlock: (id) => calls.push("block:" + id),
-      sceDeleteChapter: (id) => calls.push("chapter:" + id),
-      sceDeleteScene: (id) => calls.push("scene:" + id),
-      sceSaveBlock: (j) => calls.push("saveblock:" + JSON.parse(j).id),
-      sceSaveChapter: (j) => calls.push("savechapter:" + JSON.parse(j).id),
-      sceSaveScene: (j) => calls.push("savescene:" + JSON.parse(j).id)
-    },
+    makeRunner(calls, sceOps),
     (fn, args) => { calls.push("sections:" + args[1]); return { catch: function () {} }; },
-    () => ({ then: function (res) { res(null); return this; } }),
+    plotLoad,
     () => plotData,
     () => ({ projectId: 7 }),
     (scope, mutator) => { mutator(plotData); return { then: function () { return this; } }; },
@@ -1008,12 +1034,14 @@ function makeDeleteWorld(confirmResult, opts) {
     () => {},
     () => {},
     { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } },
-    (row) => calls.push("sceWriteChapterRow:" + row.id),
-    (row) => calls.push("sceWriteSceneRow:" + row.id),
+    (row, cb) => { calls.push("sceWriteChapterRow:" + row.id); if (cb) sceOps.push({ ok: cb }); },
+    (row, cb) => { calls.push("sceWriteSceneRow:" + row.id); if (cb) sceOps.push({ ok: cb }); },
     () => (delOutline.acts[0] || {}).children || [],
-    () => {}
+    () => {},
+    () => calls.push("paintSCE"),
+    () => calls.push("paintSCE")
   );
-  return { api, delOutline, delState, delCache, plotData, store, calls, getConfirmMsg: () => confirmMsg };
+  return { api, delOutline, delState, delCache, plotData, store, calls, getConfirmMsg: () => confirmMsg, flushSce: () => flushSceOps(sceOps) };
 }
 
 let wDel = makeDeleteWorld(false);
@@ -1049,6 +1077,8 @@ log("restore brings back the subtree, prose and rows (ids preserved)",
   wDel.calls.indexOf("sceWriteChapterRow:1") !== -1 &&
   wDel.calls.indexOf("sceWriteSceneRow:5") !== -1 &&
   JSON.parse(wDel.store["story_deleted_7"] || "[]").length === 0);
+log("restore paints instantly too (its reload waits for the writes)",
+  wDel.delState.chapters.length === 1 && wDel.calls.indexOf("renderSCE") === -1);
 log("restore returns the plot references too",
   wDel.plotData.rows[0].chapter === "k1");
 log("Plan and the Story tab route the SAME delete flow",
@@ -1091,6 +1121,8 @@ function makeCleanupWorld(confirmResult) {
   const clCache = { "2": [{ id: 90, chapter_id: 2, title: "G", sort_order: 1 }] };
   const store = {};
   const calls = [];
+  const sceOps = [];
+  const plotLoad = () => ({ then: function (res) { res(null); return this; } });
   let confirmMsg = "";
   const api = delFn(
     { writingWorkspace: { segments: [], chapterNotes: {}, chapterFixes: {} } },
@@ -1107,18 +1139,9 @@ function makeCleanupWorld(confirmResult) {
     },
     (id) => ({ scene: { id: Number(id) }, blocks: [] }),
     (msg) => { confirmMsg = msg; return confirmResult; },
-    {
-      withSuccessHandler: function () { return this; },
-      withFailureHandler: function () { return this; },
-      sceDeleteBlock: (id) => calls.push("block:" + id),
-      sceDeleteChapter: (id) => calls.push("chapter:" + id),
-      sceDeleteScene: (id) => calls.push("scene:" + id),
-      sceSaveBlock: (j) => calls.push("saveblock:" + JSON.parse(j).id),
-      sceSaveChapter: (j) => calls.push("savechapter:" + JSON.parse(j).id),
-      sceSaveScene: (j) => calls.push("savescene:" + JSON.parse(j).id)
-    },
+    makeRunner(calls, sceOps),
     (fn, args) => { calls.push("sections:" + args[1]); return { catch: function () {} }; },
-    () => ({ then: function (res) { res(null); return this; } }),
+    plotLoad,
     () => ({ rows: [], rowsByScope: {} }),
     () => ({ projectId: 7 }),
     (scope, mutator) => { mutator({ rows: [], rowsByScope: {} }); return { then: function () { return this; } }; },
@@ -1130,12 +1153,14 @@ function makeCleanupWorld(confirmResult) {
     () => {},
     () => {},
     { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } },
-    (row) => calls.push("sceWriteChapterRow:" + row.id),
-    (row) => calls.push("sceWriteSceneRow:" + row.id),
+    (row, cb) => { calls.push("sceWriteChapterRow:" + row.id); if (cb) sceOps.push({ ok: cb }); },
+    (row, cb) => { calls.push("sceWriteSceneRow:" + row.id); if (cb) sceOps.push({ ok: cb }); },
     () => clOutline.acts[0].children || [],
-    () => {}
+    () => {},
+    () => calls.push("paintSCE"),
+    () => calls.push("paintSCE")
   );
-  return { api, clOutline, clState, store, calls, getConfirmMsg: () => confirmMsg };
+  return { api, clOutline, clState, store, calls, getConfirmMsg: () => confirmMsg, flushSce: () => flushSceOps(sceOps) };
 }
 
 let wCl = makeCleanupWorld(false);
@@ -1169,6 +1194,23 @@ log("the key-column probes never cache a failure (a pre-migration tab self-heals
 log("the integrity sweep is wired to Clean Orphans (writing sections + Story rows)",
   /cleanupOrphanedSections\(\);[\s\S]{0,200}?storyCleanupOrphanRows_\(\);/.test(
     fs.readFileSync(path.join(ROOT, "scripts", "bind-events.html"), "utf8")));
+
+// --- the one-behind lag: paint NOW, confirming reload after the writes land ---
+wDel = makeDeleteWorld(true);
+wDel.api.storyDeleteNode_("k1");
+log("the timeline paints the removal instantly (never one delete behind)",
+  wDel.delState.chapters.length === 0 && wDel.delCache["1"].length === 0 &&
+  wDel.delState.blocks.length === 0 && wDel.calls.indexOf("paintSCE") !== -1);
+log("the confirming reload waits for the server deletes to settle",
+  wDel.calls.indexOf("renderSCE") === -1);
+wDel.flushSce();
+log("...and repaints from server truth once they land",
+  wDel.calls.indexOf("renderSCE") !== -1);
+
+const wPlotFail = makeDeleteWorld(true, { plotLoadFails: true });
+wPlotFail.api.storyDeleteNode_("k1");
+log("a failed plot-doc load can no longer silently kill the delete",
+  wPlotFail.calls.indexOf("chapter:1") !== -1 && wPlotFail.delOutline.acts[0].children.length === 0);
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
