@@ -428,6 +428,39 @@
       return "";
     }
 
+    // The shared POV control (Phase F): ONE chip markup for the Plan card,
+    // the Writing scene card and the Story scene inspector - all three open
+    // the same POV popup.
+    function storyPovPillsHtml_(scene, characters) {
+      var povPills = [];
+      var scenePovType = scenePovType_(scene);
+      if (scenePovType) povPills.push("<span class='scene-card-pill'>" + escapeHtml(scenePovType) + "</span>");
+      var cid = String(scene.povCharacterId || "");
+      if (cid) {
+        var povCharName = "";
+        var povCharColor = "";
+        if (cid === "narrator") {
+          povCharName = "Narrator";
+          povCharColor = "#64748b";
+        } else {
+          var match = (characters || []).find(function (c) { return String(c.id || "") === cid; });
+          if (match) {
+            povCharName = String(match.name || "").trim();
+            povCharColor = String(match.color || "").trim();
+          }
+        }
+        if (povCharName) {
+          povPills.push(codexChipHtml_({ type: "characters", id: cid, name: povCharName, color: povCharColor, cls: "codex-chip scene-card-chip" }));
+        }
+      }
+      return povPills.join("");
+    }
+
+    function storyPovChipHtml_(scene, characters) {
+      return "<span class='plan-scene-pov-chip' data-scene-id='" + escapeHtml(String(scene.id || "")) + "'>" +
+        storyPovPillsHtml_(scene, characters) + "<span class='plan-scene-pov-arrow'>&#9660;</span></span>";
+    }
+
     function storyUnifiedSceneCardHtml_(scene, sIdx, ctx) {
       ctx = ctx || {};
       var characters = ctx.characters || [];
@@ -442,28 +475,7 @@
       }
 
       // Header: SCENE n, the glance excerpt and the shared POV control.
-      var povPills = [];
-      var scenePovType = scenePovType_(scene);
-      if (scenePovType) povPills.push("<span class='scene-card-pill'>" + escapeHtml(scenePovType) + "</span>");
-      var cid = String(scene.povCharacterId || "");
-      if (cid) {
-        var povCharName = "";
-        var povCharColor = "";
-        if (cid === "narrator") {
-          povCharName = "Narrator";
-          povCharColor = "#64748b";
-        } else {
-          var match = characters.find(function (c) { return String(c.id || "") === cid; });
-          if (match) {
-            povCharName = String(match.name || "").trim();
-            povCharColor = String(match.color || "").trim();
-          }
-        }
-        if (povCharName) {
-          povPills.push(codexChipHtml_({ type: "characters", id: cid, name: povCharName, color: povCharColor, cls: "codex-chip scene-card-chip" }));
-        }
-      }
-      var povChip = "<span class='plan-scene-pov-chip' data-scene-id='" + sid + "'>" + povPills.join("") + "<span class='plan-scene-pov-arrow'>&#9660;</span></span>";
+      var povChip = storyPovChipHtml_(scene, characters);
       var glance = storyExcerptHtml_(scene.text || "", 2);
       parts.push("<div class='scene-card-head'>" +
         "<span class='scene-card-num'>SCENE " + (sIdx + 1) + "</span>" +
@@ -1142,8 +1154,10 @@
             el.style.background = el === typeEl ? "#3b82f6" : "#0f1729";
             el.style.color = el === typeEl ? "#fff" : "#94a3b8";
           });
-          // One shared POV control: the Writing scene cards refresh too.
+          // One shared POV control: the Writing scene cards and the Story
+          // scene panel refresh too.
           if (typeof renderWritingWorkspaceInspector === "function") renderWritingWorkspaceInspector(getSelectedProject());
+          if (typeof sceRefreshInspectorSceneIfOpen_ === "function") sceRefreshInspectorSceneIfOpen_();
           return;
         }
         var charEl = e.target.closest("[data-pov-char]");
@@ -1153,6 +1167,7 @@
           closePlanScenePovPopup();
           renderPlanOutline();
           if (typeof renderWritingWorkspaceInspector === "function") renderWritingWorkspaceInspector(getSelectedProject());
+          if (typeof sceRefreshInspectorSceneIfOpen_ === "function") sceRefreshInspectorSceneIfOpen_();
           return;
         }
       });

@@ -252,6 +252,22 @@
       content.innerHTML = "<div class='sce-inspector-empty'>Select a state, block or asset to edit</div>";
     }
 
+    // Phase F3: the shared POV popup refreshes whatever view it was opened
+    // from. The scene panel is not part of renderSCEInspector's selection
+    // routing - track it and re-render it in place while it is open.
+    function sceRefreshInspectorSceneIfOpen_() {
+      var rowId = Number(_sceState.inspectorSceneRowId || 0);
+      var content = document.getElementById("sceInspectorContent");
+      if (!rowId || !content || !content.querySelector("#sceSceneSave")) return;
+      var row = null, rowChapterId = null;
+      (_sceState.chapters || []).forEach(function (c) {
+        (sceSceneCache()[c.id] || []).forEach(function (s) {
+          if (Number(s.id) === rowId) { row = s; rowChapterId = c.id; }
+        });
+      });
+      if (row) renderSCEInspectorScene(row, rowChapterId);
+    }
+
     // The spine layer helpers (sceFindSpineLayer / sceEnsureSpineLayer) and the
     // spine layer name live in sce-core.html now: the spine renders as a pinned
     // timeline column, so it is layout infrastructure rather than inspector
@@ -1119,6 +1135,29 @@
       html += "<select id='sceSceneLink' class='sce-inspector-select'>" + sceSceneLinkOptionsHtml_(scene, sceneChapter) + "</select>";
       html += "</div>";
 
+      // Phase F3: both views show BOTH field sets. Plan fields (POV, target,
+      // purpose, plot function, scene details) live on the plan scene node -
+      // their ONE home - and edit through updatePlanSceneField. Unlinked
+      // rows have no plan scene: say so instead of faking empty fields.
+      var planScene = (scene.scene_key && typeof findPlanNodeById === "function" && typeof getPlanOutline === "function")
+        ? findPlanNodeById(getPlanOutline(), String(scene.scene_key))
+        : null;
+      html += "<div class='sce-inspector-section'>";
+      html += "<label class='sce-inspector-label'>Plan Fields</label>";
+      if (planScene) {
+        var planChars = (typeof getCodexEntitiesForType_ === "function" && typeof getSelectedProject === "function")
+          ? getCodexEntitiesForType_(Number((getSelectedProject() || {}).series_id || 0), "characters")
+          : [];
+        html += "<div class='sce-scene-pov-row'>" + (typeof storyPovChipHtml_ === "function" ? storyPovChipHtml_(planScene, planChars) : "") + "</div>";
+        html += "<input id='scePlanTarget' type='text' class='sce-inspector-input' data-plan-field='targetWordCount' placeholder='Target word count' value='" + escapeHtml(String(planScene.targetWordCount || "")) + "' />";
+        html += "<input id='scePlanPurpose' type='text' class='sce-inspector-input' data-plan-field='purpose' placeholder='What is this scene for?' value='" + escapeHtml(String(planScene.purpose || "")) + "' />";
+        html += "<input id='scePlanPlot' type='text' class='sce-inspector-input' data-plan-field='mainPlotFunction' placeholder='Plot function' value='" + escapeHtml(String(planScene.mainPlotFunction || "")) + "' />";
+        html += "<textarea id='scePlanDetails' class='sce-inspector-textarea' rows='2' data-plan-field='text' placeholder='Write scene details here...'>" + escapeHtml(String(planScene.text || "")) + "</textarea>";
+      } else {
+        html += "<div class='sce-inspector-hint'>Link this row to a Plan / Writing scene above to edit plan fields (POV, target, purpose, plot, details).</div>";
+      }
+      html += "</div>";
+
       html += "<div class='sce-inspector-section'>";
       html += "<label class='sce-inspector-label'>Notes</label>";
       html += "<textarea id='sceSceneNotes' class='sce-inspector-textarea' rows='2' placeholder='Notes for this scene...'>" + escapeHtml(scene.notes || "") + "</textarea>";
@@ -1150,6 +1189,29 @@
       html += "</div>";
 
       content.innerHTML = html;
+
+      _sceState.inspectorSceneRowId = Number(scene.id);
+
+      // Phase F3: plan fields edit their ONE home on change (the Save button
+      // below saves this ROW's construction fields only).
+      Array.prototype.forEach.call(content.querySelectorAll("[data-plan-field]"), function (inputEl) {
+        inputEl.addEventListener("change", function () {
+          if (!scene.scene_key || typeof updatePlanSceneField !== "function") return;
+          var field = inputEl.getAttribute("data-plan-field");
+          var value = inputEl.value;
+          if (field === "targetWordCount") value = Number(String(value).replace(/[^\d]/g, "")) || 0;
+          updatePlanSceneField(String(scene.scene_key), field, value);
+          if (typeof renderPlanOutline === "function") renderPlanOutline();
+        });
+      });
+
+      // The shared POV control (same popup as the Plan and Writing cards).
+      var povChipEl = content.querySelector(".plan-scene-pov-chip");
+      if (povChipEl) {
+        povChipEl.addEventListener("click", function () {
+          if (typeof openPlanScenePovPopup === "function") openPlanScenePovPopup(String(scene.scene_key), povChipEl);
+        });
+      }
 
       // Wire back button
       var backBtn = document.getElementById("sceSceneBack");

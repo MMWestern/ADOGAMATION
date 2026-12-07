@@ -1249,6 +1249,8 @@ const cardFn = new Function(
   extractFunction(viewModelsSrc, "codexChipHtml_") + "\n\n" +
   extractFunction(planSrc2, "storyExcerptHtml_") + "\n\n" +
   extractFunction(planSrc2, "scenePovType_") + "\n\n" +
+  extractFunction(planSrc2, "storyPovPillsHtml_") + "\n\n" +
+  extractFunction(planSrc2, "storyPovChipHtml_") + "\n\n" +
   extractFunction(coreSrc, "storySceneRowForSceneKey_") + "\n\n" +
   extractFunction(planSrc2, "storyUnifiedSceneCardHtml_") + "\n" +
   "return storyUnifiedSceneCardHtml_;"
@@ -1354,6 +1356,30 @@ const renderBounded = () => { renders++; if (renders < 5) ensurePending(renderBo
 ensurePending(renderBounded);
 log("the row load kicks once and the re-render bottoms out (exactly one pass)",
   loads === 1 && renders === 1 && stPending.rowsLoaded === true);
+
+// --- Phase F3: the Story scene inspector shows both field sets too ---
+console.log("\n== Phase F3: scene inspector = both field sets ==");
+const inspectorPlanSection = inspector.slice(
+  inspector.indexOf("function renderSCEInspectorScene("),
+  inspector.indexOf("function saveSCEChapter("));
+log("the Story scene inspector shows the PLAN fields (POV, target, purpose, plot, details)",
+  /data-plan-field='targetWordCount'/.test(inspectorPlanSection) &&
+  /data-plan-field='purpose'/.test(inspectorPlanSection) &&
+  /data-plan-field='mainPlotFunction'/.test(inspectorPlanSection) &&
+  /data-plan-field='text'/.test(inspectorPlanSection) &&
+  /storyPovChipHtml_\(planScene, planChars\)/.test(inspectorPlanSection) &&
+  /sceSceneBefore/.test(inspectorPlanSection) && /sceSceneWhat/.test(inspectorPlanSection));
+log("plan-field edits go through updatePlanSceneField (their ONE home), not the row save",
+  /updatePlanSceneField\(String\(scene\.scene_key\), field, value\)/.test(inspectorPlanSection) &&
+  /querySelectorAll\("\[data-plan-field\]"\)/.test(inspectorPlanSection));
+log("unlinked legacy rows say so instead of faking empty plan fields",
+  /Link this row to a Plan \/ Writing scene/.test(inspectorPlanSection) &&
+  /\} else \{\s*html \+= "<div class='sce-inspector-hint'>/.test(inspectorPlanSection));
+log("all three views share ONE POV control (same popup, all views refresh)",
+  /openPlanScenePovPopup\(String\(scene\.scene_key\), povChipEl\)/.test(inspectorPlanSection) &&
+  /sceRefreshInspectorSceneIfOpen_\(\);/.test(planSrc2) &&
+  /function sceRefreshInspectorSceneIfOpen_\(\)/.test(inspector) &&
+  /renderSCEInspectorScene\(row, rowChapterId\)/.test(inspector));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
