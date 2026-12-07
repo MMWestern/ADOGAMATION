@@ -975,7 +975,7 @@ const delFn = new Function(
   "sceSnapshotChapter", "sceSnapshotScene", "confirm", "supabaseRunner", "callAppsScriptJson",
   "plotThreadLoad_", "plotThreadData", "plotThreadScopeForProject_", "plotThreadRegistry_",
   "renumberOutlineChapters", "syncOutlineToSegments", "schedulePlanOutlineSave",
-  "renderPlanOutline", "sceReloadAndRender", "swRenderPlot", "pwRenderPlot",
+  "renderPlanOutline", "sceReloadAndRender", "sceRenderPlot",
   "localStorage", "sceWriteChapterRow", "sceWriteSceneRow",
   "sceOutlineChapters_", "alert",
   "renderSCETimeline", "renderSCEInspector",
@@ -1071,8 +1071,7 @@ function makeDeleteWorld(confirmResult, opts) {
     () => { calls.push("save"); },
     () => { calls.push("renderPlan"); },
     () => { calls.push("renderSCE"); },
-    () => {},
-    () => {},
+    () => { calls.push("renderPlot"); },
     { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } },
     (row, cb) => { calls.push("sceWriteChapterRow:" + row.id); if (cb) sceOps.push({ ok: cb }); },
     (row, cb) => { calls.push("sceWriteSceneRow:" + row.id); if (cb) sceOps.push({ ok: cb }); },
@@ -1190,8 +1189,7 @@ function makeCleanupWorld(confirmResult) {
     () => { calls.push("save"); },
     () => { calls.push("renderPlan"); },
     () => { calls.push("renderSCE"); },
-    () => {},
-    () => {},
+    () => { calls.push("renderPlot"); },
     { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } },
     (row, cb) => { calls.push("sceWriteChapterRow:" + row.id); if (cb) sceOps.push({ ok: cb }); },
     (row, cb) => { calls.push("sceWriteSceneRow:" + row.id); if (cb) sceOps.push({ ok: cb }); },
@@ -1545,6 +1543,26 @@ log("book view adds the plot point to that book's rows only",
 log("the Plot toolbar carries the extra-rows path",
   /plotWireAddPointButton\(_sceState, sceRenderPlot, "scePlotAddPoint"\)/.test(clientSrc) &&
   /id="scePlotAddPoint"/.test(indexSrc));
+
+// --- Phase D3: the Workspace Plot tabs are retired ---
+console.log("\n== Phase D3: workspace plot tabs retired ==");
+log("the workspace Plot tabs are gone (their grids live in the Story section)",
+  indexSrc.indexOf('data-sw-tab="plot"') === -1 && indexSrc.indexOf('data-pw-tab="plot"') === -1 &&
+  indexSrc.indexOf("swPlotGrid") === -1 && indexSrc.indexOf("pwPlotGrid") === -1);
+log("the workspace plot renderers are retired",
+  !/function swRenderPlot\(/.test(clientSrc) && !/function pwRenderPlot\(/.test(clientSrc) &&
+  !/function swPlotBooks\(/.test(clientSrc));
+log("live re-renders route to the Story plot (delete, restore, mode switch)",
+  !/swRenderPlot\(\);/.test(coreSrc) && !/pwRenderPlot\(\);/.test(coreSrc) &&
+  (coreSrc.match(/typeof sceRenderPlot === "function"\) sceRenderPlot\(\);/g) || []).length === 3);
+log("existing grids render as-is (same documents, same engine)",
+  /function renderPlotGrid\(host, data, opts\)/.test(clientSrc) &&
+  /series_plot_grid/.test(clientSrc) && /project_plot_grid/.test(clientSrc) &&
+  /savePlotGridJsonFromClient/.test(clientSrc) && /function plotGridLoad\(/.test(clientSrc));
+const wPlot = makeDeleteWorld(true);
+wPlot.api.storyDeleteNode_("k1");
+log("a Story delete refreshes the Story plot (the one live grid)",
+  wPlot.calls.indexOf("renderPlot") !== -1);
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");

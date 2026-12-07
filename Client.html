@@ -11269,7 +11269,6 @@ var notes = result.notes || [];
       });
       if (_swState.tab === "overview") swRenderOverview();
       else if (_swState.tab === "documents") swSelectDoc(_swState.docKey);
-      else if (_swState.tab === "plot") swRenderPlot();
       else if (_swState.tab === "ideas") swRenderIdeas();
       else if (_swState.tab === "books") swRenderBooks();
     }
@@ -11825,7 +11824,6 @@ var notes = result.notes || [];
       });
       if (_pwState.tab === "overview") pwRenderOverview();
       else if (_pwState.tab === "documents") pwSelectDoc(_pwState.docKey);
-      else if (_pwState.tab === "plot") pwRenderPlot();
       else if (_pwState.tab === "ideas") pwRenderIdeas();
       else if (_pwState.tab === "series") pwRenderSeries();
     }
@@ -13775,120 +13773,9 @@ var notes = result.notes || [];
     }
 
     // --- Series Workspace plot tab: one block per book ---
-    function swPlotBooks() {
-      return getProjectsForSeries(_swState.seriesName).map(function (b) {
-        return {
-          key: Number(b.rowNumber),
-          label: "BOOK " + (homeBookNumber(b) || "?") + " \u00b7 " + (b.title || "Untitled")
-        };
-      });
-    }
-
-    function swRenderPlot() {
-      var host = document.getElementById("swPlotGrid");
-      if (!host) return;
-      var statusEl = document.getElementById("swPlotStatus");
-      if (!_swState.plotCtx || _swState.plotCtx.scope.seriesId !== _swState.seriesId) {
-        _swState.plotCtx = { scope: { seriesId: _swState.seriesId }, data: null, timer: null, statusEl: statusEl };
-        _swState.plotView = null;
-      }
-      var swBooks = swPlotBooks();
-      if (_swState.plotView != null && !swBooks.some(function (b) { return String(b.key) === String(_swState.plotView); })) _swState.plotView = null;
-      var ctx = _swState.plotCtx;
-      ctx.statusEl = statusEl;
-      var render = function () {
-        renderPlotGrid(host, ctx.data, {
-          seriesId: _swState.seriesId,
-          books: swBooks,
-          activeBook: _swState.plotView != null ? String(_swState.plotView) : null,
-          viewSwitcher: true,
-          onViewChange: function (v) {
-            _swState.plotView = v === "" ? null : String(v);
-            render();
-          },
-          onChange: function (isStructural) {
-            schedulePlotGridSave(ctx);
-            if (isStructural) plotFlipRender(host, render);
-          }
-        });
-      };
-      plotWireAllColButtons(_swState, swRenderPlot, "swPlotAddSeriesCol", "swPlotAddSubCol");
-      plotWireResetButton(_swState, swRenderPlot, "swPlotReset");
-      if (ctx.data) { render(); return; }
-      // Fresh load: drop any stale grid first so it can't be edited mid-load.
-      host.innerHTML = "";
-      host._plotCtx = null;
-      if (statusEl) statusEl.textContent = "Loading\u2026";
-      plotGridLoad(ctx.scope).then(function (data) {
-        if (_swState.plotCtx !== ctx) return; // swapped away while loading
-        ctx.data = data;
-        render();
-        if (statusEl) statusEl.textContent = "";
-      });
-    }
-
-    // --- Project Workspace plot tab (book mode): just this book's block ---
-    function pwRenderPlot() {
-      var host = document.getElementById("pwPlotGrid");
-      if (!host) return;
-      var statusEl = document.getElementById("pwPlotStatus");
-      var p = _pwState.project || {};
-      var scope = Number(p.series_id || 0) ? { seriesId: Number(p.series_id) } : { projectId: Number(p.rowNumber) };
-      var scopeKey = (scope.seriesId ? "s" + scope.seriesId : "p" + scope.projectId);
-      if (!_pwState.plotCtx || _pwState.plotCtx.scopeKey !== scopeKey) {
-        _pwState.plotCtx = { scope: scope, scopeKey: scopeKey, data: null, timer: null, statusEl: statusEl };
-        _pwState.plotView = String(p.rowNumber);
-      }
-      var pwBooks = [{
-        key: Number(p.rowNumber),
-        label: "BOOK " + (homeBookNumber(p) || "?") + " \u00b7 " + (p.title || "This book")
-      }];
-      if (Number(p.series_id || 0)) {
-        pwBooks = getProjectsForSeries(p.series).map(function (b) {
-          return {
-            key: Number(b.rowNumber),
-            label: "BOOK " + (homeBookNumber(b) || "?") + " \u00b7 " + (b.title || "Untitled")
-          };
-        });
-      }
-      if (_pwState.plotView == null) _pwState.plotView = String(p.rowNumber);
-      if (!pwBooks.some(function (b) { return String(b.key) === String(_pwState.plotView); })) _pwState.plotView = String(p.rowNumber);
-      var ctx = _pwState.plotCtx;
-      ctx.statusEl = statusEl;
-      var render = function () {
-        renderPlotGrid(host, ctx.data, {
-          seriesId: Number(p.series_id || 0),
-          books: pwBooks,
-          activeBook: _pwState.plotView != null ? String(_pwState.plotView) : null,
-          viewSwitcher: true,
-          onViewChange: function (v) {
-            _pwState.plotView = v === "" ? null : String(v);
-            render();
-          },
-          onChange: function (isStructural) {
-            schedulePlotGridSave(ctx);
-            if (isStructural) plotFlipRender(host, render);
-          }
-        });
-      };
-      plotWireAllColButtons(_pwState, pwRenderPlot, "pwPlotAddSeriesCol", "pwPlotAddSubCol");
-      plotWireResetButton(_pwState, pwRenderPlot, "pwPlotReset");
-      if (ctx.data) { render(); return; }
-      // Fresh load: drop any stale grid first so it can't be edited mid-load.
-      host.innerHTML = "";
-      host._plotCtx = null;
-      if (statusEl) statusEl.textContent = "Loading\u2026";
-      plotGridLoad(ctx.scope).then(function (data) {
-        if (_pwState.plotCtx !== ctx) return; // swapped away while loading
-        ctx.data = data;
-        render();
-        if (statusEl) statusEl.textContent = "";
-      });
-    }
-
-    // --- Phase D: Plot is a MODE of the Story section (Timeline | Plot
-    // toggle) - the Workspace Plot tabs are retired. Same renderer, same
-    // documents: existing grids render as-is, never rewritten.
+    // Phase D: the Workspace Plot tabs are retired - the plot grid lives in
+    // the Story section (Timeline | Plot toggle), one sceRenderPlot() on the
+    // same documents. Existing grids render as-is there.
     function sceRenderPlot() {
       var host = document.getElementById("scePlotGrid");
       if (!host) return;
