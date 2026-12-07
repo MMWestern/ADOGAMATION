@@ -12737,30 +12737,11 @@ var notes = result.notes || [];
     function plotOpenThreadCodexPage(ctx, colId) {
       var col = plotGridFindCol(ctx.data, colId);
       if (!col || !col.codexId) return;
+      // Phase F4: the thread chip opens the ONE entity card through the same
+      // path as every other chip.
       var seriesId = Number((ctx.opts && ctx.opts.seriesId) || 0);
-      if (!seriesId || typeof getCodexEntitiesForType_ !== "function") return;
-      var ent = null;
-      var typeKey = String(col.codexType || "subplots");
-      [typeKey, "subplots", "characters"].forEach(function (t) {
-        if (ent) return;
-        ent = (getCodexEntitiesForType_(seriesId, t) || []).find(function (e) {
-          return Number(e.id || 0) === Number(col.codexId);
-        }) || null;
-      });
-      if (!ent || typeof showCodexEntityDetail !== "function") {
-        if (typeof setStatus === "function") setStatus("The linked codex page was not found in this series.", "warn");
-        return;
-      }
-      if (typeof switchHubTab === "function") switchHubTab("studio");
-      if (typeof switchMainTab === "function") switchMainTab("codex");
-      var open = function () {
-        try { showCodexEntityDetail(ent, typeKey); } catch (e) {}
-      };
-      if (typeof loadSeriesKnowledgeForSelectedProject === "function") {
-        loadSeriesKnowledgeForSelectedProject(false).then(open, open);
-      } else {
-        open();
-      }
+      if (typeof codexOpenEntityRef_ === "function" && codexOpenEntityRef_(String(col.codexType || "subplots"), col.codexId, seriesId)) return;
+      if (typeof setStatus === "function") setStatus("The linked codex page was not found in this series.", "warn");
     }
 
     // --- Plot row <-> chapter binding (Story Matrix Phase 3) ---

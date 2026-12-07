@@ -324,3 +324,41 @@
       html += ">" + (opts.labelHtml != null ? String(opts.labelHtml) : escapeHtml(String(opts.name || ""))) + (opts.suffixHtml || "") + "</span>";
       return html;
     }
+
+    // Phase F4: ONE entity card wherever an entity is referenced. Every codex
+    // chip click in the app routes through HERE - the reference is resolved to
+    // its entity and opened in the one card (showCodexEntityDetail) on the
+    // Codex page. Group keys ("characters") normalize to entity type keys
+    // ("character") for the card. Returns false when the reference cannot be
+    // resolved, so callers can report it instead of failing silently.
+    function codexOpenEntityRef_(type, id, seriesId) {
+      var entityId = Number(id || 0);
+      if (!entityId) return false;
+      var rawType = String(type || "").trim();
+      var typeKey = CODEX_GROUP_TO_TYPE_KEY[rawType] || rawType;
+      var sid = Number(seriesId || 0);
+      if (!sid) {
+        var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+        sid = Number(project && project.series_id || 0);
+      }
+      if (!sid || typeof getCodexEntitiesForType_ !== "function") return false;
+      var ent = null;
+      [typeKey, rawType, "subplots", "characters"].forEach(function (t) {
+        if (ent || !t) return;
+        ent = (getCodexEntitiesForType_(sid, t) || []).find(function (e) {
+          return Number(e.id || 0) === entityId;
+        }) || null;
+      });
+      if (!ent || typeof showCodexEntityDetail !== "function") return false;
+      if (typeof switchHubTab === "function") switchHubTab("studio");
+      if (typeof switchMainTab === "function") switchMainTab("codex");
+      var open = function () {
+        try { showCodexEntityDetail(ent, typeKey); } catch (e) {}
+      };
+      if (typeof loadSeriesKnowledgeForSelectedProject === "function") {
+        loadSeriesKnowledgeForSelectedProject(false).then(open, open);
+      } else {
+        open();
+      }
+      return true;
+    }

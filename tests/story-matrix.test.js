@@ -1381,6 +1381,45 @@ log("all three views share ONE POV control (same popup, all views refresh)",
   /function sceRefreshInspectorSceneIfOpen_\(\)/.test(inspector) &&
   /renderSCEInspectorScene\(row, rowChapterId\)/.test(inspector));
 
+// --- Phase F4: one entity card behind every chip ---
+console.log("\n== Phase F4: one entity card ==");
+const openFn = new Function(
+  "getSelectedProject", "getCodexEntitiesForType_", "showCodexEntityDetail",
+  "switchHubTab", "switchMainTab", "loadSeriesKnowledgeForSelectedProject",
+  extractVar(viewModelsSrc, "CODEX_GROUP_TO_TYPE_KEY") + "\n\n" +
+  extractFunction(viewModelsSrc, "codexOpenEntityRef_") + "\n" +
+  "return codexOpenEntityRef_;"
+);
+const openCalls = [];
+const openRef = openFn(
+  () => ({ project_id: 7, series_id: 3 }),
+  (sid, key) => (key === "character" || key === "characters" ? [{ id: 12, name: "Kael" }] : []),
+  (ent, typeKey) => openCalls.push("card:" + ent.id + ":" + typeKey),
+  (t) => openCalls.push("hub:" + t),
+  (t) => openCalls.push("tab:" + t),
+  null
+);
+log("a chip ref opens the ONE entity card (group key normalized for the card)",
+  openRef("characters", 12) === true &&
+  openCalls.indexOf("card:12:character") !== -1 &&
+  openCalls.indexOf("hub:studio") !== -1 && openCalls.indexOf("tab:codex") !== -1);
+const openCalls2 = [];
+const openRef2 = openFn(
+  () => ({ project_id: 7, series_id: 3 }),
+  () => [],
+  (ent, typeKey) => openCalls2.push("card"),
+  () => {}, () => {}, null
+);
+log("an unresolvable ref reports false and opens nothing (caller can flag it)",
+  openRef2("characters", 99) === false && openCalls2.length === 0 &&
+  openRef("characters", 0) === false);
+const bindSrc = fs.readFileSync(path.join(ROOT, "scripts", "bind-events.html"), "utf8");
+log("EVERY chip site routes through the one open path",
+  /codexOpenEntityRef_\(codexType, codexId\);/.test(bindSrc) &&
+  /codexOpenEntityRef_\(codexType, codexId\);/.test(planSrc2) &&
+  /codexOpenEntityRef_\(String\(col\.codexType \|\| "subplots"\), col\.codexId, seriesId\)/.test(clientSrc) &&
+  /function codexOpenEntityRef_\(type, id, seriesId\)[\s\S]{0,1600}?showCodexEntityDetail\(ent, typeKey\)/.test(viewModelsSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
