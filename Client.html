@@ -7093,6 +7093,10 @@
     }
 
     function switchMainTab(tabName) {
+      // Phase D: never lose an in-flight plot edit to a tab switch.
+      if (typeof _sceState !== "undefined" && _sceState.plotCtx && typeof flushPlotGridSave === "function") {
+        flushPlotGridSave(_sceState.plotCtx);
+      }
       var safeTab = String(tabName || "writing").trim().toLowerCase();
       if (["writing", "lifecycle", "plan", "sce", "workspace", "publishing", "marketing", "codex", "chat"].indexOf(safeTab) === -1) safeTab = "writing";
       refreshWorkspaceTabDisabledState();
@@ -12567,6 +12571,8 @@ var notes = result.notes || [];
     function _plotThreadLiveCtx(scope) {
       var key = plotThreadScopeKey(scope);
       var states = [];
+      // Phase D: the Story section's Plot mode is the primary live grid.
+      if (typeof _sceState !== "undefined" && _sceState.plotCtx) states.push(_sceState.plotCtx);
       if (typeof _swState !== "undefined" && _swState.plotCtx) states.push(_swState.plotCtx);
       if (typeof _pwState !== "undefined" && _pwState.plotCtx) states.push(_pwState.plotCtx);
       for (var i = 0; i < states.length; i++) {
@@ -13778,6 +13784,67 @@ var notes = result.notes || [];
       if (statusEl) statusEl.textContent = "Loading\u2026";
       plotGridLoad(ctx.scope).then(function (data) {
         if (_pwState.plotCtx !== ctx) return; // swapped away while loading
+        ctx.data = data;
+        render();
+        if (statusEl) statusEl.textContent = "";
+      });
+    }
+
+    // --- Phase D: Plot is a MODE of the Story section (Timeline | Plot
+    // toggle) - the Workspace Plot tabs are retired. Same renderer, same
+    // documents: existing grids render as-is, never rewritten.
+    function sceRenderPlot() {
+      var host = document.getElementById("scePlotGrid");
+      if (!host) return;
+      var statusEl = document.getElementById("scePlotStatus");
+      var p = getSelectedProject() || {};
+      var scope = Number(p.series_id || 0) ? { seriesId: Number(p.series_id) } : { projectId: Number(p.rowNumber || 0) };
+      var scopeKey = (scope.seriesId ? "s" + scope.seriesId : "p" + scope.projectId);
+      if (!_sceState.plotCtx || _sceState.plotCtx.scopeKey !== scopeKey) {
+        _sceState.plotCtx = { scope: scope, scopeKey: scopeKey, data: null, timer: null, statusEl: statusEl };
+        _sceState.plotView = String(p.rowNumber || "");
+      }
+      var books = [{
+        key: Number(p.rowNumber || 0),
+        label: "BOOK " + (homeBookNumber(p) || "?") + " \u00b7 " + (p.title || "This book")
+      }];
+      if (Number(p.series_id || 0)) {
+        books = getProjectsForSeries(p.series).map(function (b) {
+          return {
+            key: Number(b.rowNumber),
+            label: "BOOK " + (homeBookNumber(b) || "?") + " \u00b7 " + (b.title || "Untitled")
+          };
+        });
+      }
+      if (_sceState.plotView == null || _sceState.plotView === "") _sceState.plotView = String(p.rowNumber || "");
+      if (!books.some(function (b) { return String(b.key) === String(_sceState.plotView); })) _sceState.plotView = String(p.rowNumber || "");
+      var ctx = _sceState.plotCtx;
+      ctx.statusEl = statusEl;
+      var render = function () {
+        renderPlotGrid(host, ctx.data, {
+          seriesId: Number(p.series_id || 0),
+          books: books,
+          activeBook: _sceState.plotView != null && _sceState.plotView !== "" ? String(_sceState.plotView) : null,
+          viewSwitcher: true,
+          onViewChange: function (v) {
+            _sceState.plotView = v === "" ? null : String(v);
+            render();
+          },
+          onChange: function (isStructural) {
+            schedulePlotGridSave(ctx);
+            if (isStructural) plotFlipRender(host, render);
+          }
+        });
+      };
+      plotWireAllColButtons(_sceState, sceRenderPlot, "scePlotAddSeriesCol", "scePlotAddSubCol");
+      plotWireResetButton(_sceState, sceRenderPlot, "scePlotReset");
+      if (ctx.data) { render(); return; }
+      // Fresh load: drop any stale grid first so it can't be edited mid-load.
+      host.innerHTML = "";
+      host._plotCtx = null;
+      if (statusEl) statusEl.textContent = "Loading\u2026";
+      plotGridLoad(ctx.scope).then(function (data) {
+        if (_sceState.plotCtx !== ctx) return; // swapped away while loading
         ctx.data = data;
         render();
         if (statusEl) statusEl.textContent = "";

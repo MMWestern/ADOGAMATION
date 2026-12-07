@@ -876,6 +876,27 @@ var SCE_DEFAULT_LAYERS = [
       storyWipeStorySpine_();
     }
 
+    // --- Phase D: the Story section is ONE surface with two modes ---
+    // Timeline (the SCE grid) and Plot (the plot grid: 5 beats x subplot
+    // columns, Claire's guides on rows). Plot reuses the exact renderer and
+    // documents of the retired Workspace Plot tabs - existing grids render
+    // as-is. Leaving Plot mode flushes any in-flight edit first.
+    function setSCEMode(mode) {
+      var safe = mode === "plot" ? "plot" : "timeline";
+      if (safe !== "plot" && _sceState.plotCtx && typeof flushPlotGridSave === "function") {
+        flushPlotGridSave(_sceState.plotCtx);
+      }
+      _sceState.mode = safe;
+      var timelineWrap = document.getElementById("sceTimelineWrap");
+      var plotWrap = document.getElementById("scePlotWrap");
+      if (timelineWrap) timelineWrap.hidden = safe !== "timeline";
+      if (plotWrap) plotWrap.hidden = safe !== "plot";
+      document.querySelectorAll("[data-sce-mode]").forEach(function (btn) {
+        btn.classList.toggle("is-active", String(btn.getAttribute("data-sce-mode")) === safe);
+      });
+      if (safe === "plot" && typeof sceRenderPlot === "function") sceRenderPlot();
+    }
+
     // --- Phase C: one delete flow (data security) ---
     // The SCE writes must be SEQUENCED before the confirming reload. The old
     // fire-and-forget deletes + immediate sceReloadAndRender() repainted the
@@ -2820,6 +2841,15 @@ var SCE_DEFAULT_LAYERS = [
         tab._wired = true;
         tab.addEventListener("click", function () {
           setSCEPanelView(tab.getAttribute("data-sce-view"), seriesId);
+        });
+      });
+
+      // Phase D: Story section mode switcher - Timeline | Plot.
+      document.querySelectorAll("[data-sce-mode]").forEach(function (btn) {
+        if (btn._wiredSceMode) return;
+        btn._wiredSceMode = true;
+        btn.addEventListener("click", function () {
+          setSCEMode(btn.getAttribute("data-sce-mode"));
         });
       });
 

@@ -1420,6 +1420,55 @@ log("EVERY chip site routes through the one open path",
   /codexOpenEntityRef_\(String\(col\.codexType \|\| "subplots"\), col\.codexId, seriesId\)/.test(clientSrc) &&
   /function codexOpenEntityRef_\(type, id, seriesId\)[\s\S]{0,1600}?showCodexEntityDetail\(ent, typeKey\)/.test(viewModelsSrc));
 
+// --- Phase D1: Plot is a mode of the Story section (Timeline | Plot) ---
+console.log("\n== Phase D1: Story mode toggle ==");
+const modeFn = new Function("_sceState", "document", "flushPlotGridSave", "sceRenderPlot",
+  extractFunction(coreSrc, "setSCEMode") + "\nreturn setSCEMode;");
+function makeModeWorld() {
+  const wraps = { sceTimelineWrap: { hidden: false }, scePlotWrap: { hidden: true } };
+  const btnState = {};
+  const buttons = ["timeline", "plot"].map((m) => ({
+    getAttribute: () => m,
+    classList: { toggle: (cls, on) => { if (cls === "is-active") btnState[m] = on; } }
+  }));
+  const calls = [];
+  const setMode = modeFn(
+    { plotCtx: { scope: {}, data: {} }, mode: "timeline" },
+    { getElementById: (id) => wraps[id] || null, querySelectorAll: () => buttons },
+    () => calls.push("flush"),
+    () => calls.push("renderPlot")
+  );
+  return { setMode, wraps, btnState, calls };
+}
+const wMode = makeModeWorld();
+wMode.setMode("plot");
+log("Plot mode swaps the timeline for the plot grid (and renders it)",
+  wMode.wraps.sceTimelineWrap.hidden === true && wMode.wraps.scePlotWrap.hidden === false &&
+  wMode.btnState.plot === true && wMode.btnState.timeline === false &&
+  wMode.calls.indexOf("renderPlot") !== -1 && wMode.calls.indexOf("flush") === -1);
+wMode.setMode("timeline");
+log("leaving Plot mode flushes the in-flight grid edits first",
+  wMode.calls.indexOf("flush") !== -1 && wMode.wraps.scePlotWrap.hidden === true &&
+  wMode.wraps.sceTimelineWrap.hidden === false && wMode.btnState.timeline === true);
+const wMode2 = makeModeWorld();
+wMode2.setMode("bogus");
+log("an unknown mode falls back to the timeline (never a blank Story tab)",
+  wMode2.wraps.sceTimelineWrap.hidden === false && wMode2.wraps.scePlotWrap.hidden === true);
+const indexSrc = fs.readFileSync(path.join(ROOT, "Index.html"), "utf8");
+log("the Story section hosts the toggle and the plot grid",
+  /data-sce-mode="timeline"/.test(indexSrc) && /data-sce-mode="plot"/.test(indexSrc) &&
+  /id="scePlotGrid"/.test(indexSrc) && /id="scePlotAddSeriesCol"/.test(indexSrc) &&
+  /id="scePlotReset"/.test(indexSrc));
+log("sceRenderPlot is the same grid engine on the same documents (as-is rendering)",
+  /function sceRenderPlot\(\)/.test(clientSrc) &&
+  /renderPlotGrid\(host, ctx\.data, \{/.test(clientSrc) &&
+  /plotWireAllColButtons\(_sceState, sceRenderPlot, "scePlotAddSeriesCol", "scePlotAddSubCol"\)/.test(clientSrc) &&
+  /plotGridLoad\(ctx\.scope\)/.test(clientSrc));
+log("thread edits hit the live Story grid and tab switches flush saves",
+  /_sceState\.plotCtx\) states\.push\(_sceState\.plotCtx\)/.test(clientSrc) &&
+  /flushPlotGridSave\(_sceState\.plotCtx\)/.test(clientSrc) &&
+  /data-sce-mode/.test(coreSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
