@@ -2509,10 +2509,13 @@ var SCE_DEFAULT_LAYERS = [
     }
 
     // The scene cards read construction fields off the placement rows, which
-    // load lazily. Kick the load once; the re-render picks the values up.
+    // load lazily. Kick the load once and report back when it COMPLETED.
+    // Already-loaded rows never call back: a synchronous callback here would
+    // re-enter the renderer (render -> ensure -> render -> ...) and blow the
+    // call stack the moment a second chapter was opened.
     var storySceRowsLoadPending_ = false;
     function storyEnsureSceRowsLoaded_(onDone) {
-      if (_sceState.rowsLoaded) { if (onDone) onDone(); return; }
+      if (_sceState.rowsLoaded) return;
       if (storySceRowsLoadPending_) return;
       storySceRowsLoadPending_ = true;
       storyEnsureSceComposition_(function () {

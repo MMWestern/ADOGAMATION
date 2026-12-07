@@ -1336,6 +1336,25 @@ log("the scene card keeps the shared-chip contract (no inline style copies)",
   /codexChipHtml_\(\{ type: "characters", id: cid/.test(planSrc2) &&
   /\.scene-card-field/.test(stylesSrc));
 
+// Regression (user hit 'Maximum call stack size exceeded' on chapter switch):
+// the lazy row loader fired its re-render callback SYNCHRONOUSLY when rows
+// were loaded, re-entering renderWritingWorkspaceInspector forever.
+const ensureFn = new Function("_sceState", "storyEnsureSceComposition_",
+  "var storySceRowsLoadPending_ = false;\n" +
+  extractFunction(coreSrc, "storyEnsureSceRowsLoaded_") + "\n" +
+  "return storyEnsureSceRowsLoaded_;");
+let loadedCb = 0;
+ensureFn({ rowsLoaded: true }, (cb) => cb({}))(() => loadedCb++);
+log("loaded rows never call back (the chapter-switch render recursion is gone)",
+  loadedCb === 0);
+const stPending = { rowsLoaded: false };
+let loads = 0, renders = 0, ensurePending;
+ensurePending = ensureFn(stPending, (cb) => { loads++; cb({}); });
+const renderBounded = () => { renders++; if (renders < 5) ensurePending(renderBounded); };
+ensurePending(renderBounded);
+log("the row load kicks once and the re-render bottoms out (exactly one pass)",
+  loads === 1 && renders === 1 && stPending.rowsLoaded === true);
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
