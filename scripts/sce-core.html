@@ -1681,7 +1681,7 @@ var SCE_DEFAULT_LAYERS = [
       var compositionId = _sceState.composition ? _sceState.composition.id : 0;
       if (!compositionId) { if (onDone) onDone(); return; }
 
-      var finish = function () { if (onDone) onDone(); };
+      var finish = function () { _sceState.rowsLoaded = true; if (onDone) onDone(); };
 
       supabaseRunner
         .withSuccessHandler(function (json) {
@@ -2424,19 +2424,19 @@ var SCE_DEFAULT_LAYERS = [
 
     // Mirror of the chapter case: a plan scene materializes as an SCE scene row
     // under its chapter's placement.
-    function storyCreatePlacementForScene_(sceneNode, chapterNode) {
-      if (!sceneNode || !sceneNode.id || !chapterNode || !chapterNode.id) return;
+    function storyCreatePlacementForScene_(sceneNode, chapterNode, onDone) {
+      if (!sceneNode || !sceneNode.id || !chapterNode || !chapterNode.id) { if (onDone) onDone(null); return; }
       storyEnsureSceComposition_(function (composition) {
-        if (!composition) return;
+        if (!composition) { if (onDone) onDone(null); return; }
         var chapter = (_sceState.chapters || []).find(function (c) {
           return c.chapter_key && String(c.chapter_key) === String(chapterNode.id);
         }) || null;
-        if (!chapter) return;
+        if (!chapter) { if (onDone) onDone(null); return; }
         var cache = sceSceneCache();
         var exists = (cache[chapter.id] || []).find(function (s) {
           return s.scene_key && String(s.scene_key) === String(sceneNode.id);
         });
-        if (exists) return;
+        if (exists) { if (onDone) onDone(exists); return; }
         var sortOrder = (cache[chapter.id] || []).length + 1;
         supabaseRunner
           .withSuccessHandler(function (json) {
@@ -2445,10 +2445,14 @@ var SCE_DEFAULT_LAYERS = [
               sceUndoAddScene(result.scene);
               cache[chapter.id] = (cache[chapter.id] || []).concat([result.scene]);
               if (typeof renderSCETimeline === "function") renderSCETimeline();
+              if (onDone) onDone(result.scene);
+            } else if (onDone) {
+              onDone(null);
             }
           })
           .withFailureHandler(function (err) {
             console.error("[SCE] Failed to mirror plan scene:", err);
+            if (onDone) onDone(null);
           })
           .sceSaveScene(JSON.stringify({
             chapter_id: chapter.id,
@@ -2456,6 +2460,65 @@ var SCE_DEFAULT_LAYERS = [
             sort_order: sortOrder,
             scene_key: String(sceneNode.id)
           }));
+      });
+    }
+
+    // --- Phase F: unified scene card (text sharing) ---
+    // The sce_scenes row that owns a plan scene's CONSTRUCTION fields
+    // (before/what/after/next/notes), found by its scene_key. Those fields
+    // have ONE home - the row - and the card edits it in place.
+    function storySceneRowForSceneKey_(sceneKey) {
+      if (!sceneKey) return null;
+      var found = null;
+      (_sceState.chapters || []).forEach(function (ch) {
+        (sceSceneCache()[ch.id] || []).forEach(function (s) {
+          if (s && s.scene_key && String(s.scene_key) === String(sceneKey)) found = s;
+        });
+      });
+      return found;
+    }
+
+    // Save one construction field of a scene's placement row. A scene whose
+    // row does not exist yet (pre-link data, a failed mirror) gets one
+    // materialized on first edit - construction text must never be a silent
+    // no-op.
+    function storySaveSceneFieldForSceneKey_(sceneKey, field, value) {
+      storyEnsureSceComposition_(function (composition) {
+        if (!composition) return;
+        var row = storySceneRowForSceneKey_(sceneKey);
+        if (row) {
+          row[field] = value;
+          sceWriteSceneRow(row);
+          return;
+        }
+        var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+        var sceneNode = (outline && typeof findPlanNodeById === "function") ? findPlanNodeById(outline, sceneKey) : null;
+        var chapterNode = null;
+        ((outline && outline.acts) || []).forEach(function (act) {
+          (act.children || []).forEach(function (ch) {
+            if ((ch.children || []).some(function (s) { return s && String(s.id) === String(sceneKey); })) chapterNode = ch;
+          });
+        });
+        if (!sceneNode || !chapterNode) return;
+        storyCreatePlacementForScene_(sceneNode, chapterNode, function (created) {
+          if (!created) return;
+          created[field] = value;
+          sceWriteSceneRow(created);
+        });
+      });
+    }
+
+    // The scene cards read construction fields off the placement rows, which
+    // load lazily. Kick the load once; the re-render picks the values up.
+    var storySceRowsLoadPending_ = false;
+    function storyEnsureSceRowsLoaded_(onDone) {
+      if (_sceState.rowsLoaded) { if (onDone) onDone(); return; }
+      if (storySceRowsLoadPending_) return;
+      storySceRowsLoadPending_ = true;
+      storyEnsureSceComposition_(function () {
+        storySceRowsLoadPending_ = false;
+        _sceState.rowsLoaded = true;
+        if (onDone) onDone();
       });
     }
 

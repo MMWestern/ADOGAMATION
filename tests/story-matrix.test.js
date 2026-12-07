@@ -551,7 +551,7 @@ log("a Writing rename updates the outline AND pushes to SCE (behavioral)",
   renameOk === true && renameOutline.acts[0].children[0].title === "New Title" && renamePush === "k1->New Title");
 log("creates flow Plan -> SCE (chapters and scenes)",
   /function storyCreatePlacementForChapter_\(chapterNode\)/.test(coreSrc) &&
-  /function storyCreatePlacementForScene_\(sceneNode, chapterNode\)/.test(coreSrc) &&
+  /function storyCreatePlacementForScene_\(sceneNode, chapterNode, onDone\)/.test(coreSrc) &&
   /storyCreatePlacementForChapter_\(newChapter\)/.test(planSrc2) &&
   /storyCreatePlacementForScene_\(newScene, chapter\)/.test(planSrc2));
 log("placement follows the outline-global predecessor across acts",
@@ -1241,6 +1241,100 @@ log("the chip look lives in CSS and consumes --chip-color",
   /\.codex-chip\[data-color\][^{]*\{[^}]*var\(--chip-color\)/.test(stylesSrc) &&
   /\.codex-chip-group-label/.test(stylesSrc) &&
   /\.plan-scene-pov-who\[data-color\][^{]*\{[^}]*var\(--chip-color\)/.test(stylesSrc));
+
+// --- Phase F2: the unified scene card (both field sets, one home each) ---
+console.log("\n== Phase F2: unified scene card ==");
+const cardFn = new Function(
+  "escapeHtml", "stripHtmlTags", "_sceState", "sceSceneCache", "getPlanSceneCodexTags",
+  extractFunction(viewModelsSrc, "codexChipHtml_") + "\n\n" +
+  extractFunction(planSrc2, "storyExcerptHtml_") + "\n\n" +
+  extractFunction(planSrc2, "scenePovType_") + "\n\n" +
+  extractFunction(coreSrc, "storySceneRowForSceneKey_") + "\n\n" +
+  extractFunction(planSrc2, "storyUnifiedSceneCardHtml_") + "\n" +
+  "return storyUnifiedSceneCardHtml_;"
+);
+const cardState = {
+  chapters: [{ id: 1, chapter_key: "k1" }],
+  sceneCache: { "1": [{ id: 77, chapter_id: 1, scene_key: "ol-sc1", before_text: "BEFORE", what_happens: "BEAT", after_text: "AFTER", next_text: "NEXT", notes: "SNOTES" }] }
+};
+const cardRender = cardFn(
+  (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  (h) => String(h == null ? "" : h).replace(/<[^>]*>/g, " "),
+  cardState,
+  () => cardState.sceneCache,
+  () => "<span class='codex-chip plan-scene-tag'>TAG</span>"
+);
+const cardOut = cardRender(
+  { id: "ol-sc1", title: "The Storm", type: "scene", text: "Details line", purpose: "PURPOSE", mainPlotFunction: "PLOT", targetWordCount: 3000,
+    povType: "Third Person Limited", povCharacterId: "c1" },
+  0,
+  { characters: [{ id: "c1", name: "Kael", color: "#aabbcc" }] }
+);
+log("the card shows BOTH field sets (plan fields AND construction fields)",
+  /data-scene-card-field='plan:targetWordCount'/.test(cardOut) &&
+  /data-scene-card-field='plan:purpose'/.test(cardOut) &&
+  /data-scene-card-field='plan:mainPlotFunction'/.test(cardOut) &&
+  /data-scene-card-field='plan:text'/.test(cardOut) &&
+  /data-scene-card-field='sce:before_text'/.test(cardOut) &&
+  /data-scene-card-field='sce:what_happens'/.test(cardOut) &&
+  /data-scene-card-field='sce:after_text'/.test(cardOut) &&
+  /data-scene-card-field='sce:next_text'/.test(cardOut) &&
+  /data-scene-card-field='sce:notes'/.test(cardOut));
+log("construction values come from the sce_scenes row (scene_key lookup)",
+  cardOut.indexOf(">BEFORE<") !== -1 && cardOut.indexOf(">BEAT<") !== -1 && cardOut.indexOf(">SNOTES<") !== -1);
+log("POV chip + shared excerpt + codex chips ride on the card",
+  /plan-scene-pov-chip/.test(cardOut) && /Kael/.test(cardOut) && /--chip-color:#aabbcc/.test(cardOut) &&
+  /scene-card-glance/.test(cardOut) && cardOut.indexOf("Details line") !== -1);
+
+const saveCalls = [];
+const saveState = {
+  chapters: [{ id: 1, chapter_key: "k1" }],
+  sceneCache: { "1": [{ id: 77, scene_key: "ol-sc1", what_happens: "OLD" }] }
+};
+const saveOutline = { acts: [{ id: "a", children: [{ id: "k1", title: "Ch", children: [{ id: "ol-sc1", title: "S" }] }] }] };
+const saveFn = new Function(
+  "_sceState", "sceSceneCache", "storyEnsureSceComposition_", "getPlanOutline", "findPlanNodeById",
+  "sceWriteSceneRow", "storyCreatePlacementForScene_", "renderSCETimeline",
+  extractFunction(coreSrc, "storySceneRowForSceneKey_") + "\n\n" +
+  extractFunction(coreSrc, "storySaveSceneFieldForSceneKey_") + "\n" +
+  "return storySaveSceneFieldForSceneKey_;"
+);
+const ensureOk = (cb) => cb({});
+const findNode = (outline, id) => {
+  let found = null;
+  (outline.acts || []).forEach((a) => (a.children || []).forEach((ch) => (ch.children || []).forEach((s) => {
+    if (String(s.id) === String(id)) found = s;
+  })));
+  return found;
+};
+const saveExisting = saveFn(saveState, () => saveState.sceneCache, ensureOk, () => saveOutline, findNode,
+  (row) => saveCalls.push("write:" + row.id + ":" + row.what_happens),
+  (sn, ch, onDone) => { saveCalls.push("create:" + sn.id); onDone({ id: 99, scene_key: sn.id }); },
+  () => {});
+saveExisting("ol-sc1", "what_happens", "NEW BEAT");
+log("construction fields edit the sce_scenes row (their ONE home), by scene_key",
+  saveCalls.indexOf("write:77:NEW BEAT") !== -1 && saveCalls.indexOf("create:ol-sc1") === -1);
+
+const saveCalls2 = [];
+const saveEmptyState = { chapters: [{ id: 1, chapter_key: "k1" }], sceneCache: { "1": [] } };
+const saveMissing = saveFn(saveEmptyState, () => saveEmptyState.sceneCache, ensureOk, () => saveOutline, findNode,
+  (row) => saveCalls2.push("write:" + row.id + ":" + row.what_happens),
+  (sn, ch, onDone) => { saveCalls2.push("create:" + sn.id); onDone({ id: 99, scene_key: sn.id }); },
+  () => {});
+saveMissing("ol-sc1", "what_happens", "NEW BEAT");
+log("a scene with no placement row materializes one on edit (never a silent no-op)",
+  saveCalls2.indexOf("create:ol-sc1") !== -1 && saveCalls2.indexOf("write:99:NEW BEAT") !== -1);
+
+log("the Writing inspector renders the unified card and routes field edits to their homes",
+  /getUnifiedSceneCardsForChapterHtml\(segment\.key\)/.test(clientSrc) &&
+  /storyExcerptHtml_\(segment\.cleanText/.test(clientSrc) &&
+  /updatePlanSceneField\(sceneId, planKey, value\)/.test(fs.readFileSync(path.join(ROOT, "scripts", "bind-events.html"), "utf8")) &&
+  /storySaveSceneFieldForSceneKey_\(sceneId, field\.slice\(4\), value\)/.test(fs.readFileSync(path.join(ROOT, "scripts", "bind-events.html"), "utf8")) &&
+  /openPlanScenePovPopup\(povSceneId, povChip\)/.test(fs.readFileSync(path.join(ROOT, "scripts", "bind-events.html"), "utf8")));
+log("the scene card keeps the shared-chip contract (no inline style copies)",
+  !/style="background:/.test(extractFunction(planSrc2, "storyUnifiedSceneCardHtml_")) &&
+  /codexChipHtml_\(\{ type: "characters", id: cid/.test(planSrc2) &&
+  /\.scene-card-field/.test(stylesSrc));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");

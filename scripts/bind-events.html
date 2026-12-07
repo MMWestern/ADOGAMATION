@@ -106,6 +106,14 @@
 
       if (el.writingInspectorOutline) {
         bindUiOnce(el.writingInspectorOutline, "writing-inspector-outline-pill", "click", function (event) {
+          // Phase F: the scene card's POV chip opens the SAME POV popup the
+          // Plan cards use (one shared control, both views refresh).
+          var povChip = event.target && event.target.closest ? event.target.closest(".plan-scene-pov-chip") : null;
+          if (povChip) {
+            var povSceneId = povChip.getAttribute("data-scene-id");
+            if (povSceneId && typeof openPlanScenePovPopup === "function") openPlanScenePovPopup(povSceneId, povChip);
+            return;
+          }
           var tag = event.target && event.target.closest ? event.target.closest(".plan-scene-tag") : null;
           if (!tag || (event.target.classList && event.target.classList.contains("plan-scene-tag-remove"))) return;
           var codexType = tag.getAttribute("data-codex-type");
@@ -115,6 +123,24 @@
           appState.writingWorkspace.selectedCodexKey = key;
           updateWritingInspectorCodex(getSelectedProject());
           renderWritingCodexList(getSelectedProject());
+        });
+        // Phase F: unified scene card fields edit their ONE homes - plan
+        // fields through updatePlanSceneField, construction fields through
+        // the sce_scenes row (storySaveSceneFieldForSceneKey_).
+        bindUiOnce(el.writingInspectorOutline, "writing-scene-card-field", "change", function (event) {
+          var fieldEl = event.target && event.target.closest ? event.target.closest("[data-scene-card-field]") : null;
+          if (!fieldEl) return;
+          var sceneId = fieldEl.getAttribute("data-scene-id") || "";
+          var field = String(fieldEl.getAttribute("data-scene-card-field") || "");
+          var value = String(fieldEl.value == null ? "" : fieldEl.value);
+          if (field.indexOf("plan:") === 0) {
+            var planKey = field.slice(5);
+            if (planKey === "targetWordCount") value = Number(String(value).replace(/[^\d]/g, "")) || 0;
+            if (typeof updatePlanSceneField === "function") updatePlanSceneField(sceneId, planKey, value);
+            if (typeof renderPlanOutline === "function") renderPlanOutline();
+          } else if (field.indexOf("sce:") === 0) {
+            if (typeof storySaveSceneFieldForSceneKey_ === "function") storySaveSceneFieldForSceneKey_(sceneId, field.slice(4), value);
+          }
         });
       }
 

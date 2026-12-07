@@ -373,7 +373,24 @@
       });
     }
 
-    function getOutlineScenesForChapterHtml(chapterKey) {
+    // Shared excerpt helper (Phase F): one way to render a short read-only
+    // preview of any text kind's home (scene details, prose, construction
+    // text). Used by the Writing inspector and the unified scene cards.
+    function storyExcerptHtml_(text, maxLines) {
+      var lines = stripHtmlTags(String(text || "")).split("\n")
+        .map(function (l) { return String(l || "").trim(); })
+        .filter(Boolean);
+      return escapeHtml(lines.slice(0, maxLines || 5).join("\n")).replace(/\n/g, "<br>");
+    }
+
+    // The unified scene card (Phase F2): ONE card per scene showing BOTH
+    // field sets - plan fields (POV, target, purpose, plot function, scene
+    // details) and SCE construction fields (before/what/after/next/notes) -
+    // plus shared excerpts and codex chips. Every field edits its ONE home:
+    // plan fields go through updatePlanSceneField, construction fields
+    // through storySaveSceneFieldForSceneKey_ (the sce_scenes row, keyed by
+    // scene_key). Views render the homes; they keep no copies of their own.
+    function getUnifiedSceneCardsForChapterHtml(chapterKey) {
       var outline = getPlanOutline();
       var acts = outline.acts || [];
       for (var i = 0; i < acts.length; i++) {
@@ -384,64 +401,99 @@
             if (!scenes.length) return "";
             var project = getSelectedProject();
             var seriesId = project && Number(project.series_id || 0) ? Number(project.series_id) : 0;
-            var characters = getCodexEntitiesForType_(seriesId, "characters");
-            var locations = getCodexEntitiesForType_(seriesId, "locations");
-            var objects = getCodexEntitiesForType_(seriesId, "objects");
-            var lore = getCodexEntitiesForType_(seriesId, "lore");
-            var subplots = getCodexEntitiesForType_(seriesId, "subplots");
-            var other = getCodexEntitiesForType_(seriesId, "other");
-            var continuity = getCodexEntitiesForType_(seriesId, "continuity");
-            var html = "<div class='writing-inspector-outline-scenes'>" + scenes.map(function (scene, sIdx) {
-              var parts = [];
-              var headerParts = [];
-              headerParts.push("<span style='font-size:11px;font-weight:800;color:#60a5fa;'>SCENE " + (sIdx + 1) + "</span>");
-              var povPills = [];
-              var scenePovType = scenePovType_(scene);
-              if (scenePovType) {
-                povPills.push("<span style='display:inline-block;padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600;background:#1e293b;color:#94a3b8;'>" + escapeHtml(scenePovType) + "</span>");
-              }
-              if (scene.povCharacterId) {
-                var povCharName = "";
-                var povCharColor = "";
-                var cid = String(scene.povCharacterId || "");
-                if (cid === "narrator") {
-                  povCharName = "Narrator";
-                  povCharColor = "#64748b";
-                } else {
-                  var match = characters.find(function (c) { return String(c.id || "") === cid; });
-                  if (match) {
-                    povCharName = String(match.name || "").trim();
-                    povCharColor = String(match.color || "").trim() || "#64748b";
-                  }
+            var ctx = {
+              characters: getCodexEntitiesForType_(seriesId, "characters"),
+              locations: getCodexEntitiesForType_(seriesId, "locations"),
+              objects: getCodexEntitiesForType_(seriesId, "objects"),
+              lore: getCodexEntitiesForType_(seriesId, "lore"),
+              subplots: getCodexEntitiesForType_(seriesId, "subplots"),
+              other: getCodexEntitiesForType_(seriesId, "other"),
+              continuity: getCodexEntitiesForType_(seriesId, "continuity")
+            };
+            // Construction fields come off the sce_scenes rows, which load
+            // lazily: kick the load and re-render once, then show the card.
+            if (typeof storyEnsureSceRowsLoaded_ === "function") {
+              storyEnsureSceRowsLoaded_(function () {
+                if (typeof renderWritingWorkspaceInspector === "function") {
+                  renderWritingWorkspaceInspector((typeof getSelectedProject === "function") ? getSelectedProject() : null);
                 }
-                if (povCharName) {
-                  povPills.push("<span style='display:inline-block;padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600;background:" + escapeHtml(povCharColor) + "dd;color:#fff;'>" + escapeHtml(povCharName) + "</span>");
-                }
-              }
-              if (povPills.length) {
-                parts.push("<div style='display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;'>" + headerParts.join("") + "<div style='display:flex;gap:3px;flex-shrink:0;'>" + povPills.join("") + "</div></div>");
-              } else {
-                parts.push("<div style='margin-bottom:4px;'>" + headerParts.join("") + "</div>");
-              }
-              var sceneText = stripHtmlTags(scene.text || "").trim();
-              if (sceneText) {
-                var lines = sceneText.split("\n").map(function (l) { return String(l || "").trim(); }).filter(Boolean);
-                parts.push("<div style='font-size:13px;color:#60a5fa;line-height:1.35;margin-bottom:4px;'>" + escapeHtml(lines.slice(0, 5).join("\n")) + "</div>");
-              }
-              if (scene.targetWordCount) parts.push("<div style='font-size:10px;color:#64748b;line-height:1.35;'><strong>Target:</strong> " + Number(scene.targetWordCount).toLocaleString() + " words</div>");
-              var codexTags = getPlanSceneCodexTags(scene, characters, locations, objects, lore, subplots, other, continuity);
-              if (codexTags) {
-                parts.push("<div style='margin-top:4px;'>" + codexTags + "</div>");
-              }
-              return "<div style='margin-bottom:8px;padding:6px 8px;background:#0f1419;border:1px solid #1e293b;border-radius:4px;'>" +
-                parts.join("") +
-                "</div>";
+              });
+            }
+            return "<div class='writing-inspector-outline-scenes'>" + scenes.map(function (scene, sIdx) {
+              return storyUnifiedSceneCardHtml_(scene, sIdx, ctx);
             }).join("") + "</div>";
-            return html;
           }
         }
       }
       return "";
+    }
+
+    function storyUnifiedSceneCardHtml_(scene, sIdx, ctx) {
+      ctx = ctx || {};
+      var characters = ctx.characters || [];
+      var parts = [];
+      var sid = escapeHtml(String(scene.id || ""));
+
+      function fieldInput(field, value, placeholder, multiline) {
+        var attrs = " data-scene-card-field='" + escapeHtml(field) + "' data-scene-id='" + sid + "'";
+        return multiline
+          ? "<textarea class='scene-card-field' rows='2' spellcheck='false' placeholder='" + escapeHtml(placeholder) + "'" + attrs + ">" + escapeHtml(String(value || "")) + "</textarea>"
+          : "<input class='scene-card-field' type='text' spellcheck='false' placeholder='" + escapeHtml(placeholder) + "'" + attrs + " value=\"" + escapeHtml(String(value == null ? "" : value)) + "\" />";
+      }
+
+      // Header: SCENE n, the glance excerpt and the shared POV control.
+      var povPills = [];
+      var scenePovType = scenePovType_(scene);
+      if (scenePovType) povPills.push("<span class='scene-card-pill'>" + escapeHtml(scenePovType) + "</span>");
+      var cid = String(scene.povCharacterId || "");
+      if (cid) {
+        var povCharName = "";
+        var povCharColor = "";
+        if (cid === "narrator") {
+          povCharName = "Narrator";
+          povCharColor = "#64748b";
+        } else {
+          var match = characters.find(function (c) { return String(c.id || "") === cid; });
+          if (match) {
+            povCharName = String(match.name || "").trim();
+            povCharColor = String(match.color || "").trim();
+          }
+        }
+        if (povCharName) {
+          povPills.push(codexChipHtml_({ type: "characters", id: cid, name: povCharName, color: povCharColor, cls: "codex-chip scene-card-chip" }));
+        }
+      }
+      var povChip = "<span class='plan-scene-pov-chip' data-scene-id='" + sid + "'>" + povPills.join("") + "<span class='plan-scene-pov-arrow'>&#9660;</span></span>";
+      var glance = storyExcerptHtml_(scene.text || "", 2);
+      parts.push("<div class='scene-card-head'>" +
+        "<span class='scene-card-num'>SCENE " + (sIdx + 1) + "</span>" +
+        "<span class='scene-card-title'>" + escapeHtml(String(scene.title || "")) + "</span>" +
+        povChip + "</div>");
+      if (glance) parts.push("<div class='scene-card-glance'>" + glance + "</div>");
+
+      // Plan fields (home: the plan scene node).
+      parts.push("<div class='scene-card-group-label'>Plan</div>");
+      parts.push("<div class='scene-card-row'><span class='scene-card-label'>Target</span>" +
+        fieldInput("plan:targetWordCount", scene.targetWordCount || "", "Words", false) + "</div>");
+      parts.push("<div class='scene-card-row'><span class='scene-card-label'>Purpose</span>" +
+        fieldInput("plan:purpose", scene.purpose, "What is this scene for?", false) + "</div>");
+      parts.push("<div class='scene-card-row'><span class='scene-card-label'>Plot</span>" +
+        fieldInput("plan:mainPlotFunction", scene.mainPlotFunction, "Plot function", false) + "</div>");
+      parts.push(fieldInput("plan:text", scene.text, "Write scene details here...", true));
+
+      // Construction fields (home: the sce_scenes row via scene_key).
+      var row = (typeof storySceneRowForSceneKey_ === "function") ? storySceneRowForSceneKey_(scene.id) : null;
+      parts.push("<div class='scene-card-group-label'>Story construction</div>");
+      parts.push(fieldInput("sce:before_text", row && row.before_text, "Before...", true));
+      parts.push(fieldInput("sce:what_happens", row && row.what_happens, "What happens...", true));
+      parts.push(fieldInput("sce:after_text", row && row.after_text, "After...", true));
+      parts.push(fieldInput("sce:next_text", row && row.next_text, "Next...", true));
+      parts.push(fieldInput("sce:notes", row && row.notes, "Scene notes...", true));
+
+      var codexTags = getPlanSceneCodexTags(scene, characters, ctx.locations, ctx.objects, ctx.lore, ctx.subplots, ctx.other, ctx.continuity);
+      if (codexTags) parts.push("<div class='scene-card-tags'>" + codexTags + "</div>");
+
+      return "<div class='scene-card' data-scene-id='" + sid + "'>" + parts.join("") + "</div>";
     }
 
     function movePlanNode(nodeId, direction) {
@@ -1090,6 +1142,8 @@
             el.style.background = el === typeEl ? "#3b82f6" : "#0f1729";
             el.style.color = el === typeEl ? "#fff" : "#94a3b8";
           });
+          // One shared POV control: the Writing scene cards refresh too.
+          if (typeof renderWritingWorkspaceInspector === "function") renderWritingWorkspaceInspector(getSelectedProject());
           return;
         }
         var charEl = e.target.closest("[data-pov-char]");
@@ -1098,6 +1152,7 @@
           updatePlanSceneField(sceneId, "povCharacterId", val);
           closePlanScenePovPopup();
           renderPlanOutline();
+          if (typeof renderWritingWorkspaceInspector === "function") renderWritingWorkspaceInspector(getSelectedProject());
           return;
         }
       });
