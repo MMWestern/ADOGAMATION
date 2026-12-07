@@ -937,22 +937,26 @@ const delFn = new Function(
   "renumberOutlineChapters", "syncOutlineToSegments", "schedulePlanOutlineSave",
   "renderPlanOutline", "sceReloadAndRender", "swRenderPlot", "pwRenderPlot",
   "localStorage", "sceWriteChapterRow", "sceWriteSceneRow",
+  "sceOutlineChapters_", "alert",
   extractFunction(coreSrc, "storyDeletedStashKey_") + "\n\n" +
   extractFunction(coreSrc, "storyDeletedStash_") + "\n\n" +
   extractFunction(coreSrc, "storyDeletedStashPush_") + "\n\n" +
   extractFunction(coreSrc, "storyDeletedStashDrop_") + "\n\n" +
   extractFunction(coreSrc, "storyPlotRefsMutate_") + "\n\n" +
+  extractFunction(coreSrc, "sceChapterMatchKey_") + "\n\n" +
   extractFunction(coreSrc, "storyDeleteNode_") + "\n\n" +
+  extractFunction(coreSrc, "storyCleanupOrphanRows_") + "\n\n" +
   extractFunction(coreSrc, "storyRestoreDeleted_") + "\n" +
-  "return { storyDeleteNode_: storyDeleteNode_, storyRestoreDeleted_: storyRestoreDeleted_ };"
+  "return { storyDeleteNode_: storyDeleteNode_, storyCleanupOrphanRows_: storyCleanupOrphanRows_, storyRestoreDeleted_: storyRestoreDeleted_ };"
 );
 
-function makeDeleteWorld(confirmResult) {
+function makeDeleteWorld(confirmResult, opts) {
+  opts = opts || {};
   const delOutline = { acts: [{ id: "actA", title: "Act", children: [
     { id: "k1", title: "The Storm", children: [{ id: "sk1", title: "S1" }] }
   ] }] };
   const delState = {
-    chapters: [{ id: 1, composition_id: 9, title: "The Storm", start_state: 5, end_state: 5, sort_order: 1, chapter_key: "k1" }],
+    chapters: [{ id: 1, composition_id: 9, title: "The Storm", start_state: 5, end_state: 5, sort_order: 1, chapter_key: opts.unlinkedRow ? null : "k1" }],
     blocks: [{ id: 9, scene_id: 5, layer_id: 1 }]
   };
   const delCache = { "1": [{ id: 5, chapter_id: 1, title: "S1", sort_order: 1, scene_key: "sk1" }] };
@@ -1005,7 +1009,9 @@ function makeDeleteWorld(confirmResult) {
     () => {},
     { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } },
     (row) => calls.push("sceWriteChapterRow:" + row.id),
-    (row) => calls.push("sceWriteSceneRow:" + row.id)
+    (row) => calls.push("sceWriteSceneRow:" + row.id),
+    () => (delOutline.acts[0] || {}).children || [],
+    () => {}
   );
   return { api, delOutline, delState, delCache, plotData, store, calls, getConfirmMsg: () => confirmMsg };
 }
@@ -1056,6 +1062,113 @@ log("the phase-C recovery surface exists (Recently Deleted)",
   /function storyOpenDeletedModal\(\)/.test(coreSrc) &&
   fs.readFileSync(path.join(ROOT, "Index.html"), "utf8").indexOf("storyDeletedModal") !== -1 &&
   fs.readFileSync(path.join(ROOT, "scripts", "el-cache.html"), "utf8").indexOf("planOutlineDeletedBtn") !== -1);
+
+// Unlinked rows (pre-migration saves, earlier incarnations) must leave with
+// their chapter too - matched by the backfill's own title/number rules.
+wDel = makeDeleteWorld(true, { unlinkedRow: true });
+wDel.api.storyDeleteNode_("k1");
+log("unlinked placement rows leave with their chapter too (title/number fallback)",
+  wDel.calls.indexOf("chapter:1") !== -1 && wDel.calls.indexOf("block:9") !== -1);
+const wCount = makeDeleteWorld(true);
+wCount.api.storyDeleteNode_("k1");
+log("the dialog counts the rows it actually found (a mismatch is visible before confirm)",
+  /1 chapter\(s\): 1 Story placement row\(s\), 1 scene row\(s\)/.test(wCount.getConfirmMsg()));
+
+// --- orphan cleanup: the leftovers of earlier deletes / incarnations ---
+function makeCleanupWorld(confirmResult) {
+  const clOutline = { acts: [{ id: "actA", title: "Act", children: [
+    { id: "k1", title: "Keep Me", children: [] }
+  ] }] };
+  const clState = {
+    chapters: [
+      { id: 1, composition_id: 9, title: "Keep Me", start_state: 1, end_state: 1, sort_order: 1, chapter_key: "k1" },
+      { id: 2, composition_id: 9, title: "Chapter 5", start_state: 5, end_state: 5, sort_order: 1, chapter_key: "deadKey" },
+      { id: 3, composition_id: 9, title: "Old Standalone", start_state: 9, end_state: 9, sort_order: 1, chapter_key: null },
+      { id: 4, composition_id: 9, title: "Keep Me", start_state: 2, end_state: 2, sort_order: 1, chapter_key: null }
+    ],
+    blocks: [{ id: 7, scene_id: 90, layer_id: 1 }]
+  };
+  const clCache = { "2": [{ id: 90, chapter_id: 2, title: "G", sort_order: 1 }] };
+  const store = {};
+  const calls = [];
+  let confirmMsg = "";
+  const api = delFn(
+    { writingWorkspace: { segments: [], chapterNotes: {}, chapterFixes: {} } },
+    () => clOutline,
+    () => ({ project_id: 7 }),
+    clState,
+    () => clCache,
+    (id) => {
+      const ch = clState.chapters.find((c) => Number(c.id) === Number(id));
+      return ch ? { id: ch.id, composition_id: ch.composition_id, title: ch.title, start_state: ch.start_state,
+        end_state: ch.end_state, sort_order: ch.sort_order, chapter_key: ch.chapter_key,
+        scenes: (clCache[ch.id] || []).map((s) => ({ id: s.id, chapter_id: s.chapter_id, title: s.title, sort_order: s.sort_order })),
+        blocks: [] } : null;
+    },
+    (id) => ({ scene: { id: Number(id) }, blocks: [] }),
+    (msg) => { confirmMsg = msg; return confirmResult; },
+    {
+      withSuccessHandler: function () { return this; },
+      withFailureHandler: function () { return this; },
+      sceDeleteBlock: (id) => calls.push("block:" + id),
+      sceDeleteChapter: (id) => calls.push("chapter:" + id),
+      sceDeleteScene: (id) => calls.push("scene:" + id),
+      sceSaveBlock: (j) => calls.push("saveblock:" + JSON.parse(j).id),
+      sceSaveChapter: (j) => calls.push("savechapter:" + JSON.parse(j).id),
+      sceSaveScene: (j) => calls.push("savescene:" + JSON.parse(j).id)
+    },
+    (fn, args) => { calls.push("sections:" + args[1]); return { catch: function () {} }; },
+    () => ({ then: function (res) { res(null); return this; } }),
+    () => ({ rows: [], rowsByScope: {} }),
+    () => ({ projectId: 7 }),
+    (scope, mutator) => { mutator({ rows: [], rowsByScope: {} }); return { then: function () { return this; } }; },
+    () => { calls.push("renumber"); },
+    () => { calls.push("sync"); },
+    () => { calls.push("save"); },
+    () => { calls.push("renderPlan"); },
+    () => { calls.push("renderSCE"); },
+    () => {},
+    () => {},
+    { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } },
+    (row) => calls.push("sceWriteChapterRow:" + row.id),
+    (row) => calls.push("sceWriteSceneRow:" + row.id),
+    () => clOutline.acts[0].children || [],
+    () => {}
+  );
+  return { api, clOutline, clState, store, calls, getConfirmMsg: () => confirmMsg };
+}
+
+let wCl = makeCleanupWorld(false);
+wCl.api.storyCleanupOrphanRows_();
+log("cleanup cancel touches NOTHING", wCl.calls.length === 0 && wCl.clState.chapters.length === 4);
+
+wCl = makeCleanupWorld(true);
+wCl.api.storyCleanupOrphanRows_();
+const clMsg = wCl.getConfirmMsg();
+log("the cleanup NAMES every orphan row (old data is never swept silently)",
+  /"Chapter 5" \(state 5\)/.test(clMsg) && /"Old Standalone" \(state 9\)/.test(clMsg) &&
+  !/Keep Me/.test(clMsg) && /Recently deleted/.test(clMsg));
+log("orphans go (dangling key + unmatched unlinked), rows with a live match stay",
+  wCl.calls.indexOf("chapter:2") !== -1 && wCl.calls.indexOf("chapter:3") !== -1 &&
+  wCl.calls.indexOf("chapter:1") === -1 && wCl.calls.indexOf("chapter:4") === -1);
+log("their anchored blocks go too (never orphaned unscoped)",
+  wCl.calls.indexOf("block:7") !== -1);
+log("the cleanup bundle lands in Recently Deleted first (restorable)",
+  wCl.store["story_deleted_7"].indexOf("Chapter 5") !== -1 &&
+  JSON.parse(wCl.store["story_deleted_7"])[0].kind === "cleanup");
+const clStamp = JSON.parse(wCl.store["story_deleted_7"])[0].stamp;
+wCl.api.storyRestoreDeleted_(clStamp);
+log("cleanup restore puts rows back under their original ids, outline untouched",
+  wCl.calls.indexOf("sceWriteChapterRow:2") !== -1 && wCl.calls.indexOf("sceWriteChapterRow:3") !== -1 &&
+  wCl.calls.indexOf("saveblock:7") !== -1 && wCl.clOutline.acts[0].children.length === 1 &&
+  wCl.calls.indexOf("sceWriteChapterRow:1") === -1 && wCl.calls.indexOf("sceWriteChapterRow:4") === -1);
+
+log("the key-column probes never cache a failure (a pre-migration tab self-heals)",
+  !/_sceChapterKeyColumn = false;/.test(codexSrc) && !/_sceSceneKeyColumn = false;/.test(codexSrc) &&
+  /Only SUCCESS is cached/.test(codexSrc));
+log("the integrity sweep is wired to Clean Orphans (writing sections + Story rows)",
+  /cleanupOrphanedSections\(\);[\s\S]{0,200}?storyCleanupOrphanRows_\(\);/.test(
+    fs.readFileSync(path.join(ROOT, "scripts", "bind-events.html"), "utf8")));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");

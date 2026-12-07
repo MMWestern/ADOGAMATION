@@ -1822,8 +1822,11 @@
 
     function sceHasChapterKeyColumn() {
       // Always hand back a promise. Callers chain .then, and the cached value is
-      // a plain boolean.
-      if (_sceChapterKeyColumn !== null) return Promise.resolve(_sceChapterKeyColumn);
+      // a plain boolean. Only SUCCESS is cached: a tab opened BEFORE the
+      // migration ran must re-probe on every save, or it keeps writing rows
+      // unlinked even after the columns exist - and those rows become orphan
+      // leftovers the moment their chapter is deleted.
+      if (_sceChapterKeyColumn === true) return Promise.resolve(_sceChapterKeyColumn);
       return sbClient.from('sce_chapters').select('chapter_key').limit(1)
         .then(function (res) {
           if (res.error) {
@@ -1831,10 +1834,9 @@
               _sceChapterKeyColumnWarned = true;
               console.warn("[SCE] sce_chapters.chapter_key is missing. Run migrations/20261202_add_sce_chapter_key.sql to link Story chapters to plan/writing chapters. Chapters save unlinked until then.");
             }
-            _sceChapterKeyColumn = false;
-          } else {
-            _sceChapterKeyColumn = true;
+            return false;
           }
+          _sceChapterKeyColumn = true;
           return _sceChapterKeyColumn;
         });
     }
@@ -1929,8 +1931,10 @@
 
     function sceHasSceneKeyColumn() {
       // Always hand back a promise. Callers chain .then, and the cached value is
-      // a plain boolean.
-      if (_sceSceneKeyColumn !== null) return Promise.resolve(_sceSceneKeyColumn);
+      // a plain boolean. Only SUCCESS is cached - see sceHasChapterKeyColumn:
+      // caching a failure strands every save in a pre-migration tab on
+      // unlinked rows.
+      if (_sceSceneKeyColumn === true) return Promise.resolve(_sceSceneKeyColumn);
       return sbClient.from('sce_scenes').select('scene_key').limit(1)
         .then(function (res) {
           if (res.error) {
@@ -1938,10 +1942,9 @@
               _sceSceneKeyColumnWarned = true;
               console.warn("[SCE] sce_scenes.scene_key is missing. Run migrations/20261206_add_sce_scene_key.sql to link Story scenes to plan/writing scenes. Scenes save unlinked until then.");
             }
-            _sceSceneKeyColumn = false;
-          } else {
-            _sceSceneKeyColumn = true;
+            return false;
           }
+          _sceSceneKeyColumn = true;
           return _sceSceneKeyColumn;
         });
     }
