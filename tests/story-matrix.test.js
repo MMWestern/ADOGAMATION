@@ -1212,6 +1212,36 @@ wPlotFail.api.storyDeleteNode_("k1");
 log("a failed plot-doc load can no longer silently kill the delete",
   wPlotFail.calls.indexOf("chapter:1") !== -1 && wPlotFail.delOutline.acts[0].children.length === 0);
 
+// --- Phase F: one codex chip renderer ---
+console.log("\n== Phase F: one codex chip renderer ==");
+const viewModelsSrc = fs.readFileSync(path.join(ROOT, "scripts", "codex-view-models.html"), "utf8");
+const chipFn = new Function("escapeHtml", extractFunction(viewModelsSrc, "codexChipHtml_") + "\nreturn codexChipHtml_;");
+const chipHtml = chipFn(function (s) {
+  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+});
+
+const chipOut = chipHtml({ type: "characters", id: 12, name: 'A "B" <x>', color: "#aabbcc", cls: "codex-chip plan-scene-tag", attrs: [["data-scene-id", "ol-1"]] });
+log("one chip contract: classes + data attrs + the --chip-color slot (escaped)",
+  /class="codex-chip plan-scene-tag"/.test(chipOut) &&
+  /data-codex-type="characters"/.test(chipOut) && /data-codex-id="12"/.test(chipOut) &&
+  /data-color="#aabbcc"/.test(chipOut) && /style="--chip-color:#aabbcc"/.test(chipOut) &&
+  /data-scene-id="ol-1"/.test(chipOut) && chipOut.indexOf("&quot;") !== -1 && chipOut.indexOf("<x>") === -1);
+log("the color slot is the ONLY inline style any chip carries",
+  (chipOut.match(/style="/g) || []).length === 1 && !/style="[^"]*;/.test(chipOut));
+const bareOut = chipHtml({ type: "characters", id: "narrator", name: "Who", color: "", cls: "plan-scene-pov-who" });
+log("colorless chips carry no color slot at all",
+  bareOut.indexOf("data-color") === -1 && bareOut.indexOf("style=") === -1);
+log("every chip site builds through the one renderer (no style copies left)",
+  /codexChipHtml_\(\{[\s\S]{0,400}?cls: "codex-chip plan-scene-tag"/.test(planSrc2) &&
+  /codexChipHtml_\(\{ type: "characters", id: scene\.povCharacterId/.test(planSrc2) &&
+  /plan-codex-tag-dot", labelHtml: ""/.test(planSrc2) &&
+  /codexChipHtml_\(\{[\s\S]{0,300}?cls: "plot-col-codex-chip"/.test(clientSrc) &&
+  !/style="background:' \+ escapeHtml\(/.test(planSrc2));
+log("the chip look lives in CSS and consumes --chip-color",
+  /\.codex-chip\[data-color\][^{]*\{[^}]*var\(--chip-color\)/.test(stylesSrc) &&
+  /\.codex-chip-group-label/.test(stylesSrc) &&
+  /\.plan-scene-pov-who\[data-color\][^{]*\{[^}]*var\(--chip-color\)/.test(stylesSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);

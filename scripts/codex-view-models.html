@@ -300,3 +300,27 @@
 
       return base;
     }
+
+    // One codex chip renderer (Phase F1). Every entity chip in the app builds
+    // its markup HERE: one data contract (data-codex-type / data-codex-id /
+    // data-color) and exactly ONE inline style slot - the --chip-color custom
+    // property, which the .codex-chip CSS family in Styles.html consumes.
+    // Looks live in CSS classes (opts.cls; defaults to the shared .codex-chip
+    // look); no renderer anywhere composes color/style strings. opts:
+    // { type, id, name (escaped here) | labelHtml (pre-built), color, cls,
+    // title, suffixHtml (e.g. remove button), attrs: [[name, value]] }.
+    function codexChipHtml_(opts) {
+      opts = opts || {};
+      var color = String(opts.color || "").trim();
+      var cls = String(opts.cls || "codex-chip");
+      var html = "<span class=\"" + escapeHtml(cls) + "\"";
+      html += " data-codex-type=\"" + escapeHtml(String(opts.type || "")) + "\"";
+      html += " data-codex-id=\"" + escapeHtml(String(opts.id == null ? "" : opts.id)) + "\"";
+      if (color) html += " data-color=\"" + escapeHtml(color) + "\" style=\"--chip-color:" + escapeHtml(color) + "\"";
+      if (opts.title) html += " title=\"" + escapeHtml(String(opts.title)) + "\"";
+      (opts.attrs || []).forEach(function (a) {
+        html += " " + String(a[0]) + "=\"" + escapeHtml(String(a[1] == null ? "" : a[1])) + "\"";
+      });
+      html += ">" + (opts.labelHtml != null ? String(opts.labelHtml) : escapeHtml(String(opts.name || ""))) + (opts.suffixHtml || "") + "</span>";
+      return html;
+    }

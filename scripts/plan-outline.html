@@ -632,7 +632,7 @@
                           '<span class="plan-scene-pov-chip" data-scene-id="' + escapeHtml(scene.id) + '">' +
                             '<span class="plan-scene-pov-type">' + escapeHtml(scenePovType_(scene) || "Type") + '</span>' +
                             '<span class="plan-scene-pov-sep">·</span>' +
-                            '<span class="plan-scene-pov-who"' + (function() { var cid = String(scene.povCharacterId || ""); if (!cid || cid === "narrator") return ""; var match = characters.find(function(c) { return String(c.id || "") === cid; }); var col = match ? String(match.color || "").trim() : ""; return col ? ' style="background:' + escapeHtml(col) + 'dd;color:#fff;border-radius:3px;padding:0 4px;"' : ""; })() + '>' + escapeHtml(_getPovCharacterName(scene, characters) || "Who") + '</span>' +
+                            codexChipHtml_({ type: "characters", id: scene.povCharacterId, name: _getPovCharacterName(scene, characters) || "Who", color: _getPovCharacterColor(scene, characters), cls: "plan-scene-pov-who" }) +
                             '<span class="plan-scene-pov-arrow">&#9660;</span>' +
                           '</span>' +
                         '</div>' +
@@ -997,17 +997,30 @@
       Object.keys(tagGroups).forEach(function (type) {
         var tags = tagGroups[type];
         if (!tags.length) return;
-        html += '<div style="font-size:9px;color:#64748b;text-transform:uppercase;letter-spacing:0.5px;margin:4px 0 2px;">' + typeLabels[type] + '</div>';
-        html += '<div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:2px;">';
+        html += '<div class="codex-chip-group-label">' + typeLabels[type] + '</div>';
+        html += '<div class="codex-chip-group">';
         html += tags.map(function (t) {
-          var colorStyle = t.color ? ' data-color="' + escapeHtml(t.color) + '" style="background:' + escapeHtml(t.color) + 'dd;color:#fff"' : "";
           var removeHtml = showRemove ? '<span class="plan-scene-tag-remove" data-scene-id="' + escapeHtml(scene.id) + '" data-codex-id="' + escapeHtml(t.id) + '" data-codex-type="' + escapeHtml(t.type) + '">&#10005;</span>' : "";
-          return '<span class="plan-scene-tag" data-scene-id="' + escapeHtml(scene.id) + '" data-codex-id="' + escapeHtml(t.id) + '" data-codex-type="' + escapeHtml(t.type) + '"' + colorStyle + '>' +
-            escapeHtml(t.name) + removeHtml + '</span>';
+          return codexChipHtml_({
+            type: t.type,
+            id: t.id,
+            name: t.name,
+            color: t.color,
+            cls: "codex-chip plan-scene-tag",
+            suffixHtml: removeHtml,
+            attrs: [["data-scene-id", scene.id]]
+          });
         }).join("");
         html += '</div>';
       });
       return html;
+    }
+
+    function _getPovCharacterColor(scene, characters) {
+      var cid = String(scene.povCharacterId || "");
+      if (!cid || cid === "narrator") return "";
+      var match = (characters || []).find(function (c) { return String(c.id || "") === cid; });
+      return match ? String(match.color || "").trim() : "";
     }
 
     function _getPovCharacterName(scene, characters) {
@@ -1158,7 +1171,7 @@
         html += items.map(function (entry) {
           var initials = String(entry.name || "").split(/\s+/).filter(Boolean).slice(0, 2).map(function (w) { return w.charAt(0).toUpperCase(); }).join("") || "?";
           var color = String(entry.color || "").trim();
-          var dotHtml = color ? '<span class="plan-codex-tag-dot" style="background:' + escapeHtml(color) + '"></span>' : "";
+          var dotHtml = color ? codexChipHtml_({ type: entry.type, id: entry.id, color: color, cls: "plan-codex-tag-dot", labelHtml: "" }) : "";
           return '<div class="plan-codex-tag-item' + (color ? ' has-color' : '') + '" data-codex-id="' + escapeHtml(String(entry.id)) + '" data-codex-type="' + escapeHtml(entry.type) + '">' +
             '<div class="plan-codex-tag-avatar">' + dotHtml + escapeHtml(initials) + '</div>' +
             '<div class="plan-codex-tag-name">' + escapeHtml(entry.name || "Untitled") + '</div>' +
