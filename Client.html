@@ -12264,19 +12264,31 @@ var notes = result.notes || [];
       "Resolution": "The aftermath: how the protagonist and the world have changed once the conflict is settled, and the loose ends tied."
     };
 
+    // Phase D (locked decision 5): Plot mode = the classic 5 rows - Entry
+    // point / Inciting incident / Mid point / Climax / Resolution - with
+    // Claire's "what changes" texts as row guides. Each beat row shows the
+    // change text of the landmark span that builds INTO that beat (and keeps
+    // that span's key, so the state rows' landmark links still find their
+    // row); the opening row keeps the classic entry guide. Extra plot points
+    // the author adds appear as more rows. Existing grids are never
+    // rewritten - see plotGridUpgradeSeed_ for the untouched-scaffold case.
     function newPlotGridData() {
       return {
         columns: [
           { id: "col-series-plot", label: "Series Plot", description: "", color: "#a9c7e8", kind: "series", width: 232 },
           { id: BOOK_PLOT_COL_ID, label: "Books Plot", description: "", color: "#f4b8c4", kind: "book", width: 245 }
         ],
-        rows: (typeof SCE_LANDMARK_SPANS !== "undefined" && SCE_LANDMARK_SPANS && SCE_LANDMARK_SPANS.length
-          ? SCE_LANDMARK_SPANS.map(function (span, i) {
-              return { id: "row-seed-" + (i + 1), scope: 0, label: span.title, spanKey: span.key, chapter: "", guide: span.change };
-            })
-          : PLOT_SEED_BEATS.map(function (beat, i) {
-              return { id: "row-seed-" + (i + 1), scope: 0, label: beat, chapter: "", guide: PLOT_BEAT_GUIDES[beat] || "" };
-            })),
+        rows: PLOT_SEED_BEATS.map(function (beat, i) {
+          var span = (typeof SCE_LANDMARK_SPANS !== "undefined" && SCE_LANDMARK_SPANS && i > 0) ? SCE_LANDMARK_SPANS[i - 1] : null;
+          return {
+            id: "row-seed-" + (i + 1),
+            scope: 0,
+            label: beat,
+            spanKey: span ? span.key : "",
+            chapter: "",
+            guide: span ? span.change : (PLOT_BEAT_GUIDES[beat] || "")
+          };
+        }),
         cells: {},
         viewPrefs: {},
         rowsByScope: {},
@@ -12440,6 +12452,62 @@ var notes = result.notes || [];
       return d;
     }
 
+    // Phase D: the scaffold is the classic 5 beats (locked decision 5). A
+    // grid still holding the OLD untouched 4-span scaffold - app-seeded rows
+    // that nobody renamed, reordered, or bound to chapters - upgrades to the
+    // 5 beats IN PLACE. Cells ride to the beat their span built INTO
+    // (row-seed-N -> row-seed-(N+1)); the new Entry point row starts clean.
+    // Anything the author customized renders as-is, never rewritten.
+    function plotGridUpgradeSeed_(d) {
+      if (!d || !Array.isArray(d.rows)) return d;
+      if (typeof SCE_LANDMARK_SPANS === "undefined" || !SCE_LANDMARK_SPANS || SCE_LANDMARK_SPANS.length !== 4) return d;
+      if (d.rows.length !== 4) return d;
+      for (var i = 0; i < 4; i++) {
+        var r = d.rows[i];
+        if (!r || String(r.id) !== "row-seed-" + (i + 1)) return d;
+        if (String(r.spanKey || "") !== String(SCE_LANDMARK_SPANS[i].key)) return d;
+        if (String(r.label || "") !== String(SCE_LANDMARK_SPANS[i].title)) return d;
+        if (String(r.chapter || "")) return d;
+      }
+      // Per-book row lists must be the untouched scaffold too (no bindings,
+      // no per-book renames) - those are author content.
+      var scopeLists = d.rowsByScope || {};
+      var clean = true;
+      Object.keys(scopeLists).forEach(function (sk) {
+        var list = scopeLists[sk] || [];
+        if (list.length !== 4) { clean = false; return; }
+        for (var j = 0; j < 4; j++) {
+          var sr = list[j];
+          if (!sr || String(sr.id) !== "row-seed-" + (j + 1) || String(sr.chapter || "")) { clean = false; return; }
+          if (String(sr.label || "") !== String(SCE_LANDMARK_SPANS[j].title)) { clean = false; return; }
+          if (String(sr.guide || "") !== String(SCE_LANDMARK_SPANS[j].change)) { clean = false; return; }
+        }
+      });
+      if (!clean) return d;
+
+      var seeded = newPlotGridData();
+      var cells = d.cells || {};
+      Object.keys(cells).forEach(function (sk) {
+        var map = cells[sk] || {};
+        var moved = {};
+        Object.keys(map).forEach(function (rid) {
+          var m = /^row-seed-([1-4])$/.exec(String(rid));
+          moved[m ? "row-seed-" + (Number(m[1]) + 1) : rid] = map[rid];
+        });
+        cells[sk] = moved;
+      });
+      d.cells = cells;
+      d.rows = seeded.rows;
+      Object.keys(scopeLists).forEach(function (sk) {
+        scopeLists[sk] = seeded.rows.map(function (r) {
+          var copy = {};
+          Object.keys(r).forEach(function (k) { copy[k] = r[k]; });
+          return copy;
+        });
+      });
+      return d;
+    }
+
     function plotGridParse(text) {
       try {
         var d = JSON.parse(text || "");
@@ -12459,7 +12527,7 @@ var notes = result.notes || [];
             });
             d.cells = nested;
           }
-          return plotGridMigrate(d);
+          return plotGridUpgradeSeed_(plotGridMigrate(d));
         }
       } catch (e) {}
       return null;
@@ -13634,6 +13702,34 @@ var notes = result.notes || [];
       ]);
     }
 
+    // Phase D (locked decision 5): "extra plot points are created in SCE" -
+    // the Plot toolbar's + Plot point appends a beat row to the active view.
+    // Book view adds to that book's rows; series view adds the same row id to
+    // every book block so series cells mirror, like the grid's own inserts.
+    function plotWireAddPointButton(stateVar, renderFn, btnId) {
+      var btn = document.getElementById(btnId);
+      if (!btn || btn._wired) return;
+      btn._wired = true;
+      btn.addEventListener("click", function () {
+        var live = stateVar.plotCtx;
+        if (!live || !live.data) return;
+        var row = { id: "row-" + Date.now() + "-" + Math.floor(Math.random() * 1000), scope: 0, label: "", chapter: "", guide: "" };
+        var view = stateVar.plotView != null && stateVar.plotView !== "" ? String(stateVar.plotView) : "";
+        if (view) {
+          plotGridScopeRows(live.data, view).push(row);
+        } else {
+          var lists = live.data.rowsByScope || {};
+          var keys = Object.keys(lists);
+          if (!keys.length) keys = ["series"];
+          keys.forEach(function (sk) {
+            plotGridScopeRows(live.data, sk).push({ id: row.id, scope: 0, label: "", chapter: "", guide: "" });
+          });
+        }
+        schedulePlotGridSave(live);
+        renderFn();
+      });
+    }
+
     // Reset the grid back to the default beats - guarded and undoable.
     function plotWireResetButton(stateVar, renderFn, btnId) {
       var btn = document.getElementById(btnId);
@@ -13837,6 +13933,7 @@ var notes = result.notes || [];
         });
       };
       plotWireAllColButtons(_sceState, sceRenderPlot, "scePlotAddSeriesCol", "scePlotAddSubCol");
+      plotWireAddPointButton(_sceState, sceRenderPlot, "scePlotAddPoint");
       plotWireResetButton(_sceState, sceRenderPlot, "scePlotReset");
       if (ctx.data) { render(); return; }
       // Fresh load: drop any stale grid first so it can't be edited mid-load.

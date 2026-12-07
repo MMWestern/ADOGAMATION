@@ -120,15 +120,55 @@ const gridFactory = new Function(
   "return newPlotGridData;"
 );
 const grid = gridFactory(spans)();
-log("Reset grid seeds the 4 Claire span rows",
-  grid.rows.length === 4 &&
-  grid.rows.map(function (r) { return r.label; }).join("|") === spans.map(function (s) { return s.title; }).join("|"));
-log("row guides are the 'What changes' texts",
-  grid.rows.map(function (r) { return r.guide; }).join("|") === spans.map(function (s) { return s.change; }).join("|"));
-log("rows carry their spanKey",
-  grid.rows.map(function (r) { return r.spanKey; }).join("|") === spans.map(function (s) { return s.key; }).join("|"));
+log("Reset grid seeds the classic 5 plot beats",
+  grid.rows.length === 5 &&
+  grid.rows.map(function (r) { return r.label; }).join("|") === "Entry point|Inciting incident|Mid point|Climax|Resolution");
+log("row guides are Claire's 'What changes' texts (each beat shows what builds INTO it)",
+  grid.rows[1].guide === spans[0].change && grid.rows[2].guide === spans[1].change &&
+  grid.rows[3].guide === spans[2].change && grid.rows[4].guide === spans[3].change &&
+  /reader enters/.test(grid.rows[0].guide));
+log("beat rows carry the spanKey of the span that builds into the beat",
+  grid.rows.map(function (r) { return r.spanKey || "-"; }).join("|") === "-|" + spans.map(function (s) { return s.key; }).join("|"));
 log("seed row ids stay stable",
-  grid.rows.map(function (r) { return r.id; }).join("|") === "row-seed-1|row-seed-2|row-seed-3|row-seed-4");
+  grid.rows.map(function (r) { return r.id; }).join("|") === "row-seed-1|row-seed-2|row-seed-3|row-seed-4|row-seed-5");
+
+// Untouched old 4-span scaffolds upgrade to the 5 beats; author content wins.
+const upSeed = new Function("SCE_LANDMARK_SPANS", "BOOK_PLOT_COL_ID", "PLOT_SEED_BEATS", "PLOT_BEAT_GUIDES",
+  extractFunction(clientSrc, "newPlotGridData") + "\n\n" +
+  extractFunction(clientSrc, "plotGridUpgradeSeed_") + "\n" +
+  "return plotGridUpgradeSeed_;")(
+  spans, "book-plot",
+  ["Entry point", "Inciting incident", "Mid point", "Climax", "Resolution"],
+  { "Entry point": "Where the reader enters the story.", "Inciting incident": "x", "Mid point": "x", "Climax": "x", "Resolution": "The aftermath." });
+function spanScaffoldDoc() {
+  return {
+    columns: [{ id: "col-series-plot" }, { id: "book-plot" }],
+    rows: spans.map(function (s, i) { return { id: "row-seed-" + (i + 1), scope: 0, label: s.title, spanKey: s.key, chapter: "", guide: s.change }; }),
+    cells: { series: { "row-seed-1": { "col-series-plot": "SETUP BEAT" }, "row-seed-4": { "col-series-plot": "END BEAT" } } },
+    rowsByScope: { "7": spans.map(function (s, i) { return { id: "row-seed-" + (i + 1), scope: 0, label: s.title, spanKey: s.key, chapter: "", guide: s.change }; }) },
+    viewPrefs: {}, strips: { corner: 30, guide: 216 }
+  };
+}
+const upDoc = spanScaffoldDoc();
+upSeed(upDoc);
+log("an untouched old scaffold upgrades to the 5 beats (cells ride to their beat)",
+  upDoc.rows.length === 5 &&
+  upDoc.rows.map(function (r) { return r.label; }).join("|") === "Entry point|Inciting incident|Mid point|Climax|Resolution" &&
+  upDoc.cells.series["row-seed-2"]["col-series-plot"] === "SETUP BEAT" &&
+  upDoc.cells.series["row-seed-5"]["col-series-plot"] === "END BEAT" &&
+  upDoc.rowsByScope["7"].length === 5);
+log("the Entry point row starts clean (no inherited cells)",
+  !upDoc.cells.series["row-seed-1"]);
+const boundDoc = spanScaffoldDoc();
+boundDoc.rowsByScope["7"][0].chapter = "ol-1";
+upSeed(boundDoc);
+log("chapter bindings count as author content (never silently rebound)",
+  boundDoc.rows.length === 4 && boundDoc.rowsByScope["7"][0].chapter === "ol-1");
+const renamedDoc = spanScaffoldDoc();
+renamedDoc.rows[0].label = "MY OWN ROW";
+upSeed(renamedDoc);
+log("a renamed row marks the grid as customized (renders as-is, never rewritten)",
+  renamedDoc.rows.length === 4 && renamedDoc.rows[0].label === "MY OWN ROW");
 
 const legacyGrid = gridFactory(undefined)();
 log("without the span model the legacy 5 beats seed (guard)",
@@ -1468,6 +1508,43 @@ log("thread edits hit the live Story grid and tab switches flush saves",
   /_sceState\.plotCtx\) states\.push\(_sceState\.plotCtx\)/.test(clientSrc) &&
   /flushPlotGridSave\(_sceState\.plotCtx\)/.test(clientSrc) &&
   /data-sce-mode/.test(coreSrc));
+
+// Extra plot points are created in the Story section and appear as rows.
+const scopeRowsFn = new Function(extractFunction(clientSrc, "plotGridScopeRows") + "\nreturn plotGridScopeRows;")();
+const addPointFn = new Function("document", "plotGridScopeRows", "schedulePlotGridSave",
+  extractFunction(clientSrc, "plotWireAddPointButton") + "\nreturn plotWireAddPointButton;");
+function makeAddPointWorld(view) {
+  const calls = [];
+  const data = {
+    rows: [],
+    rowsByScope: {
+      series: [{ id: "row-seed-1", scope: 0, label: "Entry point", chapter: "", guide: "" }],
+      "7": [{ id: "row-seed-1", scope: 0, label: "Entry point", chapter: "", guide: "" }]
+    }
+  };
+  let click = null;
+  const btn = { addEventListener: (ev, fn) => { click = fn; } };
+  const wire = addPointFn(
+    { getElementById: (id) => (id === "scePlotAddPoint" ? btn : null) },
+    scopeRowsFn,
+    () => calls.push("save")
+  );
+  wire({ plotCtx: { data }, plotView: view }, () => calls.push("render"), "scePlotAddPoint");
+  return { calls, data, fire: () => click() };
+}
+const wAdd = makeAddPointWorld("");
+wAdd.fire();
+log("extra plot points are created in the Story section and appear as rows (shared id across books)",
+  wAdd.data.rowsByScope.series.length === 2 && wAdd.data.rowsByScope["7"].length === 2 &&
+  wAdd.data.rowsByScope.series[1].id === wAdd.data.rowsByScope["7"][1].id &&
+  wAdd.calls.indexOf("save") !== -1 && wAdd.calls.indexOf("render") !== -1);
+const wAddBook = makeAddPointWorld("7");
+wAddBook.fire();
+log("book view adds the plot point to that book's rows only",
+  wAddBook.data.rowsByScope["7"].length === 2 && wAddBook.data.rowsByScope.series.length === 1);
+log("the Plot toolbar carries the extra-rows path",
+  /plotWireAddPointButton\(_sceState, sceRenderPlot, "scePlotAddPoint"\)/.test(clientSrc) &&
+  /id="scePlotAddPoint"/.test(indexSrc));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
