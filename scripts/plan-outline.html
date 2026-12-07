@@ -508,6 +508,134 @@
       return "<div class='scene-card' data-scene-id='" + sid + "'>" + parts.join("") + "</div>";
     }
 
+    // --- Phase E: Series <-> Book toggle in Plan mode ---
+    // Book (default): this book's outline - the one editing home. Series:
+    // every book of the series grouped by book, read-only, with navigation
+    // into each book. Series arcs/threads stay shared; per-book structure
+    // stays per book (the plot grid's series semantics, carried over).
+    var _planScope = "book";
+    var _planSeriesCache = {};
+    var _planSeriesPending = {};
+
+    function planScope() {
+      return _planScope === "series" ? "series" : "book";
+    }
+
+    function setPlanScope(scope) {
+      var safe = scope === "series" ? "series" : "book";
+      _planScope = safe;
+      var grid = document.getElementById("planOutlineGrid");
+      var seriesView = document.getElementById("planSeriesOverview");
+      var empty = document.getElementById("planOutlineEmpty");
+      var content = document.getElementById("planOutlineContent");
+      if (grid) grid.hidden = safe !== "book";
+      if (seriesView) seriesView.hidden = safe !== "series";
+      if (safe === "series") {
+        // The overview shows every book - even when this book has no
+        // outline of its own yet.
+        if (empty) empty.hidden = true;
+        if (content) content.hidden = false;
+      } else {
+        if (typeof renderPlanOutline === "function") renderPlanOutline();
+      }
+      // The toolbar's mutation buttons act on THIS book's outline - they
+      // make no sense over the series overview.
+      ["planOutlineAddAct", "planOutlineCreateFromOutline", "planOutlineSaveButton", "planOutlineDeleteAll"].forEach(function (id) {
+        var btn = document.getElementById(id);
+        if (btn) btn.disabled = safe !== "book";
+      });
+      Array.prototype.forEach.call(document.querySelectorAll("[data-plan-scope]"), function (btn) {
+        btn.classList.toggle("is-active", String(btn.getAttribute("data-plan-scope")) === safe);
+      });
+      if (safe === "series") renderPlanSeriesOverview_();
+    }
+
+    function renderPlanSeriesOverview_() {
+      var host = document.getElementById("planSeriesOverview");
+      if (!host) return;
+      var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+      if (!project) {
+        host.innerHTML = "<div class='plan-series-empty'>Select a project to see its series.</div>";
+        return;
+      }
+      var books = (typeof getProjectsForSeries === "function" && project.series)
+        ? getProjectsForSeries(project.series)
+        : (appState.projects || []).filter(function (p) {
+            return Number(p.series_id || 0) && Number(p.series_id || 0) === Number(project.series_id || 0);
+          });
+      if (!books.length) books = [project];
+      var currentRow = Number(project.rowNumber || 0);
+      // The current book renders from the LIVE outline (one source of truth).
+      if (project.project_id && typeof getPlanOutline === "function") {
+        _planSeriesCache[String(project.project_id)] = getPlanOutline();
+      }
+      host.innerHTML = books.map(function (b) {
+        var isCurrent = Number(b.rowNumber || 0) === currentRow;
+        var bookNum = (typeof homeBookNumber === "function" ? homeBookNumber(b) : "") || "?";
+        return "<div class='plan-series-book" + (isCurrent ? " is-current" : "") + "'>" +
+          "<div class='plan-series-book-head'>" +
+            "<span class='plan-series-book-num'>BOOK " + escapeHtml(String(bookNum)) + "</span>" +
+            "<span class='plan-series-book-title'>" + escapeHtml(String(b.title || "Untitled")) + "</span>" +
+            (isCurrent ? "<span class='plan-series-book-badge'>current</span>" : "") +
+            "<button type='button' class='plan-toolbar-btn plan-series-open' data-plan-open-row='" + escapeHtml(String(b.rowNumber || "")) + "'>Open</button>" +
+          "</div>" +
+          "<div class='plan-series-book-body' data-plan-series-outline='" + escapeHtml(String(b.project_id || "")) + "'></div>" +
+          "</div>";
+      }).join("");
+      Array.prototype.forEach.call(host.querySelectorAll("[data-plan-series-outline]"), function (body) {
+        loadPlanSeriesOutline_(body.getAttribute("data-plan-series-outline"), body);
+      });
+      Array.prototype.forEach.call(host.querySelectorAll("[data-plan-open-row]"), function (btn) {
+        btn.addEventListener("click", function () {
+          var row = Number(btn.getAttribute("data-plan-open-row") || 0);
+          if (!row) return;
+          if (typeof selectProject === "function") selectProject(row);
+          setPlanScope("book");
+        });
+      });
+    }
+
+    // One book's outline for the series overview: cached, read-only. The
+    // live outline of the current book always wins (it is the editing home).
+    function loadPlanSeriesOutline_(projectId, bodyEl) {
+      if (!projectId || !bodyEl) return;
+      if (_planSeriesCache[projectId] != null) {
+        bodyEl.innerHTML = planSeriesOutlineHtml_(_planSeriesCache[projectId]);
+        return;
+      }
+      if (!_planSeriesPending[projectId]) {
+        _planSeriesPending[projectId] = (typeof callAppsScriptJson === "function")
+          ? callAppsScriptJson("getSupabaseProjectOutlineJsonFromClient", [projectId]).then(function (res) {
+              _planSeriesCache[projectId] = (res && res.ok && res.outline) ? res.outline : null;
+            }, function () { _planSeriesCache[projectId] = null; })
+          : Promise.resolve();
+      }
+      _planSeriesPending[projectId].then(function () {
+        bodyEl.innerHTML = planSeriesOutlineHtml_(_planSeriesCache[projectId]);
+      });
+    }
+
+    function planSeriesOutlineHtml_(outline) {
+      var acts = (outline && outline.acts) || [];
+      if (!acts.length) return "<div class='plan-series-empty'>No outline yet.</div>";
+      var html = "";
+      acts.forEach(function (act) {
+        var chapters = act.children || [];
+        html += "<div class='plan-series-act'>" + escapeHtml(String(act.title || "")) +
+          "<span class='plan-series-count'>" + chapters.length + " ch</span></div>";
+        html += chapters.map(function (ch) {
+          var scenes = (ch.children || []).length;
+          var target = Number(ch.targetWordCount || 0);
+          return "<div class='plan-series-chapter'>" +
+            "<span class='plan-series-chapter-title'>" + escapeHtml(String(ch.title || "Untitled")) + "</span>" +
+            "<span class='plan-series-chapter-meta'>" + scenes + " scene(s)" +
+            (target ? " \u00b7 " + target.toLocaleString() + " word target" : "") + "</span>" +
+            "</div>";
+        }).join("");
+      });
+      return html;
+    }
+
     function movePlanNode(nodeId, direction) {
       var outline = getPlanOutline();
       outline.acts = outline.acts || [];

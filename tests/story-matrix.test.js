@@ -1564,6 +1564,82 @@ wPlot.api.storyDeleteNode_("k1");
 log("a Story delete refreshes the Story plot (the one live grid)",
   wPlot.calls.indexOf("renderPlot") !== -1);
 
+// --- Phase E: Series <-> Book in Plan mode ---
+console.log("\n== Phase E: Plan Series <-> Book ==");
+const planScopeApi = new Function(
+  "document", "renderPlanOutline", "getPlanOutline", "getSelectedProject",
+  "getProjectsForSeries", "homeBookNumber", "escapeHtml", "appState", "callAppsScriptJson", "selectProject",
+  "var _planScope = \"book\";\nvar _planSeriesCache = {};\nvar _planSeriesPending = {};\n" +
+  extractFunction(planSrc2, "planScope") + "\n\n" +
+  extractFunction(planSrc2, "setPlanScope") + "\n\n" +
+  extractFunction(planSrc2, "renderPlanSeriesOverview_") + "\n\n" +
+  extractFunction(planSrc2, "loadPlanSeriesOutline_") + "\n\n" +
+  extractFunction(planSrc2, "planSeriesOutlineHtml_") + "\n" +
+  "return { planScope: planScope, setPlanScope: setPlanScope, planSeriesOutlineHtml_: planSeriesOutlineHtml_ };"
+);
+function makePlanScopeWorld() {
+  const els = {
+    planOutlineGrid: { hidden: false },
+    planSeriesOverview: { hidden: true, innerHTML: "", querySelectorAll: () => [] },
+    planOutlineEmpty: { hidden: true },
+    planOutlineContent: { hidden: false },
+    planOutlineAddAct: { disabled: false },
+    planOutlineCreateFromOutline: { disabled: false },
+    planOutlineSaveButton: { disabled: false },
+    planOutlineDeleteAll: { disabled: false }
+  };
+  const btnActive = { book: true, series: false };
+  const btns = ["book", "series"].map((m) => ({
+    getAttribute: () => m,
+    classList: { toggle: (cls, on) => { if (cls === "is-active") btnActive[m] = on; } }
+  }));
+  const calls = [];
+  const api = planScopeApi(
+    { getElementById: (id) => els[id] || null, querySelectorAll: () => btns },
+    () => calls.push("renderPlanOutline"),
+    () => ({ acts: [{ id: "a", title: "Act I", children: [{ id: "c1", title: "Chapter 1", children: [{}, {}], targetWordCount: 3000 }] }] }),
+    () => ({ rowNumber: 7, project_id: "p7", series: "Saga", series_id: 3 }),
+    () => [
+      { rowNumber: 7, project_id: "p7", title: "Book One", b_number: 1 },
+      { rowNumber: 8, project_id: "p8", title: "Book Two", b_number: 2 }
+    ],
+    (b) => b.b_number,
+    (s) => String(s == null ? "" : s),
+    { projects: [] },
+    () => ({ then: function (res) { return this; } }),
+    (row) => calls.push("select:" + row)
+  );
+  return { api, els, btnActive, calls };
+}
+const wScope = makePlanScopeWorld();
+wScope.api.setPlanScope("series");
+log("Series mode shows every book of the series (grouped, current marked)",
+  /BOOK 1/.test(wScope.els.planSeriesOverview.innerHTML) && /Book Two/.test(wScope.els.planSeriesOverview.innerHTML) &&
+  /plan-series-book-badge/.test(wScope.els.planSeriesOverview.innerHTML) &&
+  /data-plan-open-row='8'/.test(wScope.els.planSeriesOverview.innerHTML));
+log("Series mode hides the book grid and disables this-book mutations",
+  wScope.els.planOutlineGrid.hidden === true && wScope.els.planSeriesOverview.hidden === false &&
+  wScope.els.planOutlineEmpty.hidden === true && wScope.els.planOutlineContent.hidden === false &&
+  wScope.els.planOutlineAddAct.disabled === true && wScope.els.planOutlineDeleteAll.disabled === true &&
+  wScope.btnActive.series === true);
+const seriesHtml = wScope.api.planSeriesOutlineHtml_({ acts: [{ title: "Act I", children: [
+  { title: "Chapter 1", children: [{}, {}], targetWordCount: 3000 },
+  { title: "Chapter 2", children: [{}] }
+] }] });
+log("each book's outline reads at a glance (acts, chapters, scenes, targets)",
+  /plan-series-act/.test(seriesHtml) && /Chapter 1/.test(seriesHtml) &&
+  /2 scene\(s\)/.test(seriesHtml) && /3,?000 word target/.test(seriesHtml) &&
+  /1 scene\(s\)/.test(seriesHtml));
+wScope.api.setPlanScope("book");
+log("Book mode restores the live outline (and re-enables its tools)",
+  wScope.calls.indexOf("renderPlanOutline") !== -1 && wScope.els.planOutlineGrid.hidden === false &&
+  wScope.els.planSeriesOverview.hidden === true && wScope.els.planOutlineDeleteAll.disabled === false &&
+  wScope.btnActive.book === true);
+log("Plan wires the Series <-> Book toggle (Open jumps to the book)",
+  /data-plan-scope="series"/.test(indexSrc) && /id="planSeriesOverview"/.test(indexSrc) &&
+  /setPlanScope\(btn\.getAttribute\("data-plan-scope"\)\)/.test(bindSrc) &&
+  /selectProject\(row\);/.test(planSrc2) && /setPlanScope\("book"\);/.test(planSrc2));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
