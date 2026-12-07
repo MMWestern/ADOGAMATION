@@ -467,6 +467,61 @@ var SCE_LANDMARK_SPANS = [
       return null;
     }
 
+    // --- Plot <-> Timeline: one axis, two zoom levels, made visible ---
+    // The 5 plot beats sit at the landmark span boundaries on the 15-state
+    // track: each span's "what changes" builds INTO the beat at its end
+    // (the opening at state 1). The Plot view shows the beats as rows; the
+    // timeline marks the same beats on the state rows and on the chapter a
+    // beat is pinned to. Row labels live in the plot grid (the editing
+    // home); `names` (the plot seed beats) is only the fallback used when
+    // the grid isn't loaded in this session.
+    function sceBeatLandmarks_(names) {
+      var out = [];
+      var rows = scePlotRowLists_();
+      var entryName = "";
+      rows.forEach(function (r) {
+        if (r && String(r.id) === "row-seed-1" && String(r.label || "").trim()) entryName = String(r.label).trim();
+      });
+      out.push({ name: entryName || (names && names[0]) || "", pos: 1, spanKey: "" });
+      SCE_LANDMARK_SPANS.forEach(function (span, i) {
+        var name = (names && names[i + 1]) || "";
+        rows.forEach(function (r) {
+          if (r && String(r.spanKey || "") === String(span.key) && String(r.label || "").trim()) name = String(r.label).trim();
+        });
+        out.push({ name: name, pos: Number(span.to), spanKey: span.key });
+      });
+      return out.filter(function (b) { return !!b.name; });
+    }
+
+    // Which plot beat is pinned to which chapter: chapter_key -> row label.
+    // Every row list is searched, so a per-book rename can't hide a pin.
+    function sceBeatPinLabels_() {
+      var out = {};
+      scePlotRowLists_().forEach(function (r) {
+        if (r && r.chapter && String(r.label || "").trim()) out[String(r.chapter)] = String(r.label).trim();
+      });
+      return out;
+    }
+
+    // Every plot row list of the loaded plot grid (the template rows plus
+    // each book block's own copies, later lists winning by row id).
+    function scePlotRowLists_() {
+      var data = (_sceState && _sceState.plotCtx && _sceState.plotCtx.data) || null;
+      if (!data) return [];
+      var byId = {};
+      var order = [];
+      var add = function (r) {
+        if (!r || r.id == null) return;
+        if (!byId[String(r.id)]) order.push(String(r.id));
+        byId[String(r.id)] = r;
+      };
+      (data.rows || []).forEach(add);
+      Object.keys(data.rowsByScope || {}).forEach(function (sk) {
+        (data.rowsByScope[sk] || []).forEach(add);
+      });
+      return order.map(function (id) { return byId[id]; });
+    }
+
 var SCE_DEFAULT_LAYERS = [
       { name: "Sub Plot 1", color: "#3b82f6", position: 0 },
       { name: "Sub Plot 2", color: "#ef4444", position: 1 },

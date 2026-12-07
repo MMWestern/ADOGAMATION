@@ -1601,6 +1601,88 @@ log("the Story header wires Book | Series and the track sits under the timeline"
   /selectProject\(row\);[\s\S]{0,120}?setSceScope\("book"\)/.test(coreSrc) &&
   /sce-series-mini-track/.test(coreSrc));
 
+// --- Plot <-> Timeline: one axis, two zoom levels, made visible ---
+console.log("\n== Plot <-> Timeline connection ==");
+const connFn = new Function("SCE_LANDMARK_SPANS", "_sceState",
+  extractFunction(coreSrc, "scePlotRowLists_") + "\n" +
+  extractFunction(coreSrc, "sceBeatLandmarks_") + "\n" +
+  extractFunction(coreSrc, "sceBeatPinLabels_") + "\n" +
+  "return { sceBeatLandmarks_: sceBeatLandmarks_, sceBeatPinLabels_: sceBeatPinLabels_ };");
+function makeConnWorld(rows, rowsByScope, names) {
+  const api = connFn(
+    [{ key: "opening_inciting", title: "Opening \u2192 Inciting incident", from: 1, to: 3, change: "c1" },
+     { key: "inciting_midpoint", title: "Inciting incident \u2192 Midpoint", from: 4, to: 8, change: "c2" },
+     { key: "midpoint_climax", title: "Midpoint \u2192 Climax", from: 9, to: 14, change: "c3" },
+     { key: "climax_resolution", title: "Climax \u2192 Resolution", from: 15, to: 15, change: "c4" }],
+    { plotCtx: { data: { rows: rows || [], rowsByScope: rowsByScope || {} } } }
+  );
+  return {
+    beats: api.sceBeatLandmarks_(names || ["Entry point", "Inciting incident", "Mid point", "Climax", "Resolution"]),
+    pins: api.sceBeatPinLabels_()
+  };
+}
+const wBeats = makeConnWorld([], {});
+log("the 5 beats sit at the landmark boundaries on the track (1|3|8|14|15)",
+  wBeats.beats.map(function (b) { return b.pos; }).join("|") === "1|3|8|14|15" &&
+  wBeats.beats.map(function (b) { return b.name; }).join("|") ===
+    "Entry point|Inciting incident|Mid point|Climax|Resolution");
+const wBeats2 = makeConnWorld([
+  { id: "row-seed-1", label: "The Opening", spanKey: "" },
+  { id: "row-seed-3", label: "The Turn", spanKey: "inciting_midpoint" }
+], {});
+log("beat names follow the plot rows (the rows are the editing home)",
+  wBeats2.beats.map(function (b) { return b.name; }).join("|") ===
+    "The Opening|Inciting incident|The Turn|Climax|Resolution");
+const wPins = makeConnWorld(
+  [{ id: "row-seed-3", label: "Mid point", chapter: "ol-7", spanKey: "inciting_midpoint" }],
+  { "7": [{ id: "row-seed-4", label: "Showdown", chapter: "ol-9", spanKey: "midpoint_climax" }] });
+log("beat pins map the chapter key to the row label (every row list searched)",
+  wPins.pins["ol-7"] === "Mid point" && wPins.pins["ol-9"] === "Showdown" &&
+  Object.keys(makeConnWorld([], {}).pins).length === 0);
+const hintFn = new Function("SCE_LANDMARK_SPANS", "_sceState", "sceOutlineChapters_", "chapterDisplayLabel", "escapeHtml",
+  extractFunction(clientSrc, "plotChapterStateSpan_") + "\n" +
+  extractFunction(clientSrc, "plotStatesLabel_") + "\n" +
+  extractFunction(clientSrc, "plotRowTrackHint_") + "\n" +
+  extractFunction(clientSrc, "plotRowChapterOptionsHtml_") + "\n" +
+  "return { plotRowTrackHint_: plotRowTrackHint_, plotRowChapterOptionsHtml_: plotRowChapterOptionsHtml_ };");
+function makeHintWorld(chapters, sceChapters) {
+  const api = hintFn(
+    [{ key: "opening_inciting", from: 1, to: 3, change: "c1" },
+     { key: "inciting_midpoint", from: 4, to: 8, change: "c2" },
+     { key: "midpoint_climax", from: 9, to: 14, change: "c3" },
+     { key: "climax_resolution", from: 15, to: 15, change: "c4" }],
+    { chapters: sceChapters || [] },
+    function () { return chapters || []; },
+    function (i, t) { return "CHAPTER " + (i + 1) + (t ? " - " + t : ""); },
+    function (s) { return String(s == null ? "" : s); }
+  );
+  return { hint: api.plotRowTrackHint_, options: api.plotRowChapterOptionsHtml_ };
+}
+const wHint = makeHintWorld(
+  [{ id: "ol-1", title: "First" }, { id: "ol-7", title: "Awakening" }],
+  [{ chapter_key: "ol-7", start_state: 7, end_state: 9 }]);
+const hintSpan = wHint.hint({ id: "row-seed-3", spanKey: "inciting_midpoint", chapter: "" });
+log("a beat row says where it sits on the 15-state track (and jumps to the Timeline)",
+  /states 4\u20138 build in \u00b7 lands at 8/.test(hintSpan) &&
+  /class='plot-row-track' data-plot-jump='timeline'/.test(hintSpan));
+log("the opening row says it opens the track",
+  /opens the track at state 1/.test(wHint.hint({ id: "row-seed-1", spanKey: "", chapter: "" })));
+log("a pinned beat names its chapter and that chapter's states",
+  /in Ch 2 \(states 7\u20139\)/.test(wHint.hint({ id: "row-seed-3", spanKey: "inciting_midpoint", chapter: "ol-7" })));
+const hintOpts = wHint.options({ id: "row-seed-3" });
+log("the chapter dropdown carries each chapter's states (picking in track terms)",
+  /CHAPTER 2 - Awakening \u00b7 states 7\u20139/.test(hintOpts) &&
+  /CHAPTER 1 - First(?! \u00b7)/.test(hintOpts));
+log("a row off the landmarks shows nothing (extra plot points stay free)",
+  wHint.hint({ id: "row-x", spanKey: "", chapter: "" }) === "");
+log("the Timeline draws the beats/pins and both surfaces jump between each other",
+  /sce-beat-chip/.test(timelineSrc) && /sce-beat-pin/.test(timelineSrc) &&
+  /data-sce-jump='plot'/.test(timelineSrc) &&
+  /setSCEMode\(el\.getAttribute\("data-sce-jump"\)\)/.test(timelineSrc) &&
+  /plotRowTrackHint_\(r\)/.test(clientSrc) && /data-plot-jump='timeline'/.test(clientSrc) &&
+  /closest\("\[data-plot-jump\]"\)/.test(clientSrc) &&
+  /beatByPos\[Number\(state\.position\)\] \? 18/.test(timelineSrc));
+
 // Extra plot points are created in the Story section and appear as rows.
 const scopeRowsFn = new Function(extractFunction(clientSrc, "plotGridScopeRows") + "\nreturn plotGridScopeRows;")();
 const addPointFn = new Function("document", "plotGridScopeRows", "schedulePlotGridSave",

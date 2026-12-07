@@ -611,6 +611,16 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
       headerHtml += "</div>";
       header.innerHTML = headerHtml;
 
+      // Plot beats on the track (one axis, two zoom levels, made visible):
+      // landmark chips on the state rows and pin badges on chapter chips.
+      var beatByPos = {};
+      if (typeof sceBeatLandmarks_ === "function") {
+        sceBeatLandmarks_(typeof PLOT_SEED_BEATS !== "undefined" ? PLOT_SEED_BEATS : null).forEach(function (b) {
+          beatByPos[Number(b.pos)] = b;
+        });
+      }
+      var beatPins = (typeof sceBeatPinLabels_ === "function") ? sceBeatPinLabels_() : {};
+
       // Build body HTML
       var bodyHtml = "";
 
@@ -650,9 +660,11 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
         // height:auto, so flexbox sizes the row to the tallest cell. Only the
         // state label needs a floor, because its purpose line must never spill
         // over the row below.
-        var rowH = 40 + (state.purpose ? 34 : 0);
+        // +18 when a plot-beat chip lands on the label (one axis, two zoom
+        // levels): the chip line must never spill over the row below.
+        var rowH = 40 + (state.purpose ? 34 : 0) + (beatByPos[Number(state.position)] ? 18 : 0);
         rowStates.forEach(function (s) {
-          var h = 40 + (s.purpose ? 34 : 0);
+          var h = 40 + (s.purpose ? 34 : 0) + (beatByPos[Number(s.position)] ? 18 : 0);
           if (h > rowH) rowH = h;
         });
 
@@ -680,8 +692,10 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
             bodyHtml += "<div class='sce-state-number'>" + state.position + "</div>";
             bodyHtml += "<div class='sce-state-name' data-state-id='" + state.id + "'>" + escapeHtml(state.name) + "</div>";
             bodyHtml += "</div>";
+            var beatLandEp = beatByPos[Number(state.position)];
+            if (beatLandEp) bodyHtml += "<button type='button' class='sce-beat-chip' data-sce-jump='plot' title='Story beat on the 15-state track - click for the Plot view'>" + "\u25c6 " + escapeHtml(beatLandEp.name) + "</button>";
             var spanLinkEp = typeof sceSpanForStatePosition === "function" ? sceSpanForStatePosition(state.position) : null;
-            if (spanLinkEp) bodyHtml += "<div class='sce-state-span-link'>" + escapeHtml(spanLinkEp.title) + "</div>";
+            if (spanLinkEp) bodyHtml += "<button type='button' class='sce-state-span-link' data-sce-jump='plot' title='Claire landmark span - click for the Plot view'>" + escapeHtml(spanLinkEp.title) + "</button>";
             if (state.purpose) bodyHtml += "<div class='sce-state-purpose'>" + escapeHtml(state.purpose) + "</div>";
             bodyHtml += "</div>";
           });
@@ -698,8 +712,10 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
           var stateColor = sceStateColor(state);
           bodyHtml += "<button type='button' class='sce-state-color' data-state-id='" + state.id + "' data-state-pos='" + state.position + "' title='Set colour for chapters and scenes in this state' style='background:" + stateColor + ";'></button>";
           bodyHtml += "</div>";
+          var beatLand = beatByPos[Number(state.position)];
+          if (beatLand) bodyHtml += "<button type='button' class='sce-beat-chip' data-sce-jump='plot' title='Story beat on the 15-state track - click for the Plot view'>" + "\u25c6 " + escapeHtml(beatLand.name) + "</button>";
           var spanLink = typeof sceSpanForStatePosition === "function" ? sceSpanForStatePosition(state.position) : null;
-          if (spanLink) bodyHtml += "<div class='sce-state-span-link'>" + escapeHtml(spanLink.title) + "</div>";
+          if (spanLink) bodyHtml += "<button type='button' class='sce-state-span-link' data-sce-jump='plot' title='Claire landmark span - click for the Plot view'>" + escapeHtml(spanLink.title) + "</button>";
           if (state.purpose) bodyHtml += "<div class='sce-state-purpose'>" + escapeHtml(state.purpose) + "</div>";
           bodyHtml += "</div>";
         }
@@ -740,6 +756,8 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
             var chNum = getChapterNumber(chapter.id);
             bodyHtml += "<div class='sce-chapter-block' data-chapter-id='" + chapter.id + "' draggable='true' style='background:" + chColor + "22;border:1px solid " + chColor + "55;border-radius:4px;padding:4px 8px;cursor:grab;'>";
             bodyHtml += "<div class='sce-chapter-title'><span style='color:" + chColor + "'>Ch" + chNum + "</span> - " + escapeHtml((typeof sceChapterDisplayTitle_ === "function" ? sceChapterDisplayTitle_(chapter) : (chapter.title || "Untitled"))) + "</div>";
+            var beatPin = beatPins[String(chapter.chapter_key || "")];
+            if (beatPin) bodyHtml += "<button type='button' class='sce-beat-pin' data-sce-jump='plot' title='A plot beat is pinned to this chapter - click for the Plot view'>" + "\u25c6 " + escapeHtml(beatPin) + "</button>";
             if (String(chapter.notes || "").trim()) {
               bodyHtml += "<div class='sce-block-desc'>" + escapeHtml(chapter.notes) + "</div>";
             }
@@ -798,6 +816,16 @@ if (!sceGetColHidden("chapters")) headerHtml += "<div class='sce-layer-header' d
       });
 
       body.innerHTML = bodyHtml;
+
+      // The beat chips, pin badges and landmark links jump to the Plot view
+      // (one axis, two zoom levels). Stopping propagation keeps the state
+      // label's own select behavior out of the way.
+      body.querySelectorAll("[data-sce-jump]").forEach(function (el) {
+        el.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          if (typeof setSCEMode === "function") setSCEMode(el.getAttribute("data-sce-jump"));
+        });
+      });
 
       // Apply persisted column widths and enable drag-to-resize
       sceApplyColWidths();

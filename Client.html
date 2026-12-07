@@ -12827,9 +12827,66 @@ var notes = result.notes || [];
         var label = (typeof chapterDisplayLabel === "function")
           ? chapterDisplayLabel(i, ch.title)
           : ("Chapter " + (i + 1));
+        // The chapter's states on the shared 15-state track ride along, so
+        // "where the beat lands" can be picked in track terms.
+        var span = plotChapterStateSpan_(ch.id);
+        if (span) label += " \u00b7 states " + plotStatesLabel_(span.from, span.to);
         html += "<option value='" + escapeHtml(ch.id) + "'" + (current === String(ch.id) ? " selected" : "") + ">" + escapeHtml(label) + "</option>";
       });
       return html;
+    }
+
+    // The plan/writing chapter's placement on the 15-state track: the SCE
+    // timeline chapter linked to it (chapter_key) carries the states.
+    function plotChapterStateSpan_(chapterId) {
+      if (!chapterId) return null;
+      var chs = (typeof _sceState !== "undefined" && _sceState && _sceState.chapters) || [];
+      for (var i = 0; i < chs.length; i++) {
+        var ch = chs[i];
+        if (ch && String(ch.chapter_key || "") === String(chapterId)) {
+          var from = Number(ch.start_state || 0);
+          var to = Number(ch.end_state != null ? ch.end_state : ch.start_state || 0);
+          if (from > 0) return { from: from, to: to || from };
+        }
+      }
+      return null;
+    }
+
+    function plotStatesLabel_(from, to) {
+      return Number(to) > Number(from) ? (from + "\u2013" + to) : String(from);
+    }
+
+    // The row-guide cell's track line: where this beat sits on the shared
+    // 15-state track (Claire's landmark spans) and, when a chapter is
+    // pinned, where that chapter sits - the Plot view's half of "one axis,
+    // two zoom levels". Clicking jumps to the Timeline.
+    function plotRowTrackHint_(row) {
+      if (!row) return "";
+      var parts = [];
+      var span = null;
+      if (row.spanKey && typeof SCE_LANDMARK_SPANS !== "undefined" && SCE_LANDMARK_SPANS) {
+        SCE_LANDMARK_SPANS.forEach(function (s) {
+          if (String(s.key) === String(row.spanKey)) span = s;
+        });
+      }
+      if (span) parts.push("states " + plotStatesLabel_(span.from, span.to) + " build in \u00b7 lands at " + span.to);
+      else if (String(row.id) === "row-seed-1") parts.push("opens the track at state 1");
+      if (row.chapter) {
+        var chapters = (typeof sceOutlineChapters_ === "function") ? sceOutlineChapters_() : [];
+        var idx = -1;
+        chapters.forEach(function (c, i) { if (String(c.id) === String(row.chapter)) idx = i; });
+        if (idx >= 0) {
+          var label = (typeof chapterDisplayLabel === "function")
+            ? chapterDisplayLabel(idx, chapters[idx].title)
+            : ("Chapter " + (idx + 1));
+          var short = label.replace(/^CHAPTER /i, "Ch ").replace(/ - .*$/, "");
+          var pspan = plotChapterStateSpan_(row.chapter);
+          parts.push("in " + short + (pspan ? " (states " + plotStatesLabel_(pspan.from, pspan.to) + ")" : ""));
+        }
+      }
+      if (!parts.length) return "";
+      return "<button type='button' class='plot-row-track' data-plot-jump='timeline' title='Where this beat sits on the 15-state story track - click for the Timeline'>" +
+        escapeHtml(parts.join(" \u00b7 ")) + "</button>";
     }
 
     // All reads and writes for one plot document run in order, so swapping
@@ -13177,7 +13234,7 @@ var notes = result.notes || [];
         plotGridScopeRows(data, sk).forEach(function (r) {
           html += "<tr class='plot-row' data-row-id='" + r.id + "'>" +
             "<td class='plot-row-label'><span class='plot-row-grip' data-row-grip='" + r.id + "' title='Drag to move row'>&#x283F;</span><span class='plot-row-del' data-row-del='" + r.id + "' title='Delete row'>&times;</span><span class='plot-row-insert' data-row-insert-above='" + r.id + "' title='Insert a row here'>+</span></td>" +
-            "<td class='plot-row-guide'><div class='plot-guide-label' contenteditable data-guide-label-row='" + r.id + "' title='Click to rename this row'>" + escapeHtml(r.label || "") + "</div><select class='plot-row-chapter' data-row-chapter='" + r.id + "' title='The chapter this beat lands in'>" + plotRowChapterOptionsHtml_(r) + "</select><div class='plot-guide-text' contenteditable data-guide-row='" + r.id + "'>" + escapeHtml(r.guide || "") + "</div></td>" +
+            "<td class='plot-row-guide'><div class='plot-guide-label' contenteditable data-guide-label-row='" + r.id + "' title='Click to rename this row'>" + escapeHtml(r.label || "") + "</div><select class='plot-row-chapter' data-row-chapter='" + r.id + "' title='The chapter this beat lands in'>" + plotRowChapterOptionsHtml_(r) + "</select>" + plotRowTrackHint_(r) + "<div class='plot-guide-text' contenteditable data-guide-row='" + r.id + "'>" + escapeHtml(r.guide || "") + "</div></td>" +
             "";
           if (!hideSeries) {
             seriesCols.forEach(function (col) {
@@ -13204,6 +13261,15 @@ var notes = result.notes || [];
 
       if (!host._plotWired) {
         host._plotWired = true;
+
+        // The track line in the row-guide cell jumps to the Timeline (one
+        // axis, two zoom levels - same track, state zoom).
+        host.addEventListener("click", function (e) {
+          var jump = e.target && e.target.closest ? e.target.closest("[data-plot-jump]") : null;
+          if (jump && typeof setSCEMode === "function") {
+            setSCEMode(jump.getAttribute("data-plot-jump"));
+          }
+        });
 
         host.addEventListener("input", function (e) {
           var t = e.target;
