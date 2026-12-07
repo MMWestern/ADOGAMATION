@@ -1013,8 +1013,19 @@
       var deleteBtn = document.getElementById("sceChapterDelete");
       if (deleteBtn) {
         deleteBtn.addEventListener("click", function () {
-          if (!confirm("Delete this chapter and all its scenes?")) return;
           if (sceMutationBlocked("delete chapter")) return;
+          // Phase C: a linked chapter is ONE story object - deleting it here
+          // removes it from Plan, prose, notes/fixes, blocks and plot refs
+          // too (dialog names it all, bundle restorable). Unlinked legacy
+          // rows stay placement-only.
+          if (chapter.chapter_key && typeof storyDeleteNode_ === "function") {
+            storyDeleteNode_(String(chapter.chapter_key), function () {
+              renderSCETimeline();
+              renderSCEInspector();
+            });
+            return;
+          }
+          if (!confirm("Delete this chapter and all its scenes?")) return;
           // Capture the chapter, its scenes and any blocks anchored to them
           // before the delete, so undo can put all three back.
           var snap = sceSnapshotChapter(chapter.id);
@@ -1184,8 +1195,18 @@
       var deleteBtn = document.getElementById("sceSceneDelete");
       if (deleteBtn) {
         deleteBtn.addEventListener("click", function () {
-          if (!confirm("Delete this scene?")) return;
           if (sceMutationBlocked("delete scene")) return;
+          // Phase C: linked scenes are ONE story object with the plan scene -
+          // one delete flow removes both (and the anchored blocks), with the
+          // bundle restorable. Unlinked legacy rows stay placement-only.
+          if (scene.scene_key && typeof storyDeleteNode_ === "function") {
+            storyDeleteNode_(String(scene.scene_key), function () {
+              renderSCETimeline();
+              renderSCEInspector();
+            });
+            return;
+          }
+          if (!confirm("Delete this scene?")) return;
           var snap = sceSnapshotScene(scene.id);
           supabaseRunner
             .withSuccessHandler(function () {

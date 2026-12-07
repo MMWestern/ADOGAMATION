@@ -12576,11 +12576,24 @@ var notes = result.notes || [];
       return null;
     }
 
+    // Load-only access to the plot grid document (no write-back). The delete
+    // flow uses it to gather beat references before anything is removed.
+    function plotThreadLoad_(scope) {
+      var key = plotThreadScopeKey(scope);
+      if (!key) return Promise.resolve(null);
+      if (plotThreadData(scope)) return Promise.resolve(plotThreadData(scope));
+      var live = _plotThreadLiveCtx(scope);
+      if (live) return Promise.resolve(live.data);
+      return plotGridLoad(scope).then(function (data) {
+        _plotThreadCache[key] = { data: data };
+        return data;
+      });
+    }
+
     // Read-modify-write on the thread registry (the plot grid document).
     // Prefers the live workspace grid (one in-memory copy) and otherwise
     // loads, mutates and saves through the per-scope doc chain.
-    function plotThreadRegistry_(scope, mutator) {
-      var key = plotThreadScopeKey(scope);
+    function plotThreadRegistry_(scope, mutator) {      var key = plotThreadScopeKey(scope);
       if (!key) return Promise.resolve(null);
       var live = _plotThreadLiveCtx(scope);
       if (live) {

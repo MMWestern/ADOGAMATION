@@ -929,6 +929,134 @@ log("moves preserve spans (end_state follows the drop, never collapses)",
 log("the reload callback never calls a boolean as a function",
   /sceWriteChapterRows\(after, function \(\) \{ sceReloadAndRender\(\); \}\);/.test(timelineSrc));
 
+console.log("\n== Phase C: one delete flow (data security) ==");
+const delFn = new Function(
+  "appState", "getPlanOutline", "getSelectedProject", "_sceState", "sceSceneCache",
+  "sceSnapshotChapter", "sceSnapshotScene", "confirm", "supabaseRunner", "callAppsScriptJson",
+  "plotThreadLoad_", "plotThreadData", "plotThreadScopeForProject_", "plotThreadRegistry_",
+  "renumberOutlineChapters", "syncOutlineToSegments", "schedulePlanOutlineSave",
+  "renderPlanOutline", "sceReloadAndRender", "swRenderPlot", "pwRenderPlot",
+  "localStorage", "sceWriteChapterRow", "sceWriteSceneRow",
+  extractFunction(coreSrc, "storyDeletedStashKey_") + "\n\n" +
+  extractFunction(coreSrc, "storyDeletedStash_") + "\n\n" +
+  extractFunction(coreSrc, "storyDeletedStashPush_") + "\n\n" +
+  extractFunction(coreSrc, "storyDeletedStashDrop_") + "\n\n" +
+  extractFunction(coreSrc, "storyPlotRefsMutate_") + "\n\n" +
+  extractFunction(coreSrc, "storyDeleteNode_") + "\n\n" +
+  extractFunction(coreSrc, "storyRestoreDeleted_") + "\n" +
+  "return { storyDeleteNode_: storyDeleteNode_, storyRestoreDeleted_: storyRestoreDeleted_ };"
+);
+
+function makeDeleteWorld(confirmResult) {
+  const delOutline = { acts: [{ id: "actA", title: "Act", children: [
+    { id: "k1", title: "The Storm", children: [{ id: "sk1", title: "S1" }] }
+  ] }] };
+  const delState = {
+    chapters: [{ id: 1, composition_id: 9, title: "The Storm", start_state: 5, end_state: 5, sort_order: 1, chapter_key: "k1" }],
+    blocks: [{ id: 9, scene_id: 5, layer_id: 1 }]
+  };
+  const delCache = { "1": [{ id: 5, chapter_id: 1, title: "S1", sort_order: 1, scene_key: "sk1" }] };
+  const plotData = { rows: [{ id: "r1", chapter: "k1", label: "Entry point" }], rowsByScope: {} };
+  const store = {};
+  const calls = [];
+  let confirmMsg = "";
+  const api = delFn(
+    { writingWorkspace: {
+      segments: [{ key: "k1", title: "The Storm", text: "PROSE", wordCount: 2, sortOrder: 1 }],
+      chapterNotes: { k1: "NOTE" },
+      chapterFixes: { k1: "FIX" }
+    } },
+    () => delOutline,
+    () => ({ project_id: 7 }),
+    delState,
+    () => delCache,
+    (id) => {
+      const ch = delState.chapters.find((c) => Number(c.id) === Number(id));
+      return ch ? { id: ch.id, composition_id: ch.composition_id, title: ch.title, start_state: ch.start_state,
+        end_state: ch.end_state, sort_order: ch.sort_order, notes: ch.notes, color: ch.color,
+        chapter_key: ch.chapter_key, episode_id: ch.episode_id, before_text: ch.before_text,
+        what_happens: ch.what_happens, after_text: ch.after_text, next_text: ch.next_text,
+        scenes: (delCache[ch.id] || []).map((s) => ({ id: s.id, chapter_id: s.chapter_id, title: s.title, sort_order: s.sort_order, scene_key: s.scene_key })),
+        blocks: [] } : null;
+    },
+    (id) => ({ scene: { id: Number(id) }, blocks: [] }),
+    (msg) => { confirmMsg = msg; return confirmResult; },
+    {
+      withSuccessHandler: function () { return this; },
+      withFailureHandler: function () { return this; },
+      sceDeleteBlock: (id) => calls.push("block:" + id),
+      sceDeleteChapter: (id) => calls.push("chapter:" + id),
+      sceDeleteScene: (id) => calls.push("scene:" + id),
+      sceSaveBlock: (j) => calls.push("saveblock:" + JSON.parse(j).id),
+      sceSaveChapter: (j) => calls.push("savechapter:" + JSON.parse(j).id),
+      sceSaveScene: (j) => calls.push("savescene:" + JSON.parse(j).id)
+    },
+    (fn, args) => { calls.push("sections:" + args[1]); return { catch: function () {} }; },
+    () => ({ then: function (res) { res(null); return this; } }),
+    () => plotData,
+    () => ({ projectId: 7 }),
+    (scope, mutator) => { mutator(plotData); return { then: function () { return this; } }; },
+    () => { calls.push("renumber"); },
+    () => { calls.push("sync"); },
+    () => { calls.push("save"); },
+    () => { calls.push("renderPlan"); },
+    () => { calls.push("renderSCE"); },
+    () => {},
+    () => {},
+    { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } },
+    (row) => calls.push("sceWriteChapterRow:" + row.id),
+    (row) => calls.push("sceWriteSceneRow:" + row.id)
+  );
+  return { api, delOutline, delState, delCache, plotData, store, calls, getConfirmMsg: () => confirmMsg };
+}
+
+let wDel = makeDeleteWorld(false);
+wDel.api.storyDeleteNode_("k1");
+log("cancel touches NOTHING (all-or-nothing: no store is written first)",
+  wDel.calls.length === 0 && wDel.delOutline.acts[0].children.length === 1 &&
+  Object.keys(wDel.store).length === 0 && wDel.plotData.rows[0].chapter === "k1");
+
+wDel = makeDeleteWorld(true);
+wDel.api.storyDeleteNode_("k1");
+const delMsg = wDel.getConfirmMsg();
+log("the dialog names EVERYTHING that goes (prose, notes, blocks, plot refs)",
+  /draft text/.test(delMsg) && /note\(s\) and 1 fix\(es\)/.test(delMsg) &&
+  /timeline idea block\(s\)/.test(delMsg) && /plot beat reference\(s\)/.test(delMsg) &&
+  /Recently deleted/.test(delMsg));
+log("confirming removes it from EVERY store (outline + rows + blocks + sections)",
+  wDel.delOutline.acts[0].children.length === 0 &&
+  wDel.calls.indexOf("block:9") !== -1 && wDel.calls.indexOf("chapter:1") !== -1 &&
+  wDel.calls.indexOf("sections:draft") !== -1 && wDel.calls.indexOf("sections:notes") !== -1 &&
+  wDel.calls.indexOf("sections:fixes") !== -1 && wDel.plotData.rows[0].chapter === "");
+log("scene rows ride along with their chapter (no separate scene delete)",
+  wDel.calls.indexOf("scene:5") === -1);
+log("the bundle is stashed BEFORE anything is removed (restore always possible)",
+  Object.keys(wDel.store).some((k) => k.indexOf("story_deleted_") === 0) &&
+  wDel.store["story_deleted_7"].indexOf("PROSE") !== -1 &&
+  wDel.store["story_deleted_7"].indexOf("The Storm") !== -1);
+const delStamp = JSON.parse(wDel.store["story_deleted_7"])[0].stamp;
+wDel.api.storyRestoreDeleted_(delStamp);
+log("restore brings back the subtree, prose and rows (ids preserved)",
+  wDel.delOutline.acts[0].children.length === 1 &&
+  wDel.delOutline.acts[0].children[0].id === "k1" &&
+  wDel.delOutline.acts[0].children[0].children[0].id === "sk1" &&
+  wDel.calls.indexOf("sceWriteChapterRow:1") !== -1 &&
+  wDel.calls.indexOf("sceWriteSceneRow:5") !== -1 &&
+  JSON.parse(wDel.store["story_deleted_7"] || "[]").length === 0);
+log("restore returns the plot references too",
+  wDel.plotData.rows[0].chapter === "k1");
+log("Plan and the Story tab route the SAME delete flow",
+  /function deletePlanNode\(nodeId\) \{[\s\S]{0,500}?storyDeleteNode_\(nodeId\);/.test(planSrc2) &&
+  /storyDeleteNode_\(String\(chapter\.chapter_key\)/.test(inspector) &&
+  /storyDeleteNode_\(String\(scene\.scene_key\)/.test(inspector));
+log("blocks anchored to deleted scenes are removed, never orphaned unscoped",
+  /blocks\.forEach\(function \(b\) \{[\s\S]{0,200}?sceDeleteBlock\(b\.id\);/.test(coreSrc) &&
+  /return b\.scene_id != null && sceneRowIds\[Number\(b\.scene_id\)\];/.test(coreSrc));
+log("the phase-C recovery surface exists (Recently Deleted)",
+  /function storyOpenDeletedModal\(\)/.test(coreSrc) &&
+  fs.readFileSync(path.join(ROOT, "Index.html"), "utf8").indexOf("storyDeletedModal") !== -1 &&
+  fs.readFileSync(path.join(ROOT, "scripts", "el-cache.html"), "utf8").indexOf("planOutlineDeletedBtn") !== -1);
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);

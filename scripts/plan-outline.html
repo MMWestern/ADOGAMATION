@@ -243,39 +243,14 @@
     }
 
     function deletePlanNode(nodeId) {
-      var outline = getPlanOutline();
-      var orphanedKeys = [];
-      outline.acts = outline.acts || [];
-      outline.acts = outline.acts.filter(function (a) {
-        if (a.id === nodeId) {
-          (a.children || []).forEach(function (c) { if (c.id) orphanedKeys.push(c.id); });
-          return false;
-        }
-        a.children = (a.children || []).filter(function (c) {
-          if (c.id === nodeId) {
-            if (c.id) orphanedKeys.push(c.id);
-            return false;
-          }
-          c.children = (c.children || []).filter(function (s) { return s.id !== nodeId; });
-          return true;
-        });
-        return true;
-      });
-      syncOutlineToSegments();
-      renderPlanOutline();
-      schedulePlanOutlineSave();
-      if (orphanedKeys.length && typeof callAppsScriptJson === "function") {
-        var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
-        if (project && Number(project.project_id || 0)) {
-          callAppsScriptJson("deleteSupabaseProjectSectionsByKeysFromClient", [project.project_id, "draft", JSON.stringify(orphanedKeys)]).catch(function () {});
-          callAppsScriptJson("deleteSupabaseProjectSectionsByKeysFromClient", [project.project_id, "notes", JSON.stringify(orphanedKeys)]).catch(function () {});
-          callAppsScriptJson("deleteSupabaseProjectSectionsByKeysFromClient", [project.project_id, "fixes", JSON.stringify(orphanedKeys)]).catch(function () {});
-        }
+      // Phase C: one delete flow - the node leaves EVERY store at once
+      // (outline, prose, notes/fixes, SCE rows, blocks, plot refs), the
+      // dialog names it all and the bundle lands in "Recently deleted".
+      // The old body deleted only this tab and orphaned the Story rows.
+      if (typeof storyDeleteNode_ === "function") {
+        storyDeleteNode_(nodeId);
+        return;
       }
-      orphanedKeys.forEach(function (key) {
-        if (appState.writingWorkspace.chapterNotes) delete appState.writingWorkspace.chapterNotes[key];
-        if (appState.writingWorkspace.chapterFixes) delete appState.writingWorkspace.chapterFixes[key];
-      });
     }
 
     function updatePlanNodeTitle(nodeId, title) {

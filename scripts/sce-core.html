@@ -876,6 +876,378 @@ var SCE_DEFAULT_LAYERS = [
       storyWipeStorySpine_();
     }
 
+    // --- Phase C: one delete flow (data security) ---
+    // A chapter / scene / act leaves EVERY store at once or not at all:
+    // outline node + draft prose + notes + fixes + SCE rows + the blocks
+    // anchored to its scenes + plot beat references. The dialog names
+    // everything found, nothing is touched before the author confirms, and
+    // the whole bundle lands in a "recently deleted" stash first so every
+    // delete can be restored. Plan and the Story tab route THIS flow - a
+    // delete in one view can no longer orphan the other.
+    function storyDeletedStashKey_() {
+      var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+      var pid = project ? String(project.project_id || "") : "";
+      return pid ? "story_deleted_" + pid : "";
+    }
+
+    function storyDeletedStash_() {
+      var key = storyDeletedStashKey_();
+      if (!key || typeof localStorage === "undefined") return [];
+      try { return JSON.parse(localStorage.getItem(key) || "[]"); } catch (e) { return []; }
+    }
+
+    function storyDeletedStashPush_(entry) {
+      var key = storyDeletedStashKey_();
+      if (!key || typeof localStorage === "undefined") return;
+      var list = storyDeletedStash_();
+      list.unshift(entry);
+      while (list.length > 20) list.pop();
+      try { localStorage.setItem(key, JSON.stringify(list)); } catch (e) {}
+    }
+
+    function storyDeletedStashDrop_(stamp) {
+      var key = storyDeletedStashKey_();
+      if (!key || typeof localStorage === "undefined") return;
+      try {
+        var list = storyDeletedStash_().filter(function (e) { return String(e.stamp) !== String(stamp); });
+        localStorage.setItem(key, JSON.stringify(list));
+      } catch (e) {}
+    }
+
+    // Clear the plot beat references of the deleted chapters. Returns the
+    // refs that were cleared (for the stash) via the same read-modify-write
+    // the thread registry uses - one plot document per scope.
+    function storyPlotRefsMutate_(chapterIds, restoreRefs) {
+      var scope = (typeof plotThreadScopeForProject_ === "function")
+        ? plotThreadScopeForProject_((typeof getSelectedProject === "function") ? getSelectedProject() : null)
+        : null;
+      if (!scope || typeof plotThreadRegistry_ !== "function") return Promise.resolve([]);
+      var touched = [];
+      return plotThreadRegistry_(scope, function (data) {
+        function scan(rows, scopeKey) {
+          (rows || []).forEach(function (r) {
+            if (!r || !r.id) return;
+            if (restoreRefs) {
+              restoreRefs.forEach(function (ref) {
+                if (String(ref.rowId) === String(r.id) && String(ref.scopeKey) === String(scopeKey)) {
+                  r.chapter = ref.prev;
+                  touched.push(ref);
+                }
+              });
+            } else if (r.chapter && chapterIds.indexOf(String(r.chapter)) >= 0) {
+              touched.push({ scopeKey: String(scopeKey), rowId: String(r.id), prev: String(r.chapter) });
+              r.chapter = "";
+            }
+          });
+        }
+        scan(data.rows, "");
+        Object.keys(data.rowsByScope || {}).forEach(function (sk) { scan(data.rowsByScope[sk], sk); });
+        return touched;
+      }).then(function () { return touched; }, function () { return touched; });
+    }
+
+    function storyDeleteNode_(nodeId, onDone) {
+      var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+      var key = String(nodeId || "").trim();
+      if (!outline || !key) { if (onDone) onDone(); return; }
+
+      // --- locate the node: act, chapter or scene ---
+      var node = null, nodeAct = null, nodeIdx = -1, parentChapter = null, sceneIdx = -1;
+      (outline.acts || []).forEach(function (act, ai) {
+        if (act && String(act.id) === key && !node) { node = act; nodeAct = act; nodeIdx = ai; }
+        (act.children || []).forEach(function (ch, ci) {
+          if (ch && String(ch.id) === key && !node) { node = ch; nodeAct = act; nodeIdx = ci; }
+          (ch.children || []).forEach(function (sc, si) {
+            if (sc && String(sc.id) === key && !node) { node = sc; nodeAct = act; parentChapter = ch; sceneIdx = si; }
+          });
+        });
+      });
+      if (!node || !nodeAct) { if (onDone) onDone(); return; }
+      var isScene = !!parentChapter;
+      var isAct = node === nodeAct;
+
+      // --- what goes with it ---
+      var chapters = [];
+      var sceneNodes = [];
+      if (isAct) {
+        (node.children || []).forEach(function (ch) {
+          chapters.push(ch);
+          (ch.children || []).forEach(function (sc) { sceneNodes.push(sc); });
+        });
+      } else if (isScene) {
+        sceneNodes.push(node);
+      } else {
+        chapters.push(node);
+        (node.children || []).forEach(function (sc) { sceneNodes.push(sc); });
+      }
+      var chapterIds = chapters.map(function (c) { return String(c.id); });
+      var sceneIds = sceneNodes.map(function (s) { return String(s.id); });
+
+      // SCE rows: linked chapter rows (their scenes come along in the
+      // snapshot) plus scene rows linked to deleted scenes anywhere.
+      var chapterSnaps = [];
+      (_sceState.chapters || []).forEach(function (row) {
+        if (row.chapter_key && chapterIds.indexOf(String(row.chapter_key)) >= 0) {
+          var snap = (typeof sceSnapshotChapter === "function") ? sceSnapshotChapter(row.id) : null;
+          if (snap) chapterSnaps.push(snap);
+        }
+      });
+      var sceneSnaps = [];
+      var covered = {};
+      chapterSnaps.forEach(function (s) { (s.scenes || []).forEach(function (sc) { covered[Number(sc.id)] = true; }); });
+      Object.keys(sceSceneCache()).forEach(function (cid) {
+        (sceSceneCache()[cid] || []).forEach(function (s) {
+          if (covered[Number(s.id)]) return;
+          if (s.scene_key && sceneIds.indexOf(String(s.scene_key)) >= 0) {
+            var snap2 = (typeof sceSnapshotScene === "function") ? sceSnapshotScene(s.id) : null;
+            if (snap2) sceneSnaps.push(snap2);
+          }
+        });
+      });
+
+      // Blocks anchored to the scenes that go (they would otherwise fall
+      // into the unscoped bucket as orphans).
+      var sceneRowIds = {};
+      chapterSnaps.forEach(function (s) { (s.scenes || []).forEach(function (sc) { sceneRowIds[Number(sc.id)] = true; }); });
+      sceneSnaps.forEach(function (s) { if (s.scene) sceneRowIds[Number(s.scene.id)] = true; });
+      var blocks = (_sceState.blocks || []).filter(function (b) {
+        return b.scene_id != null && sceneRowIds[Number(b.scene_id)];
+      });
+
+      // Writing: draft prose segments, notes and fixes keyed by chapter.
+      var segments = (appState.writingWorkspace.segments || [])
+        .filter(function (s) { return chapterIds.indexOf(String(s.key)) >= 0; })
+        .map(function (s) { return { key: s.key, title: s.title, text: s.text, wordCount: s.wordCount, sortOrder: s.sortOrder }; });
+      var notes = {}, fixes = {};
+      chapterIds.forEach(function (k) {
+        if ((appState.writingWorkspace.chapterNotes || {})[k]) notes[k] = appState.writingWorkspace.chapterNotes[k];
+        if ((appState.writingWorkspace.chapterFixes || {})[k]) fixes[k] = appState.writingWorkspace.chapterFixes[k];
+      });
+
+      // Plot beat references (loaded first so the dialog counts are exact).
+      var loadPlot = (typeof plotThreadLoad_ === "function")
+        ? plotThreadLoad_((typeof plotThreadScopeForProject_ === "function") ? plotThreadScopeForProject_((typeof getSelectedProject === "function") ? getSelectedProject() : null) : null)
+        : Promise.resolve(null);
+      loadPlot.then(function () {
+        var plotRefs = [];
+        var scope = (typeof plotThreadScopeForProject_ === "function")
+          ? plotThreadScopeForProject_((typeof getSelectedProject === "function") ? getSelectedProject() : null)
+          : null;
+        var data = (typeof plotThreadData === "function" && scope) ? plotThreadData(scope) : null;
+        if (data) {
+          var scanRefs = function (rows, scopeKey) {
+            (rows || []).forEach(function (r) {
+              if (r && r.chapter && chapterIds.indexOf(String(r.chapter)) >= 0) {
+                plotRefs.push({ scopeKey: String(scopeKey), rowId: String(r.id), prev: String(r.chapter) });
+              }
+            });
+          };
+          scanRefs(data.rows, "");
+          Object.keys(data.rowsByScope || {}).forEach(function (sk) { scanRefs(data.rowsByScope[sk], sk); });
+        }
+
+        // --- the dialog names EVERYTHING ---
+        var lines = [];
+        if (chapters.length) lines.push("\u2022 " + chapters.length + " chapter(s), their Story placement rows and scene rows");
+        if (isScene) lines.push("\u2022 this scene's Story row and construction fields");
+        if (segments.length) lines.push("\u2022 draft text (" + segments.length + " chapter(s) of prose)");
+        var noteCount = Object.keys(notes).length, fixCount = Object.keys(fixes).length;
+        if (noteCount || fixCount) lines.push("\u2022 " + noteCount + " note(s) and " + fixCount + " fix(es)");
+        if (blocks.length) lines.push("\u2022 " + blocks.length + " timeline idea block(s) anchored to its scenes");
+        if (plotRefs.length) lines.push("\u2022 " + plotRefs.length + " plot beat reference(s)");
+        var title = String(node.title || "").trim() || "Untitled";
+        var msg = "DELETE \"" + title + "\"?\n\nEverything that belongs to it goes too:\n" +
+          (lines.length ? lines.join("\n") : "\u2022 this item") +
+          "\n\nThe whole bundle is kept in \"Recently deleted\" (Plan toolbar) and can be restored.\n\nDelete?";
+        if (typeof confirm !== "function" || !confirm(msg)) { if (onDone) onDone(); return; }
+
+        // --- stash FIRST: nothing is unrecoverable ---
+        var stamp = String(Date.now()) + "-" + Math.floor(Math.random() * 1000);
+        storyDeletedStashPush_({
+          stamp: stamp,
+          title: title,
+          kind: isScene ? "scene" : (isAct ? "act" : "chapter"),
+          node: JSON.parse(JSON.stringify(node)),
+          actId: (nodeAct && !isScene && !isAct) ? String(nodeAct.id) : "",
+          parentId: isScene ? String(parentChapter.id) : "",
+          nodeIdx: nodeIdx,
+          sceneIdx: sceneIdx,
+          segments: segments,
+          notes: notes,
+          fixes: fixes,
+          chapterSnaps: chapterSnaps,
+          sceneSnaps: sceneSnaps,
+          blocks: JSON.parse(JSON.stringify(blocks)),
+          plotRefs: plotRefs
+        });
+
+        // --- remove everything (best effort; the stash keeps it restorable) ---
+        blocks.forEach(function (b) {
+          supabaseRunner.withSuccessHandler(function () {}).withFailureHandler(function () {}).sceDeleteBlock(b.id);
+        });
+        chapterSnaps.forEach(function (snap) {
+          supabaseRunner.withSuccessHandler(function () {}).withFailureHandler(function () {}).sceDeleteChapter(snap.id);
+        });
+        sceneSnaps.forEach(function (snap) {
+          supabaseRunner.withSuccessHandler(function () {}).withFailureHandler(function () {}).sceDeleteScene(snap.scene.id);
+        });
+        if (chapterIds.length && typeof callAppsScriptJson === "function") {
+          var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+          if (project && Number(project.project_id || 0)) {
+            ["draft", "notes", "fixes"].forEach(function (doc) {
+              callAppsScriptJson("deleteSupabaseProjectSectionsByKeysFromClient", [project.project_id, doc, JSON.stringify(chapterIds)]).catch(function () {});
+            });
+          }
+        }
+        chapterIds.forEach(function (k) {
+          if (appState.writingWorkspace.chapterNotes) delete appState.writingWorkspace.chapterNotes[k];
+          if (appState.writingWorkspace.chapterFixes) delete appState.writingWorkspace.chapterFixes[k];
+        });
+        // Outline node out (children go with it - they are in the bundle).
+        if (isScene) {
+          parentChapter.children = (parentChapter.children || []).filter(function (s) { return String(s.id) !== key; });
+        } else if (isAct) {
+          outline.acts = (outline.acts || []).filter(function (a) { return String(a.id) !== key; });
+        } else {
+          nodeAct.children = (nodeAct.children || []).filter(function (c) { return String(c.id) !== key; });
+        }
+        if (typeof renumberOutlineChapters === "function") renumberOutlineChapters();
+        if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
+        if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
+        storyPlotRefsMutate_(chapterIds, null);
+        if (typeof renderPlanOutline === "function") renderPlanOutline();
+        sceReloadAndRender();
+        if (typeof swRenderPlot === "function") swRenderPlot();
+        if (typeof pwRenderPlot === "function") pwRenderPlot();
+        if (onDone) onDone();
+      });
+    }
+
+    // Restore the whole bundle: outline subtree, prose, notes/fixes, SCE
+    // rows (upserted under their original ids), blocks and plot references.
+    function storyRestoreDeleted_(stamp, onDone) {
+      var list = storyDeletedStash_();
+      var entry = null;
+      list.forEach(function (e) { if (String(e.stamp) === String(stamp)) entry = e; });
+      if (!entry) { if (onDone) onDone(); return; }
+      var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+      if (!outline) { if (onDone) onDone(); return; }
+
+      // Outline subtree back where it was.
+      if (entry.kind === "scene" && entry.parentId) {
+        (outline.acts || []).forEach(function (act) {
+          (act.children || []).forEach(function (ch) {
+            if (String(ch.id) === String(entry.parentId)) {
+              ch.children = ch.children || [];
+              var at = Math.max(0, Math.min(Number(entry.sceneIdx || 0), ch.children.length));
+              ch.children.splice(at, 0, entry.node);
+            }
+          });
+        });
+      } else if (entry.kind === "act") {
+        var atAct = Math.max(0, Math.min(Number(entry.nodeIdx || 0), (outline.acts || []).length));
+        outline.acts = outline.acts || [];
+        outline.acts.splice(atAct, 0, entry.node);
+      } else if (entry.actId) {
+        (outline.acts || []).forEach(function (act) {
+          if (String(act.id) === String(entry.actId)) {
+            act.children = act.children || [];
+            var at2 = Math.max(0, Math.min(Number(entry.nodeIdx || 0), act.children.length));
+            act.children.splice(at2, 0, entry.node);
+          }
+        });
+      }
+      if (typeof renumberOutlineChapters === "function") renumberOutlineChapters();
+      if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
+      if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
+
+      // Prose, notes and fixes back (whole-doc saves).
+      (entry.segments || []).forEach(function (seg) {
+        if (!(appState.writingWorkspace.segments || []).some(function (s) { return String(s.key) === String(seg.key); })) {
+          appState.writingWorkspace.segments.push(seg);
+        }
+      });
+      appState.writingWorkspace.segments.sort(function (a, b) { return (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0); });
+      Object.keys(entry.notes || {}).forEach(function (k) {
+        appState.writingWorkspace.chapterNotes = appState.writingWorkspace.chapterNotes || {};
+        appState.writingWorkspace.chapterNotes[k] = entry.notes[k];
+      });
+      Object.keys(entry.fixes || {}).forEach(function (k) {
+        appState.writingWorkspace.chapterFixes = appState.writingWorkspace.chapterFixes || {};
+        appState.writingWorkspace.chapterFixes[k] = entry.fixes[k];
+      });
+      if (typeof saveWritingWorkspaceDraft === "function") saveWritingWorkspaceDraft({ autosave: false });
+      var restoreProject = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
+      var restorePid = String(restoreProject && restoreProject.project_id || "");
+      if (restorePid && typeof saveWritingWorkspaceNote === "function") {
+        Object.keys(entry.notes || {}).forEach(function () { saveWritingWorkspaceNote(restorePid); });
+      }
+      if (restorePid && typeof saveWritingWorkspaceFix === "function") {
+        Object.keys(entry.fixes || {}).forEach(function () { saveWritingWorkspaceFix(restorePid); });
+      }
+
+      // SCE rows back under their original ids (upsert), blocks likewise.
+      (entry.chapterSnaps || []).forEach(function (snap) {
+        var row = JSON.parse(JSON.stringify(snap));
+        delete row.scenes;
+        delete row.blocks;
+        sceWriteChapterRow(row);
+        (snap.scenes || []).forEach(function (sc) {
+          sceWriteSceneRow(JSON.parse(JSON.stringify(sc)));
+        });
+      });
+      (entry.sceneSnaps || []).forEach(function (snap) {
+        if (snap.scene) sceWriteSceneRow(JSON.parse(JSON.stringify(snap.scene)));
+      });
+      (entry.blocks || []).forEach(function (b) {
+        supabaseRunner.withSuccessHandler(function () {}).withFailureHandler(function () {}).sceSaveBlock(JSON.stringify(b));
+      });
+
+      // Plot references back.
+      storyPlotRefsMutate_([], entry.plotRefs || []);
+      storyDeletedStashDrop_(entry.stamp);
+
+      if (typeof renderPlanOutline === "function") renderPlanOutline();
+      sceReloadAndRender();
+      if (typeof swRenderPlot === "function") swRenderPlot();
+      if (typeof pwRenderPlot === "function") pwRenderPlot();
+      if (onDone) onDone();
+    }
+
+    // --- "Recently deleted" (Phase C recovery surface) ---
+    function storyOpenDeletedModal() {
+      var modal = document.getElementById("storyDeletedModal");
+      var list = document.getElementById("storyDeletedList");
+      if (!modal || !list) return;
+      var entries = storyDeletedStash_();
+      if (!entries.length) {
+        list.innerHTML = "<div style='opacity:.75;'>Nothing here yet. Every delete lands here first and can be restored.</div>";
+      } else {
+        list.innerHTML = entries.map(function (e) {
+          var when = "";
+          try { when = new Date(Number(String(e.stamp).split("-")[0])).toLocaleString(); } catch (err) {}
+          return "<div style='display:flex;align-items:center;gap:10px;padding:6px 2px;border-bottom:1px solid var(--border);'>" +
+            "<div style='flex:1;'><strong style='color:#e2e8f0;'>" + escapeHtml(String(e.title || "Untitled")) + "</strong>" +
+            "<div style='font-size:11px;opacity:.7;'>" + escapeHtml(String(e.kind || "")) + (when ? " \u00b7 " + escapeHtml(when) : "") + "</div></div>" +
+            "<button type='button' class='sce-color-modal-btn' data-restore-stamp='" + escapeHtml(String(e.stamp)) + "'>Restore</button>" +
+            "</div>";
+        }).join("");
+      }
+      modal.hidden = false;
+      list.querySelectorAll("[data-restore-stamp]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          storyRestoreDeleted_(btn.getAttribute("data-restore-stamp"), function () {
+            storyOpenDeletedModal();
+          });
+        });
+      });
+      var closeBtn = document.getElementById("storyDeletedClose");
+      if (closeBtn && !closeBtn._wiredStoryDeleted) {
+        closeBtn._wiredStoryDeleted = true;
+        closeBtn.addEventListener("click", function () { modal.hidden = true; });
+      }
+    }
+
     // Open the template confirmation modal.
     function sceOpenTemplateConfirm(tpl) {
       window._scePendingTemplate = tpl;
@@ -2612,6 +2984,7 @@ var SCE_DEFAULT_LAYERS = [
           chapter_id: s.chapter_id,
           title: s.title,
           sort_order: s.sort_order,
+          scene_key: s.scene_key != null ? s.scene_key : null,
           before_text: s.before_text,
           what_happens: s.what_happens,
           after_text: s.after_text,
