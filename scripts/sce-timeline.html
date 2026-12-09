@@ -84,14 +84,6 @@ function sceApplyColorModal(newColor) {
   renderSCETimeline();
 }
 
-function sceRgbToHex(rgb) {
-  var m = rgb.match(/\d+/g);
-  if (!m || m.length < 3) return "#3b82f6";
-  return "#" + m.slice(0, 3).map(function (n) {
-    return ("0" + parseInt(n, 10).toString(16)).slice(-2);
-  }).join("");
-}
-
 (function () {
   var dd = document.getElementById("sceColorDropdown");
   // Swatch clicks apply the colour immediately and close the dropdown.
@@ -237,57 +229,6 @@ function sceMergeWithBelow(statePos) {
       console.error("[SCE] Failed to create episode:", err);
     })
     .sceSaveEpisode(JSON.stringify(newEp));
-}
-
-// Split an episode at the given state position. If the state is in the
-// middle, creates two episodes. If at the edge, just removes that state.
-function sceSplitEpisodeAt(episode, statePos) {
-  var startState = episode.start_state;
-  var endState = episode.end_state;
-  if (statePos === startState && statePos === endState) {
-    // Single state episode ” just delete it
-    sceDeleteEpisodeAndRefresh(episode);
-    return;
-  }
-  if (statePos === startState) {
-    // Split off the first state
-    episode.start_state = statePos + 1;
-    sceSaveEpisodeAndRefresh(episode);
-    return;
-  }
-  if (statePos === endState) {
-    // Split off the last state
-    episode.end_state = statePos - 1;
-    sceSaveEpisodeAndRefresh(episode);
-    return;
-  }
-  // Split in the middle: left = start..statePos-1, right = statePos..end
-  var leftEnd = statePos - 1;
-  var rightStart = statePos;
-  episode.end_state = leftEnd;
-  sceSaveEpisodeAndRefresh(episode, function () {
-    // Create the right episode
-    var compositionId = _sceState.composition ? _sceState.composition.id : 0;
-    var rightEp = {
-      composition_id: compositionId,
-      start_state: rightStart,
-      end_state: endState,
-      name: episode.name + " (part 2)",
-      color: episode.color
-    };
-    supabaseRunner
-      .withSuccessHandler(function (json) {
-        var result = typeof json === "string" ? JSON.parse(json) : json;
-        if (result && result.episode) {
-          _sceState.episodes.push(result.episode);
-          sceLinkChaptersToEpisode(result.episode);
-        }
-      })
-      .withFailureHandler(function (err) {
-        console.error("[SCE] Failed to create split episode:", err);
-      })
-      .sceSaveEpisode(JSON.stringify(rightEp));
-  });
 }
 
 // Open the split modal when the Split button is clicked.
@@ -1774,131 +1715,9 @@ var title = block.short_title || "Untitled";
       });
     }
 
-// The seven text fields a block carries, in the order they read as a beat.
-    var SCE_BLOCK_TEXT_FIELDS = [
-      { key: "short_title", label: "Title", rows: 1 },
-      { key: "description", label: "Description", rows: 2 },
-      { key: "before_text", label: "Before", rows: 2 },
-      { key: "what_happens", label: "What Happens", rows: 2 },
-      { key: "after_text", label: "After", rows: 2 },
-      { key: "next_text", label: "Next", rows: 2 },
-      { key: "notes", label: "Notes", rows: 2 }
-    ];
-
-    // A spine block is a story idea, not a beat, so the Before / What Happens /
-    // After / Next beat structure has nothing to say about it. It also already
-    // shows its title on the collapsed card, so repeating it in the editor just
-    // means typing it twice. Description is the one field it gets.
-    var SCE_IDEA_BLOCK_TEXT_FIELDS = [
-      {
-        key: "description",
-        label: "Description",
-        rows: 2,
-        hint: "e.g. The stranger offers a deal that solves the protagonist's immediate problem, at a price they cannot yet see."
-      }
-    ];
-
-    // An idea card shows its description, so its height depends on how much text
-    // there is. Rough estimate: 11px font at 1.25 line-height = ~14px per line,
-    // ~30 chars per line at the default 200px column width. Title + padding
-    // take the remaining space.
-    var SCE_IDEA_CARD_BASE_H = 28;
-    var SCE_IDEA_CARD_LINE_H = 14;
-    var SCE_BEAT_CARD_H = 30;
-
-    function sceBlockCardHeight(block) {
-      if (!sceIsIdeaBlock(block)) return SCE_BEAT_CARD_H;
-      var desc = String(block.description || "").trim();
-      var lines = desc ? Math.max(1, Math.ceil(desc.length / 30)) : 1;
-      return SCE_IDEA_CARD_BASE_H + lines * SCE_IDEA_CARD_LINE_H;
-    }
-
     function sceIsIdeaBlock(block) {
       var spine = sceFindSpineLayer();
       return !!spine && Number(block.layer_id) === Number(spine.id);
-    }
-
-    function sceBlockTextFields(block) {
-      return sceIsIdeaBlock(block) ? SCE_IDEA_BLOCK_TEXT_FIELDS : SCE_BLOCK_TEXT_FIELDS;
-    }
-
-    function sceBlockHasTextBeyondTitle(block) {
-      return sceBlockTextFields(block).some(function (f) {
-        return f.key !== "short_title" && String(block[f.key] || "").trim();
-      });
-    }
-
-    function sceRenderBlockEditor(block) {
-      var html = "";
-      sceBlockTextFields(block).forEach(function (f) {
-        var id = "sceInlineBlock_" + f.key;
-        var value = escapeHtml(block[f.key] || "");
-        // A hint, not a placeholder: a placeholder disappears as soon as the
-        // field has content, which is exactly when the example is still wanted.
-        // Rendered as its own line so it can never be mistaken for saved text.
-        if (f.hint) {
-          html += "<p class='sce-block-field-hint'>" + escapeHtml(f.hint) + "</p>";
-        }
-        if (f.rows <= 1) {
-          html += "<label class='sce-block-field-label' for='" + id + "'>" + escapeHtml(f.label) + "</label>";
-          html += "<input id='" + id + "' type='text' class='sce-block-field' data-block-field='" + f.key + "' value='" + value + "' />";
-        } else {
-          html += "<label class='sce-block-field-label' for='" + id + "'>" + escapeHtml(f.label) + "</label>";
-          html += "<textarea id='" + id + "' class='sce-block-field' data-block-field='" + f.key + "' rows='" + f.rows + "'>" + value + "</textarea>";
-        }
-      });
-      return html;
-    }
-
-    function toggleSCEBlockExpand(blockEl, block) {
-      var open = blockEl.classList.contains("is-expanded");
-
-      if (!open) {
-        var panel = document.createElement("div");
-        panel.className = "sce-block-editor";
-        panel.innerHTML = sceRenderBlockEditor(block);
-
-        // Height was pinned to 28px/100% for the collapsed card. Expanded, it
-        // has to grow with the fields, which means leaving the row's slot model
-        // alone and letting this one card overflow its own box.
-        blockEl.style.height = "auto";
-        blockEl.style.zIndex = "6";
-        blockEl.classList.add("is-expanded");
-        blockEl.appendChild(panel);
-
-        panel.addEventListener("click", function (e) { e.stopPropagation(); });
-
-        panel.querySelectorAll("[data-block-field]").forEach(function (input) {
-          var key = input.getAttribute("data-block-field");
-          // Save on blur rather than on every keystroke: each save replays the
-          // whole block row, so typing would fire a request per character.
-          input.addEventListener("blur", function () {
-            if (input.value === String(block[key] || "")) return;
-            block[key] = input.value;
-            saveSCEBlock(JSON.stringify(block));
-            if (key === "short_title") {
-              var titleEl = blockEl.querySelector(".sce-block-title");
-              if (titleEl) titleEl.textContent = input.value || "Untitled";
-            }
-          });
-        });
-
-        var first = panel.querySelector("input, textarea");
-        if (first) first.focus();
-      } else {
-        var existing = blockEl.querySelector(".sce-block-editor");
-        if (existing) existing.remove();
-        blockEl.classList.remove("is-expanded");
-        blockEl.style.zIndex = "";
-        blockEl.style.height = block.scene_id ? "100%" : "auto";
-      }
-
-      var btn = blockEl.querySelector(".sce-block-expand");
-      if (btn) {
-        var nowOpen = blockEl.classList.contains("is-expanded");
-        btn.setAttribute("aria-expanded", nowOpen ? "true" : "false");
-        btn.textContent = nowOpen ? "–´" : "–»";
-      }
     }
 
     function selectSCEBlock(blockId) {
@@ -2000,15 +1819,6 @@ var title = block.short_title || "Untitled";
       if (scene) {
         renderSCEInspectorScene(scene, chapterId);
       }
-    }
-
-    // Add chapter = a real chapter (plan/writing identity) plus its placement
-    // on the story track (Story Matrix Phase 3).
-    function quickCreateChapter(statePos) {
-      if (sceMutationBlocked("add chapter")) return;
-      var title = prompt("Chapter title:");
-      if (!title) return;
-      sceCreateLinkedChapter(statePos, title);
     }
 
     // Add scene = a real scene (plan/writing identity) plus its placement on
@@ -2135,39 +1945,6 @@ var title = block.short_title || "Untitled";
         var afterKey = stateChapters[insertIdx + 1] ? stateChapters[insertIdx + 1].chapter_key : null;
         var bandAct = (typeof sceActForStateAct_ === "function") ? sceActForStateAct_(statePos) : null;
         storyMoveOutlineChapterBetween_(String(chapter.chapter_key), beforeKey ? String(beforeKey) : null, afterKey ? String(afterKey) : null, bandAct ? String(bandAct.id) : null, statePos);
-      }
-
-      sceCommitChapterMove(before, sceChapterOrderSnapshot(stateChapters));
-    }
-
-    function reorderChapterToIndex(chapterId, statePos, insertIdx) {
-      if (sceMutationBlocked("chapter reorder")) return;
-      // Ordered by what the USER SEES (canonical outline order) - see
-      // moveChapterToStateAt.
-      var stateChapters = sceSortChaptersCanonically_(_sceState.chapters.filter(function (c) { return c.start_state === statePos; }));
-
-      var before = sceChapterOrderSnapshot(stateChapters);
-
-      // Remove dragged
-      var dragged = null;
-      stateChapters = stateChapters.filter(function (c) {
-        if (Number(c.id) === chapterId) { dragged = c; return false; }
-        return true;
-      });
-      if (!dragged) return;
-
-      // Insert at position
-      stateChapters.splice(insertIdx, 0, dragged);
-
-      // Update sort_order
-      stateChapters.forEach(function (ch, idx) { ch.sort_order = idx + 1; });
-
-      // One source of truth: reorder follows into the outline.
-      if (dragged.chapter_key && typeof storyMoveOutlineChapterBetween_ === "function") {
-        var beforeKey2 = stateChapters[insertIdx - 1] ? stateChapters[insertIdx - 1].chapter_key : null;
-        var afterKey2 = stateChapters[insertIdx + 1] ? stateChapters[insertIdx + 1].chapter_key : null;
-        var bandAct2 = (typeof sceActForStateAct_ === "function") ? sceActForStateAct_(statePos) : null;
-        storyMoveOutlineChapterBetween_(String(dragged.chapter_key), beforeKey2 ? String(beforeKey2) : null, afterKey2 ? String(afterKey2) : null, bandAct2 ? String(bandAct2.id) : null, statePos);
       }
 
       sceCommitChapterMove(before, sceChapterOrderSnapshot(stateChapters));

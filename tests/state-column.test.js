@@ -452,7 +452,10 @@ check("catalogue drops read the id from either key", () => {
 // ------------------------------------------------------------- block expand
 
 check("blocks show notes on their face and have no expand control", () => {
-  assert(/function sceBlockHasTextBeyondTitle\(block\)/.test(timeline), "no text detection helper");
+  // The text-detection helper belonged to the retired expand editor; Phase G
+  // removed it with the rest of that machinery (see the retirement check).
+  assert(timeline.indexOf("function sceBlockHasTextBeyondTitle") === -1,
+    "the retired text-detection helper came back");
   assert(!/hasMore \? "<button/.test(timeline), "expand control should be removed");
   assert(/block\.notes/.test(timeline), "block notes are not shown on the face");
 });
@@ -463,34 +466,20 @@ check("expanding does not select the block", () => {
   assert(/e\.preventDefault\(\)/.test(timeline), "inline edit does not preventDefault");
 });
 
-check("the idea description carries a persistent example", () => {
-  const list = timeline.match(/var SCE_IDEA_BLOCK_TEXT_FIELDS = \[[\s\S]*?\];/);
-  assert(list, "the idea field set is missing");
-  const desc = list[0].match(/\{[\s\S]*?key: "description"[\s\S]*?\}/);
-  assert(desc, "the idea description has no field definition");
-  assert(/rows:\s*2/.test(desc[0]), "the description is not two rows");
-  assert(/hint:/.test(desc[0]), "the description has no example text");
-
-  // A placeholder was tried first and was invisible in practice: it disappears
-  // as soon as the field has content, which is when the example is wanted most.
-  assert(!/placeholder/.test(list[0]), "the example went back to being a placeholder");
-
-  const m = extractFunction(timeline, "sceRenderBlockEditor");
-  assert(/sce-block-field-hint/.test(m), "the example is not rendered as its own line");
-  assert(/escapeHtml\(f\.hint\)/.test(m), "the example is not escaped");
-  // Its own element, not the field's value: nothing to save, and it cannot be
-  // read back as if the author had written it.
-  assert(!/value=[\s\S]{0,200}f\.hint/.test(m), "the example is seeded into the field");
-  assert(/<p class='sce-block-field-hint'>/.test(m), "the example is not a distinct element");
-
-  const full = timeline.match(/var SCE_BLOCK_TEXT_FIELDS = \[[\s\S]*?\];/)[0];
-  assert(!/hint:/.test(full), "beat fields grew example text they were not asked for");
-
-  // Muted and italic, so it reads as guidance rather than as saved content.
-  const css = extractCss(styles, ".sce-block-field-hint");
-  assert(css, "the example has no styling");
-  assert(/font-style:\s*italic/.test(css), "the example does not read as guidance");
-  assert(/color:\s*var\(--muted/.test(css), "the example is not muted");
+check("the inline block editor is retired (fields, hints and styling are gone)", () => {
+  // Version V moved block editing to the inspector ("No expand button -
+  // blocks show notes on their face and are edited in the inspector"). The
+  // machinery was unreachable since then; Phase G removed it. Nothing may
+  // resurrect it quietly - the inspector owns every block field now.
+  ["var SCE_BLOCK_TEXT_FIELDS", "var SCE_IDEA_BLOCK_TEXT_FIELDS",
+   "function sceRenderBlockEditor", "function toggleSCEBlockExpand",
+   "function sceBlockTextFields", "function sceBlockHasTextBeyondTitle",
+   "function sceBlockCardHeight", "sce-block-expand"].forEach(function (needle) {
+    assert(timeline.indexOf(needle) === -1, "retired editor machinery survived: " + needle);
+  });
+  assert(!/sce-block-field/.test(styles), "editor field styling survived");
+  assert(!/\.sce-block-editor/.test(styles), "editor panel styling survived");
+  assert(!/\.sce-block\.is-expanded/.test(styles), "expand state styling survived");
 });
 
 check("an idea card shows its description and needs no expand caret", () => {
@@ -539,20 +528,9 @@ check("the row sizes to its content, not a character-count guess", () => {
   assert(/"auto"/.test(render), "idea cards are not auto-height");
 });
 
-check("an idea block expands to its description and nothing else", () => {
-  // The inline editor is kept for beats; the idea path is the inspector. This
-  // asserts the field set the inspector-facing code still refers to.
-  const idea = extractFunction(timeline, "sceBlockTextFields");
-  assert(/SCE_IDEA_BLOCK_TEXT_FIELDS/.test(idea), "idea blocks have no reduced field set");
-
-  const list = timeline.match(/var SCE_IDEA_BLOCK_TEXT_FIELDS = \[[\s\S]*?\];/);
-  assert(list, "the idea field set is missing");
-  const keys = list[0].match(/key: "(\w+)"/g) || [];
-  assert(keys.length === 1, "an idea block shows more than one field: " + keys.join(", "));
-  assert(/key: "description"/.test(list[0]), "the idea field is not Description");
-
-  // Editing an idea block happens in the inspector, which must therefore expose
-  // Title and Description, and must not be missing them.
+check("an idea block is edited in the inspector (title + description)", () => {
+  // The inline editor is retired (see the check above); the inspector is the
+  // editing home for blocks, the same as chapters and scenes.
   const inspector = read("scripts/sce-inspector.html");
   assert(/id='sceBlockTitle'/.test(inspector), "the inspector lost the title field");
   assert(/id='sceBlockDesc'/.test(inspector), "the inspector lost the description field");
@@ -565,68 +543,23 @@ check("idea blocks are matched by the spine layer, case-insensitively", () => {
     "the spine match is loose, so a scene block could be treated as an idea");
 });
 
-check("the caret still reflects written text on a beat block", () => {
-  // Idea cards show their description and are edited in the inspector, so they
-  // never get a caret. A beat still hides it until there is something to reveal.
-  const m = extractFunction(timeline, "sceBlockHasTextBeyondTitle");
-  assert(/sceBlockTextFields\(block\)/.test(m), "the caret ignores the block kind");
-  assert(/f\.key !== "short_title"/.test(m), "a title alone reveals the editor");
-});
-
-check("the inline editor covers all seven text fields", () => {
-  const m = timeline.match(/var SCE_BLOCK_TEXT_FIELDS = \[([\s\S]*?)\];/);
-  assert(m, "SCE_BLOCK_TEXT_FIELDS not found");
-  const keys = (m[1].match(/key:\s*"([a-z_]+)"/g) || []).map((s) => s.replace(/key:\s*"|"/g, ""));
+check("the seven block text fields all live in the inspector", () => {
+  // The retired inline editor covered these seven fields; the inspector is now
+  // the one editing home, so no field may go unreachable. Phase G restored the
+  // "Next" field that had lost its home when the expand editor died.
+  const inspector = read("scripts/sce-inspector.html");
   ["short_title", "description", "before_text", "what_happens", "after_text", "next_text", "notes"]
-    .forEach((k) => assert(keys.includes(k), "inline editor is missing " + k));
-  equal(keys.length, 7, "unexpected number of inline block fields");
+    .forEach(function (k) {
+      assert(new RegExp("block\\." + k).test(inspector), "the inspector lost the " + k + " field");
+    });
+  assert(/id='sceBlockNext'/.test(inspector), "the Next field has no input");
 });
 
-check("the inline editor emits an input for every field", () => {
-  const m = timeline.match(/function sceRenderBlockEditor\(block\)\s*\{[\s\S]*?\n    \}/);
-  assert(m, "sceRenderBlockEditor not found");
-  assert(/data-block-field/.test(m[0]), "editor does not tag its fields");
-  assert(/<textarea/.test(m[0]) && /<input/.test(m[0]), "editor does not render both inputs and textareas");
-});
-
-check("inline field edits save on blur, not per keystroke", () => {
-  const m = timeline.match(/function toggleSCEBlockExpand\(blockEl, block\)\s*\{[\s\S]*?\n    \}/);
-  assert(m, "toggleSCEBlockExpand not found");
-  assert(/addEventListener\("blur"/.test(m[0]), "field edits do not save on blur");
-  assert(/saveSCEBlock\(JSON\.stringify\(block\)\)/.test(m[0]), "field edits are never persisted");
-  assert(!/addEventListener\("input"/.test(m[0]),
-    "saving on input would replay the whole block row per character");
-});
-
-check("collapse restores the collapsed card height", () => {
-  const m = timeline.match(/function toggleSCEBlockExpand\(blockEl, block\)\s*\{[\s\S]*?\n    \}/);
-  // Blocks auto-size to their content; scene-anchored blocks fill their slot.
-  assert(/block\.scene_id \? "100%" : "auto"/.test(m[0]),
-    "collapsing does not restore the right card height");
-  assert(/is-expanded/.test(m[0]), "the is-expanded class is never toggled");
-});
-
-check("expanded blocks may overflow their slot", () => {
-  // .sce-block sets overflow:hidden and a fixed height; without the override
-  // every field below the title would be clipped out of sight.
-  assert(/\.sce-block\.is-expanded\s*\{[\s\S]*?overflow:\s*visible/.test(styles),
-    "expanded blocks still clip their own content");
-  assert(/\.sce-block\.is-expanded\s*\{[\s\S]*?height:\s*auto/.test(styles),
-    "expanded blocks stay pinned to the collapsed height");
-  assert(/\.sce-block\.is-expanded\s*\{[\s\S]*?flex-wrap:\s*wrap/.test(styles),
-    "expanded blocks do not wrap, so the editor would sit beside the title");
-});
-
-check("expanded blocks lift above their neighbours", () => {
-  const m = styles.match(/\.sce-block\.is-expanded\s*\{[\s\S]*?z-index:\s*(\d+);/);
-  assert(m, "no z-index on the expanded state");
-  assert(Number(m[1]) >= 3, "expanded block sits below the is-selected lift of 3");
-});
-
-check("the expand button is sized and does not inherit the block cursor", () => {
-  assert(/\.sce-block-expand\s*\{[\s\S]*?cursor:\s*pointer/.test(styles), "expand button has no cursor");
-  assert(/\.sce-block\.is-expanded\s*\{[\s\S]*?cursor:\s*default/.test(styles),
-    "expanded block still shows the move/select cursor over its fields");
+check("block text edits save from the inspector in one write", () => {
+  const inspector = read("scripts/sce-inspector.html");
+  assert(/block\.next_text = document\.getElementById\("sceBlockNext"\)\.value/.test(inspector),
+    "the Next field is never persisted");
+  assert(/saveSCEBlock\(/.test(inspector), "inspector block edits are never saved");
 });
 
 // ------------------------------------------------------------------ backend
@@ -1149,14 +1082,14 @@ check("the indicator is cleared on release and on cancel", () => {
     "a drag cancelled with Escape leaves the indicator on screen");
 });
 
-check("dragging does not hijack the inline block editor", () => {
-  // The editor fields are inputs inside the block, so a mousedown on one used
+check("dragging does not hijack the inline title editor", () => {
+  // The title editor is an input inside the block, so a mousedown on one used
   // to start a block drag and call preventDefault(), which stops the caret
   // being placed and the text being selected.
   const m = blocks.match(/timelineBody\.addEventListener\("mousedown"[\s\S]*?\n      \}\);/);
   assert(m, "mousedown handler not found");
   assert(/input, textarea, button/.test(m[0]), "form fields do not opt out of the drag");
-  assert(/sce-block-expand/.test(m[0]), "the expand button does not opt out of the drag");
+  assert(!/sce-block-expand/.test(m[0]), "the retired expand button is back in the drag guard");
   assert(/sce-block-connect-node/.test(m[0]), "connection dragging does not opt out");
 });
 

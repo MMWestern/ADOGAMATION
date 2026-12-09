@@ -87,10 +87,17 @@
         el.writingCodexNewEntryDropdown.querySelectorAll(".writing-codex-new-entry-option").forEach(function (option) {
           bindUiOnce(option, "writing-codex-new-entry-option", "click", function () {
             var type = option.getAttribute("data-new-type") || "";
-            var badge = option.getAttribute("data-new-badge") || "";
             el.writingCodexNewEntryDropdown.hidden = true;
             el.writingCodexNewEntry.setAttribute("aria-expanded", "false");
-            if (type) openNewCodexModal(type, badge);
+            if (!type) return;
+            // Phase G: the quick-edit modal is retired. "New Entry" creates in
+            // the ONE entity card (the same create path the Resources page
+            // uses), so the entry is born on the codex page.
+            if (typeof switchHubTab === "function") switchHubTab("studio");
+            if (typeof switchMainTab === "function") switchMainTab("codex");
+            var newTypeKey = (typeof CODEX_GROUP_TO_TYPE_KEY !== "undefined" && CODEX_GROUP_TO_TYPE_KEY[type]) || type;
+            var newEntryEntity = { id: 0, name: "", description: "", image_url: "", color: "", scope: "series", entity_type_key: newTypeKey, codex_entity_types: {}, custom_data: {} };
+            if (typeof showCodexEntityDetail === "function") showCodexEntityDetail(newEntryEntity, newTypeKey);
           });
         });
         document.addEventListener("click", function (e) {
@@ -161,173 +168,24 @@
           }
           var button = event.target && event.target.closest ? event.target.closest("[data-writing-codex-key]") : null;
           if (!button) return;
-          appState.writingWorkspace.selectedCodexKey = String(button.getAttribute("data-writing-codex-key") || "");
+          var codexKey = String(button.getAttribute("data-writing-codex-key") || "");
+          appState.writingWorkspace.selectedCodexKey = codexKey;
           renderWritingCodexList(getSelectedProject());
           updateWritingInspectorCodex(getSelectedProject());
-          var activeButton = null;
-          el.writingCodexList.querySelectorAll("[data-writing-codex-key]").forEach(function (node) {
-            if (activeButton) return;
-            if (String(node.getAttribute("data-writing-codex-key") || "") === String(appState.writingWorkspace.selectedCodexKey || "")) {
-              activeButton = node;
-            }
-          });
-          openWritingCodexModal(appState.writingWorkspace.selectedCodexKey, activeButton || button);
-        });
-      }
-
-      [el.writingCodexModalTitle, el.writingCodexModalPrimary, el.writingCodexModalSecondary, el.writingCodexModalTertiary, el.writingCodexModalResearch, el.writingCodexModalMentions, el.writingCodexModalTracking].forEach(function (node) {
-        if (!node) return;
-        bindUiOnce(node, "writing-codex-modal-live", "input", function () {
-          updateWritingCodexModalWordCount();
-          if (node === el.writingCodexModalTitle) {
-            updateWritingCodexModalPreview();
-          }
-          scheduleCodexAutoSave();
-        });
-      });
-      if (el.writingCodexModalCopyButton) {
-        bindUiOnce(el.writingCodexModalCopyButton, "writing-codex-modal-copy", "click", function () {
-          var text = [
-            el.writingCodexModalTitle ? el.writingCodexModalTitle.value : "",
-            el.writingCodexModalPrimary ? el.writingCodexModalPrimary.value : "",
-            el.writingCodexModalSecondary && !el.writingCodexModalSecondaryGroup.hidden ? el.writingCodexModalSecondary.value : "",
-            el.writingCodexModalTertiary && !el.writingCodexModalTertiaryGroup.hidden ? el.writingCodexModalTertiary.value : ""
-          ].filter(Boolean).join("\n\n");
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(function () {
-              setWritingCodexModalMeta("Copied to clipboard");
-            }).catch(function () {});
-          }
-        });
-      }
-      [
-        { el: el.writingCodexTabDetails, key: "details" },
-        { el: el.writingCodexTabResearch, key: "research" },
-        { el: el.writingCodexTabRelations, key: "relations" },
-        { el: el.writingCodexTabMentions, key: "mentions" },
-        { el: el.writingCodexTabTracking, key: "tracking" }
-      ].forEach(function (t) {
-        if (!t.el) return;
-        bindUiOnce(t.el, "writing-codex-tab-" + t.key, "click", function () {
-          setWritingCodexModalTab(t.key);
-        });
-      });
-      if (el.writingCodexModalSaveButton) {
-        bindUiOnce(el.writingCodexModalSaveButton, "writing-codex-modal-save", "click", saveWritingCodexModal);
-      }
-      [el.writingCodexModalScopeSelect, el.writingCodexModalRoleSelect, el.writingCodexModalArchetypeSelect, el.writingCodexModalSeveritySelect, el.writingCodexModalSecondarySelect].forEach(function (sel) {
-        if (!sel) return;
-        bindUiOnce(sel, "writing-codex-modal-select-" + (sel.id || Math.random()), "change", function () {
-          if (sel === el.writingCodexModalScopeSelect) {
-            var val = String(el.writingCodexModalScopeSelect.value || "");
-            var project = getSelectedProject();
-            var seriesName = project ? String(project.series || "").trim() : "";
-            if (el.writingCodexModalSeriesBanner) {
-              if (val === "series" && seriesName) {
-                el.writingCodexModalSeriesBanner.textContent = "This entry belongs to the " + seriesName + " series";
-                el.writingCodexModalSeriesBanner.hidden = false;
-              } else {
-                el.writingCodexModalSeriesBanner.hidden = true;
-              }
+          // Phase G: the quick-edit modal is retired - every entity reference
+          // opens the ONE entity card through the one open path (F4). Keys are
+          // "<type>::<id>"; the synthetic "lore::series" key is not an entity -
+          // series lore keeps its home in the Resources editor.
+          var codexKeyParts = codexKey.split("::");
+          var codexEntityId = Number(codexKeyParts[1] || 0);
+          if (codexEntityId && typeof codexOpenEntityRef_ === "function") {
+            var groupKey = { character: "characters", location: "locations", object: "objects", subplot: "subplots" }[codexKeyParts[0]] || codexKeyParts[0];
+            if (!codexOpenEntityRef_(groupKey, codexEntityId) && typeof setStatus === "function") {
+              setStatus("This entry has no codex page in this series yet.", "warn");
             }
           }
-          scheduleCodexAutoSave();
-        });
-      });
-      bindUiOnce(document, "writing-codex-modal-outside-close", "click", function (event) {
-        if (!el.writingCodexModal || !el.writingCodexModal.classList.contains("is-open")) return;
-        if (Date.now() - Number(appState.writingWorkspace.codexModalOpenedAt || 0) < 120) return;
-        if (appState._codexModalProtectUntil && Date.now() < appState._codexModalProtectUntil) return;
-        var target = event.target instanceof Element ? event.target : null;
-        if (!target) return;
-        if (target.closest("#writingCodexModal .modal-card")) return;
-        if (target.closest("#writingCodexPanel [data-writing-codex-key]")) return;
-        closeWritingCodexModal();
-      });
-
-      if (el.writingCodexModalColor) {
-        el.writingCodexModalColor.addEventListener("click", function (event) {
-          var option = event.target && event.target.classList && event.target.classList.contains("sk-color-option") ? event.target : null;
-          if (!option) return;
-          var color = String(option.getAttribute("data-color") || "").trim();
-          if (el.writingCodexModalColorTrigger) {
-            el.writingCodexModalColorTrigger.setAttribute("data-color", color);
-            el.writingCodexModalColorTrigger.style.background = color || "#3a3a42";
-          }
-          if (el.writingCodexModalTitle) {
-            el.writingCodexModalTitle.style.color = color || "";
-          }
-          if (el.writingCodexModalColorDropdown) {
-            el.writingCodexModalColorDropdown.hidden = true;
-          }
-          scheduleCodexAutoSave();
-          var key = String(appState.writingWorkspace.selectedCodexKey || "");
-          if (!key) return;
-          var parts = key.split("::");
-          var id = Number(parts[1] || 0);
-          if (!id) return;
-          var proj = getSelectedProject();
-          var seriesId = Number(proj && proj.series_id || 0);
-          if (!seriesId) return;
-          var src;
-          if (parts[0] === "character") src = skCache.characters && skCache.characters[seriesId];
-          else if (parts[0] === "location") src = skCache.locations && skCache.locations[seriesId];
-          else if (parts[0] === "continuity") src = skCache.continuity && skCache.continuity[seriesId];
-          if (src) {
-            var obj = src.find(function (x) { return Number(x.id || 0) === id; });
-            if (obj) obj.color = color;
-          }
-          var btn = el.writingCodexList && el.writingCodexList.querySelector('[data-writing-codex-key="' + key + '"]');
-          if (!btn) return;
-          if (color) { btn.setAttribute("data-color", color); btn.style.color = color; }
-          else { btn.removeAttribute("data-color"); btn.style.color = ""; }
-          var avatar = btn.querySelector(".writing-codex-entry-avatar");
-          if (!avatar) return;
-          var dot = avatar.querySelector(".writing-codex-entry-dot");
-          if (color) {
-            if (dot) { dot.style.background = color; }
-            else {
-              var d = document.createElement("span");
-              d.className = "writing-codex-entry-dot";
-              d.style.background = color;
-              avatar.insertBefore(d, avatar.firstChild);
-            }
-          } else {
-            if (dot) dot.remove();
-          }
-        });
-        if (el.writingCodexModalColorTrigger) {
-          el.writingCodexModalColorTrigger.addEventListener("click", function (event) {
-            event.stopPropagation();
-            if (el.writingCodexModalColorDropdown) {
-              el.writingCodexModalColorDropdown.hidden = !el.writingCodexModalColorDropdown.hidden;
-            }
-          });
-        }
-      }
-
-      if (el.writingCodexModalAvatarShell) {
-        el.writingCodexModalAvatarShell.addEventListener("click", function () {
-          appState.imagePicker.targetMode = "codexInspector";
-          var codexType = appState.writingWorkspace.codexModalType || "";
-          var typeFilterMap = { characters: "character", locations: "location", objects: "object" };
-          var filter = typeFilterMap[codexType] || "all";
-          if (typeof openImagePickerModal === "function") openImagePickerModal(filter);
         });
       }
-
-      if (el.writingCodexModalResolved) {
-        bindUiOnce(el.writingCodexModalResolved, "writing-codex-modal-resolved", "change", function () {
-          scheduleCodexAutoSave();
-        });
-      }
-
-      if (el.writingCodexModalBadgeInput) {
-        bindUiOnce(el.writingCodexModalBadgeInput, "writing-codex-modal-badge", "input", function () {
-          scheduleCodexAutoSave();
-        });
-      }
-
       if (el.skCharacterColorPicker) {
         el.skCharacterColorPicker.addEventListener("click", function (event) {
           var option = event.target && event.target.classList && event.target.classList.contains("sk-color-option") ? event.target : null;
@@ -344,7 +202,6 @@
         }
         document.addEventListener("click", function () {
           if (el.skCharacterColorDropdown) el.skCharacterColorDropdown.hidden = true;
-          if (el.writingCodexModalColorDropdown) el.writingCodexModalColorDropdown.hidden = true;
         });
       }
 
@@ -892,13 +749,6 @@
           closeSettingsModal();
           return;
         }
-
-        if (event.key === "Escape" && el.writingCodexModal && el.writingCodexModal.classList.contains("is-open")) {
-          if (el.imagePickerModal && el.imagePickerModal.classList.contains("is-open")) return;
-          closeWritingCodexModal();
-          return;
-        }
-
         if (event.key === "Escape" && el.imageGeneratorModal && el.imageGeneratorModal.classList.contains("is-open")) {
           closeImageGeneratorModal();
           return;

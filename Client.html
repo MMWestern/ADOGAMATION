@@ -834,10 +834,6 @@
       }) || null;
     }
 
-    function isProjectSummaryMarkdownField(field) {
-      return !!field && field.projectKey === "short_summary";
-    }
-
     function getSupabaseProjectMarkdownConfig(field) {
       if (!field) return null;
       const key = String(field.urlKey || field.key || "").trim();
@@ -866,10 +862,6 @@
 
     function isSectionedStructureSourceField(field) {
       return !!field && String(field.urlKey || field.key || "").trim() === "draft_doc_url";
-    }
-
-    function usesSectionedReferencePanel(field) {
-      return isSectionedProjectMarkdownField(field);
     }
 
     function getSupabaseDocEntityInfo(project, field) {
@@ -924,39 +916,6 @@
         };
       }).filter(function (section) {
         return !!section.title;
-      });
-    }
-
-    function alignSectionsToDraftStructure(sections, project, field) {
-      const safeSections = Array.isArray(sections) ? sections : [];
-      if (!safeSections.length || isSectionedStructureSourceField(field)) return safeSections;
-      const template = getDraftStructureTemplate(project);
-      if (!template.length) return safeSections;
-
-      const byKey = {};
-      safeSections.forEach(function (section) {
-        const key = String(section && (section.sectionKey || section.section_key) || "").trim();
-        if (key) byKey[key] = section;
-      });
-
-      return template.map(function (draftSection, index) {
-        const source = byKey[draftSection.sectionKey] || safeSections[index] || {};
-        const hasLoadedText = typeof source.text === "string" || typeof source.markdown_content === "string";
-        const placeholderText = replaceDraftSectionHeading("", draftSection.title);
-        const nextText = hasLoadedText
-          ? String(source.text != null ? source.text : source.markdown_content || "")
-          : placeholderText;
-        return Object.assign({}, source, {
-          id: String(source && source.id || draftSection.id || ("section-" + (index + 1))).trim() || ("section-" + (index + 1)),
-          sectionKey: draftSection.sectionKey,
-          title: draftSection.title,
-          sortOrder: draftSection.sortOrder,
-          text: nextText,
-          savedText: typeof source.savedText === "string" ? source.savedText : nextText,
-          loaded: true,
-          wordCount: Number(source && source.wordCount != null ? source.wordCount : countMarkdownWords(nextText)) || 0,
-          dirty: false
-        });
       });
     }
 
@@ -1034,31 +993,6 @@
 
     function getReferenceFieldsForActiveEditor(activeField) {
       return getEditorialReferenceFieldsForActiveEditor(activeField).concat(REFERENCE_DOC_FIELDS);
-    }
-
-    function getPreferredReferenceFieldForActiveEditor(project, activeField) {
-      const urlKey = String(activeField && activeField.urlKey || "");
-      let preferredKey = "";
-      if (urlKey === "dev_edit_doc_url") preferredKey = "draft_doc_url";
-      if (urlKey === "line_edit_doc_url") preferredKey = "dev_edit_doc_url";
-      if (urlKey === "copy_edit_doc_url") preferredKey = "line_edit_doc_url";
-
-      const fields = getReferenceFieldsForActiveEditor(activeField);
-      if (preferredKey) {
-        const preferred = fields.find(function (field) {
-          return field.urlKey === preferredKey && (isSupabaseProjectMarkdownField(field) || String(project && project[field.urlKey] || "").trim());
-        });
-        if (preferred) return preferred;
-      }
-
-      return fields.find(function (field) {
-        const url = String(project && project[field.urlKey] || "").trim();
-        const activeUrl = String(project && activeField && project[activeField.urlKey] || "").trim();
-        if (isSupabaseProjectMarkdownField(field)) {
-          return !!project;
-        }
-        return url && url !== activeUrl;
-      }) || null;
     }
 
 
@@ -1319,14 +1253,6 @@
       if (detailsPanel) detailsPanel.classList.toggle("is-workspace-busy", !!isBusy);
     }
 
-    function updateBackgroundSaveTabs() {
-      if (!appState.markdownEditor || !el.markdownEditTabs) return;
-      el.markdownEditTabs.querySelectorAll("button[data-editor-doc-key]").forEach(function (button) {
-        const key = button.getAttribute("data-editor-doc-key");
-        button.classList.toggle("is-background-saving", !!appState.markdownEditor.backgroundSaves[key]);
-      });
-    }
-
     function isLinkFieldFilled(field) {
       if (isSupabaseManagedLinkField(field)) {
         return !!getProjectByRow(appState.selectedRowNumber);
@@ -1484,17 +1410,6 @@
       // Linked document open/change controls now live inside the collapsible Project links & URLs panel.
       if (!el.linkedDocs) return;
       el.linkedDocs.innerHTML = "";
-    }
-
-    function openUrlFromInput(inputId, label) {
-      const node = document.getElementById(inputId);
-      const url = node ? String(node.value || "").trim() : "";
-      if (!url) {
-        setStatus("No " + label + " URL is set.", "error");
-        if (node) node.focus();
-        return;
-      }
-      window.open(url, "_blank", "noopener,noreferrer");
     }
 
 
@@ -2158,20 +2073,12 @@
         return;
       }
       if (appState.imagePicker.targetMode === "codexInspector") {
-        appState._codexModalProtectUntil = Date.now() + 300;
         if (typeof setSkCodexInspectorImage === "function") setSkCodexInspectorImage(imageUrl);
-        if (el.writingCodexModalImage && el.writingCodexModal.classList && el.writingCodexModal.classList.contains("is-open")) {
-          el.writingCodexModalImage.src = imageUrl;
-          el.writingCodexModalImage.style.display = "block";
-          if (el.writingCodexModalAvatarFallback) el.writingCodexModalAvatarFallback.style.display = "none";
-          scheduleCodexAutoSave();
-        }
         closeImagePickerModal();
         appState.imagePicker.targetMode = "project";
         return;
       }
       if (appState.imagePicker.targetMode === "codexDetail") {
-        appState._codexModalProtectUntil = Date.now() + 300;
         var detailEntity = appState.imagePicker._codexDetailEntity;
         if (detailEntity) detailEntity.image_url = imageUrl;
         var detailWrap = document.getElementById("codexDetailImageWrap");
@@ -2408,7 +2315,6 @@
 
     (function initCropBoxInteraction() {
       var canvasEl = null;
-      function getCanvas() { return canvasEl || (canvasEl = el.imageCropCanvas); }
       function onPointerDown(e) {
         var handle = e.target.getAttribute("data-handle");
         var box = el.imageCropBox;
@@ -3459,594 +3365,8 @@
       return entries;
     }
 
-    function getWritingCodexEntryByKey(project, key) {
-      var targetKey = String(key || "").trim();
-      if (!targetKey) return null;
-      var entries = getWritingCodexEntries(project);
-      for (var i = 0; i < entries.length; i += 1) {
-        if (String(entries[i].key || "") === targetKey) return entries[i];
-      }
-      return null;
-    }
-
-    function getWritingCodexCachedPayload(seriesId, type, id) {
-      var safeSeriesId = Number(seriesId || 0);
-      var safeId = Number(id || 0);
-      if (!safeSeriesId || !safeId) return null;
-
-      if (typeof USE_NEW_CODEX_ENGINE !== "undefined" && USE_NEW_CODEX_ENGINE) {
-        try {
-          var entities = codexCache.entitiesBySeries[safeSeriesId] || [];
-          var entity = entities.find(function (e) { return Number(e.id || 0) === safeId; });
-          if (!entity) return null;
-          var detail = codexCache.entityDetails[safeId] || {};
-          return mapCodexEntityToEditorModel_(entity, detail.projectLinks || []);
-        } catch (e) {
-          console.error('New codex engine payload read failed, falling back to legacy:', e);
-        }
-      }
-
-      if (type === "characters") {
-        return (skCache.characters[safeSeriesId] || []).find(function (item) { return Number(item.id || 0) === safeId; }) || null;
-      }
-      if (type === "locations") {
-        return (skCache.locations[safeSeriesId] || []).find(function (item) { return Number(item.id || 0) === safeId; }) || null;
-      }
-      if (type === "continuity") {
-        return (skCache.continuity[safeSeriesId] || []).find(function (item) { return Number(item.id || 0) === safeId; }) || null;
-      }
-      if (type === "objects") {
-        return (skCache.objects[safeSeriesId] || []).find(function (item) { return Number(item.id || 0) === safeId; }) || null;
-      }
-      if (type === "lore") {
-        return (skCache.lore[safeSeriesId] || []).find(function (item) { return Number(item.id || 0) === safeId; }) || null;
-      }
-      if (type === "subplots") {
-        return (skCache.subplots[safeSeriesId] || []).find(function (item) { return Number(item.id || 0) === safeId; }) || null;
-      }
-      if (type === "other") {
-        return (skCache.other[safeSeriesId] || []).find(function (item) { return Number(item.id || 0) === safeId; }) || null;
-      }
-      return null;
-    }
-
-    function getWritingCodexCachedExtra(type, id) {
-      var safeId = Number(id || 0);
-      if (!safeId) return {};
-
-      if (typeof USE_NEW_CODEX_ENGINE !== "undefined" && USE_NEW_CODEX_ENGINE) {
-        try {
-          var detail = codexCache.entityDetails[safeId] || {};
-          return {
-            projectLinks: detail.projectLinks || [],
-            tags: detail.tags || [],
-            relationships: [],
-            linkedCharacterIds: (detail.entity && detail.entity.custom_data && detail.entity.custom_data.linkedCharacterIds) || [],
-            linkedLocationIds: (detail.entity && detail.entity.custom_data && detail.entity.custom_data.linkedLocationIds) || [],
-            linkedProjectIds: (detail.projectLinks || []).map(function (l) { return Number(l.project_id || 0); }),
-            linkedLoreIds: (detail.entity && detail.entity.custom_data && detail.entity.custom_data.linkedLoreIds) || []
-          };
-        } catch (e) {
-          console.error('New codex engine extra read failed, falling back to legacy:', e);
-        }
-      }
-
-      if (type === "characters") {
-        return skCache.characterDetails[safeId] || {};
-      }
-      if (type === "locations") {
-        return skCache.locationDetails[safeId] || {};
-      }
-      if (type === "continuity") {
-        return skCache.continuityDetails[safeId] || {};
-      }
-      if (type === "objects") {
-        return skCache.objectDetails[safeId] || {};
-      }
-      return {};
-    }
-
-    function closeWritingCodexModal() {
-      appState.writingWorkspace.codexModalKey = "";
-      appState.writingWorkspace.codexModalType = "";
-      appState.writingWorkspace.codexModalLoading = false;
-      appState.writingWorkspace.codexModalPayload = null;
-      appState.writingWorkspace.codexModalExtra = null;
-      appState.writingWorkspace.codexModalOpenedAt = 0;
-      if (!el.writingCodexModal) return;
-      el.writingCodexModal.classList.remove("is-open");
-      el.writingCodexModal.setAttribute("aria-hidden", "true");
-      updateModalScrollLock();
-    }
-
-    function setWritingCodexModalLoading(isLoading, message) {
-      appState.writingWorkspace.codexModalLoading = !!isLoading;
-      if (el.writingCodexModalStatus) {
-        el.writingCodexModalStatus.textContent = String(message || (isLoading ? "Loading entry..." : ""));
-        el.writingCodexModalStatus.className = "writing-codex-modal-status" + (isLoading ? " is-loading" : "");
-      }
-      [
-        el.writingCodexModalTitle,
-        el.writingCodexModalBadgeInput,
-        el.writingCodexModalSeveritySelect,
-        el.writingCodexModalPrimary,
-        el.writingCodexModalSecondary,
-        el.writingCodexModalTertiary,
-        el.writingCodexModalResolved,
-        el.writingCodexModalSaveButton
-      ].forEach(function (node) {
-        if (!node) return;
-        node.disabled = !!isLoading;
-      });
-    }
-
-    function setWritingCodexModalMeta(message) {
-      if (el.writingCodexModalMeta) {
-        el.writingCodexModalMeta.textContent = String(message || "Ready to edit");
-      }
-    }
-
-    function renderWritingCodexRelations(entry, extra) {
-      if (!el.writingCodexRelationsPanel || !el.writingCodexRelationsList || !el.writingCodexRelationsEmpty) return;
-      var type = String(entry && entry.type || "").trim();
-      var rows = [];
-      var seriesId = skCurrentSeriesId || Number(getSelectedProject && getSelectedProject() && (getSelectedProject().series_id || 0) || 0);
-      if (type === "characters" && Array.isArray(extra && extra.relationships)) {
-        extra.relationships.forEach(function (rel) {
-          var currentId = Number(appState.writingWorkspace.codexModalPayload && appState.writingWorkspace.codexModalPayload.id || 0);
-          var otherId = Number(rel.character_id_a || 0) === currentId ? Number(rel.character_id_b || 0) : Number(rel.character_id_a || 0);
-          var list = seriesId ? (skCache.characters[seriesId] || []) : [];
-          var match = list.find(function (item) { return Number(item.id || 0) === otherId; });
-          var otherName = match ? String(match.name || "").trim() : "Unknown";
-          rows.push("<div class='writing-codex-relation-row'>" +
-            "<div class='writing-codex-relation-name'>" + escapeHtml(otherName) + "</div>" +
-            "<div class='writing-codex-relation-type'>" + escapeHtml(String(rel.relationship_type || "Relationship").trim()) + "</div>" +
-            (rel.description ? "<div class='writing-codex-relation-copy'>" + escapeHtml(String(rel.description || "").trim()) + "</div>" : "") +
-          "</div>");
-        });
-      } else if (type === "objects") {
-        var charIds = Array.isArray(extra && extra.linkedCharacterIds) ? extra.linkedCharacterIds : [];
-        var locIds = Array.isArray(extra && extra.linkedLocationIds) ? extra.linkedLocationIds : [];
-        var loreIds = Array.isArray(extra && extra.linkedLoreIds) ? extra.linkedLoreIds : [];
-        charIds.forEach(function (cid) {
-          var list = seriesId ? (skCache.characters[seriesId] || []) : [];
-          var match = list.find(function (item) { return Number(item.id || 0) === Number(cid); });
-          rows.push("<div class='writing-codex-relation-row'>" +
-            "<div class='writing-codex-relation-name'>" + escapeHtml(match ? String(match.name || "").trim() : "Unknown") + "</div>" +
-            "<div class='writing-codex-relation-type'>Character</div>" +
-          "</div>");
-        });
-        locIds.forEach(function (lid) {
-          var list = seriesId ? (skCache.locations[seriesId] || []) : [];
-          var match = list.find(function (item) { return Number(item.id || 0) === Number(lid); });
-          rows.push("<div class='writing-codex-relation-row'>" +
-            "<div class='writing-codex-relation-name'>" + escapeHtml(match ? String(match.name || "").trim() : "Unknown") + "</div>" +
-            "<div class='writing-codex-relation-type'>Location</div>" +
-          "</div>");
-        });
-        loreIds.forEach(function (lid) {
-          var list = seriesId ? (skCache.lore[seriesId] || []) : [];
-          var match = list.find(function (item) { return Number(item.id || 0) === Number(lid); });
-          rows.push("<div class='writing-codex-relation-row'>" +
-            "<div class='writing-codex-relation-name'>" + escapeHtml(match ? String(match.name || "").trim() : "Unknown") + "</div>" +
-            "<div class='writing-codex-relation-type'>Lore</div>" +
-          "</div>");
-        });
-      }
-      el.writingCodexRelationsEmpty.hidden = rows.length > 0;
-      el.writingCodexRelationsList.innerHTML = rows.join("");
-    }
-
-    function getWritingCharacterArcOptions() {
-      var configured = [];
-      if (configured.length) return configured.slice();
-      return getInspectorOptionValues("motivation_arc", DEFAULT_MOTIVATION_ARC_OPTIONS);
-    }
-
-    function setWritingCodexModalTab(tabKey) {
-      var nextTab = String(tabKey || "details").trim() || "details";
-      appState.writingWorkspace.codexModalTab = nextTab;
-      var allTabs = [
-        { key: "details", tab: el.writingCodexTabDetails, panel: el.writingCodexModalForm },
-        { key: "research", tab: el.writingCodexTabResearch, panel: el.writingCodexModalResearchPanel },
-        { key: "relations", tab: el.writingCodexTabRelations, panel: el.writingCodexRelationsPanel },
-        { key: "mentions", tab: el.writingCodexTabMentions, panel: el.writingCodexModalMentionsPanel },
-        { key: "tracking", tab: el.writingCodexTabTracking, panel: el.writingCodexModalTrackingPanel }
-      ];
-      allTabs.forEach(function (t) {
-        if (t.tab) t.tab.classList.toggle("is-active", nextTab === t.key);
-        if (t.panel) t.panel.hidden = nextTab !== t.key;
-      });
-      var contentEl = document.querySelector(".writing-codex-modal-content");
-      if (contentEl) contentEl.scrollTop = 0;
-    }
-
-    function updateWritingCodexModalPreview() {
-      if (!el.writingCodexModalImage || !el.writingCodexModalAvatarFallback) return;
-      var url = String(el.writingCodexModalImage.src || "").trim();
-      var title = String(el.writingCodexModalTitle && el.writingCodexModalTitle.value || "").trim();
-      var initials = title.split(/\s+/).filter(Boolean).slice(0, 2).map(function (part) {
-        return part.charAt(0).toUpperCase();
-      }).join("") || "CE";
-      el.writingCodexModalAvatarFallback.textContent = initials;
-      if (url && url !== window.location.href) {
-        el.writingCodexModalImage.style.display = "block";
-        el.writingCodexModalAvatarFallback.style.display = "none";
-      } else {
-        el.writingCodexModalImage.removeAttribute("src");
-        el.writingCodexModalImage.style.display = "none";
-        el.writingCodexModalAvatarFallback.style.display = "flex";
-      }
-    }
-
-    function getActiveColor() {
-      if (!el.writingCodexModalColorTrigger) return "";
-      return el.writingCodexModalColorTrigger.getAttribute("data-color") || "";
-    }
-
     function countWords(text) {
       return String(text || "").trim().split(/\s+/).filter(Boolean).length;
-    }
-
-    function updateWritingCodexModalWordCount() {
-      if (!el.writingCodexModalWordCount) return;
-      var chunks = [
-        el.writingCodexModalPrimary ? el.writingCodexModalPrimary.value : "",
-        el.writingCodexModalSecondary ? el.writingCodexModalSecondary.value : "",
-        el.writingCodexModalTertiary ? el.writingCodexModalTertiary.value : ""
-      ].join(" ").trim();
-      el.writingCodexModalWordCount.textContent = formatWordCount(countWords(chunks));
-    }
-
-    function populateWritingCodexModal(entry, payload, extra) {
-      var type = String(entry && entry.type || "").trim();
-      appState.writingWorkspace.codexModalType = type;
-      appState.writingWorkspace.codexModalPayload = payload || {};
-      appState.writingWorkspace.codexModalExtra = extra || {};
-      if (el.writingCodexModalType) {
-        var typeLabel = type === "characters"
-          ? "character"
-          : type === "locations"
-            ? "location"
-            : type === "objects"
-              ? "object"
-              : type === "continuity"
-                ? "continuity note"
-                : type === "lore"
-                  ? "lore"
-                  : type === "subplots"
-                    ? "subplot"
-                    : type === "other"
-                      ? "entry"
-                      : "codex entry";
-        el.writingCodexModalType.textContent = titleCase(typeLabel);
-      }
-      if (el.writingCodexModalTitle) {
-        el.writingCodexModalTitle.value = String((payload && (payload.name || payload.title)) || entry.title || "").trim();
-        el.writingCodexModalTitle.disabled = false;
-      }
-      if (el.writingCodexModalBadgeWrap) {
-        el.writingCodexModalBadgeWrap.hidden = type === "lore" || type === "subplots" || type === "other";
-      }
-      if (el.writingCodexModalBadgeInput) {
-        el.writingCodexModalBadgeInput.hidden = type === "continuity" || type === "lore" || type === "characters" || type === "subplots" || type === "other";
-        el.writingCodexModalBadgeInput.value = type === "characters"
-          ? ""
-          : String(payload && payload.type || entry.badge || "").trim();
-      }
-      if (el.writingCodexModalRoleArchetypeRow) {
-        if (type === "characters") {
-          if (el.writingCodexModalRoleSelect && el.skCharacterRole) {
-            el.writingCodexModalRoleSelect.innerHTML = el.skCharacterRole.innerHTML;
-            el.writingCodexModalRoleSelect.value = String(payload && payload.role_archetype || "").trim();
-          }
-          if (el.writingCodexModalArchetypeSelect && el.skCharacterArchetype) {
-            el.writingCodexModalArchetypeSelect.innerHTML = el.skCharacterArchetype.innerHTML;
-            el.writingCodexModalArchetypeSelect.value = String(payload && payload.archetype || "").trim();
-          }
-          el.writingCodexModalRoleArchetypeRow.hidden = false;
-        } else {
-          el.writingCodexModalRoleArchetypeRow.hidden = true;
-        }
-      }
-      if (el.writingCodexModalRolePill) {
-        var roleVal = String(payload && payload.role_archetype || "").trim();
-        if (type === "characters" && roleVal) {
-          el.writingCodexModalRolePill.textContent = roleVal;
-          el.writingCodexModalRolePill.className = "sk-entity-role-badge badge-color-" + badgeColorIndex(roleVal);
-          el.writingCodexModalRolePill.style.display = "inline-flex";
-        } else {
-          el.writingCodexModalRolePill.style.display = "none";
-        }
-      }
-      if (el.writingCodexModalArchetypePill) {
-        var archVal = String(payload && payload.archetype || "").trim();
-        if (type === "characters" && archVal) {
-          el.writingCodexModalArchetypePill.textContent = archVal;
-          el.writingCodexModalArchetypePill.className = "sk-entity-role-badge badge-color-" + badgeColorIndex(archVal);
-          el.writingCodexModalArchetypePill.style.display = "inline-flex";
-        } else {
-          el.writingCodexModalArchetypePill.style.display = "none";
-        }
-      }
-      if (el.writingCodexModalSeveritySelect) {
-        el.writingCodexModalSeveritySelect.hidden = type !== "continuity";
-        el.writingCodexModalSeveritySelect.value = String(payload && payload.severity || entry.badge || "minor").trim() || "minor";
-      }
-      if (el.writingCodexTabRelations) {
-        el.writingCodexTabRelations.hidden = type !== "characters" && type !== "objects";
-      }
-      if (el.writingCodexModalPrimaryLabel) {
-        el.writingCodexModalPrimaryLabel.textContent = type === "lore" ? "Lore / Rules" : "Description";
-      }
-      if (el.writingCodexModalPrimaryHelp) {
-        el.writingCodexModalPrimaryHelp.textContent = type === "lore"
-          ? "Capture the rules, atmosphere, and shared world details that should stay consistent."
-          : type === "objects"
-            ? "Describe this object — what it is, what it does, and why it matters."
-            : type === "subplots"
-              ? "Outline this subplot — the thread, the tension, and how it weaves into the main story."
-              : "Write about all the necessary details. Be specific, but concise. Sometimes splitting up an entry helps with organization.";
-      }
-      if (el.writingCodexModalPrimary) {
-        el.writingCodexModalPrimary.value = String(payload && (payload.description || payload.lore) || entry.body || "").trim();
-      }
-      if (el.writingCodexModalSecondaryGroup && el.writingCodexModalSecondaryLabel && el.writingCodexModalSecondary) {
-        el.writingCodexModalSecondaryGroup.hidden = type === "continuity" || type === "lore" || type === "subplots" || type === "other";
-        el.writingCodexModalSecondaryLabel.textContent = type === "characters" ? "Motivation / Arc" : "Significance";
-        el.writingCodexModalSecondary.placeholder = type === "characters" ? "" : type === "objects" ? "Why this object matters in the story..." : "Why this location matters in the series...";
-        if (el.writingCodexModalSecondaryHelp) {
-          el.writingCodexModalSecondaryHelp.textContent = type === "characters"
-            ? "What drives them, where they are emotionally, and how they are likely to change."
-            : type === "objects"
-              ? "Why this object matters to the plot, the characters, or the world."
-              : "Why this place matters to the plot, the world, or the emotional shape of the series.";
-        }
-        if (el.writingCodexModalSecondarySelect) {
-          if (type === "characters") {
-            el.writingCodexModalSecondary.hidden = true;
-            el.writingCodexModalSecondarySelect.hidden = false;
-            fillSelectOptions(el.writingCodexModalSecondarySelect, getWritingCharacterArcOptions(), String(payload && payload.motivation_arc || "").trim());
-          } else {
-            el.writingCodexModalSecondary.hidden = false;
-            el.writingCodexModalSecondarySelect.hidden = true;
-          }
-        }
-        el.writingCodexModalSecondary.value = type === "characters"
-          ? String(payload && payload.motivation_arc || "").trim()
-          : String(payload && payload.significance || "").trim();
-      }
-      if (el.writingCodexModalTertiaryGroup && el.writingCodexModalTertiaryLabel && el.writingCodexModalTertiary) {
-        el.writingCodexModalTertiaryGroup.hidden = type === "continuity" || type === "lore" || type === "subplots" || type === "other";
-        el.writingCodexModalTertiaryLabel.textContent = type === "characters" ? "Backstory" : "Notable Events";
-        el.writingCodexModalTertiary.placeholder = type === "characters" ? "Past events, emotional history, and shaping detail..." : type === "objects" ? "Key scenes or events involving this object..." : "Key scenes or events tied to this place...";
-        if (el.writingCodexModalTertiaryHelp) {
-          el.writingCodexModalTertiaryHelp.textContent = type === "characters"
-            ? "Past events, formative moments, and background detail that influence how they behave now."
-            : type === "objects"
-              ? "Key scenes, turning points, or moments where this object played a role."
-              : "Key scenes or turning points that shaped how this place is understood in the story world.";
-        }
-        el.writingCodexModalTertiary.value = type === "characters"
-          ? String(payload && payload.backstory || "").trim()
-          : String(payload && payload.notable_events || "").trim();
-      }
-      var extraData = extra || appState.writingWorkspace.codexModalExtra || {};
-      if (el.writingCodexModalResearch) el.writingCodexModalResearch.value = String(extraData.researchNotes || payload && payload.researchNotes || "").trim();
-      if (el.writingCodexModalMentions) el.writingCodexModalMentions.value = String(extraData.mentions || payload && payload.mentions || "").trim();
-      if (el.writingCodexModalTracking) el.writingCodexModalTracking.value = String(extraData.trackingNotes || payload && payload.trackingNotes || "").trim();
-      if (el.writingCodexModalImage) {
-        var imgUrl = String(payload && payload.image_url || "").trim();
-        if (imgUrl && imgUrl !== window.location.href) {
-          el.writingCodexModalImage.src = imgUrl;
-          el.writingCodexModalImage.style.display = "block";
-        } else {
-          el.writingCodexModalImage.removeAttribute("src");
-          el.writingCodexModalImage.style.display = "none";
-        }
-      }
-      if (el.writingCodexModalColor) {
-        el.writingCodexModalColor.hidden = false;
-        var curColor = String((payload && payload.color) || entry.color || "").trim();
-        if (el.writingCodexModalColorTrigger) {
-          el.writingCodexModalColorTrigger.setAttribute("data-color", curColor);
-          el.writingCodexModalColorTrigger.style.background = curColor || "#3a3a42";
-        }
-        if (el.writingCodexModalTitle) {
-          el.writingCodexModalTitle.style.color = curColor || "";
-        }
-      }
-      if (el.writingCodexModalResolvedGroup && el.writingCodexModalResolved) {
-        el.writingCodexModalResolvedGroup.hidden = type !== "continuity";
-        el.writingCodexModalResolved.checked = !!(payload && payload.resolved);
-      }
-      if (el.writingCodexModalScopeSelect) {
-        var scopeVal = String((payload && payload.scope) || entry.scope || "book").trim() || "book";
-        var currentProject = getSelectedProject();
-        var currentBookId = Number(currentProject && (currentProject.project_id || currentProject.id) || 0);
-        var seriesName = currentProject ? String(currentProject.series || "").trim() : "";
-        var bookLinks = (extra && extra.bookLinks) || (payload && payload.bookLinks) || (entry && entry.bookLinks) || [];
-        var linkedBookId = 0;
-        if (scopeVal === "book" && bookLinks.length) {
-          var link = bookLinks[0];
-          linkedBookId = Number(typeof link === "object" ? (link.project_id || link.id) : link);
-        }
-        if (!linkedBookId && extra && extra.linkedProjectIds && extra.linkedProjectIds.length) {
-          linkedBookId = Number(extra.linkedProjectIds[0] || 0);
-        }
-        var allProjects = getSkProjectsForSeries();
-        var opts = '<option value="series"' + (scopeVal === "series" ? " selected" : "") + '>All books in series</option>';
-        if (scopeVal === "book" && !linkedBookId) {
-          opts += '<option value="book:0" selected>Unassigned</option>';
-        }
-        allProjects.forEach(function (p) {
-          var pid = Number(p.project_id || p.id || 0);
-          var ptitle = String(p.title || "Untitled").trim();
-          if (pid) opts += '<option value="book:' + pid + '"' + (scopeVal === "book" && pid === linkedBookId ? " selected" : "") + '>' + escapeHtml(ptitle) + '</option>';
-        });
-        el.writingCodexModalScopeSelect.innerHTML = opts;
-        el.writingCodexModalScopeSelect.hidden = false;
-        if (el.writingCodexModalSeriesBanner) {
-          if (scopeVal === "series" && seriesName) {
-            el.writingCodexModalSeriesBanner.textContent = "This entry belongs to the " + seriesName + " series";
-            el.writingCodexModalSeriesBanner.hidden = false;
-          } else {
-            el.writingCodexModalSeriesBanner.hidden = true;
-          }
-        }
-      }
-      setWritingCodexModalMeta("Ready to edit");
-      setWritingCodexModalLoading(false, "");
-      if (el.writingCodexModalTitle) el.writingCodexModalTitle.disabled = false;
-      if (el.writingCodexTabRelations) el.writingCodexTabRelations.hidden = type !== "characters" && type !== "objects";
-      renderWritingCodexRelations(entry, extra || {});
-      updateWritingCodexModalPreview();
-      updateWritingCodexModalWordCount();
-    }
-
-    function positionWritingCodexModal(anchorNode) {
-      if (!el.writingCodexModal || !el.writingCodexPanel) return;
-      var sidebarRect = el.writingCodexPanel.getBoundingClientRect();
-      var modalWidth = Math.min(500, Math.max(360, window.innerWidth - sidebarRect.right - 28));
-      var left = Math.min(window.innerWidth - modalWidth - 24, sidebarRect.right + 12);
-      var listRect = el.writingCodexList && typeof el.writingCodexList.getBoundingClientRect === "function"
-        ? el.writingCodexList.getBoundingClientRect()
-        : sidebarRect;
-      var firstHeader = el.writingCodexList && el.writingCodexList.querySelector(".writing-codex-group-header");
-      var top = firstHeader
-        ? Math.max(24, firstHeader.getBoundingClientRect().top)
-        : Math.max(24, Math.min(listRect.top - 2, window.innerHeight - 640));
-      var layoutEl = document.querySelector(".layout");
-      var bottom = layoutEl ? layoutEl.getBoundingClientRect().bottom - 16 : window.innerHeight - 16;
-      el.writingCodexModal.style.width = modalWidth + "px";
-      el.writingCodexModal.style.height = Math.max(360, bottom - top) + "px";
-      el.writingCodexModal.style.left = Math.max(24, left) + "px";
-      el.writingCodexModal.style.top = Math.max(24, top) + "px";
-    }
-
-    function openWritingCodexModal(key, anchorNode) {
-      var project = getSelectedProject();
-      var entry = getWritingCodexEntryByKey(project, key);
-      var seriesId = Number(project && project.series_id || 0);
-      if (!entry || !seriesId || !el.writingCodexModal) return;
-      appState.writingWorkspace.codexModalKey = String(entry.key || "");
-      appState.writingWorkspace.codexModalTab = "details";
-      appState.writingWorkspace.codexModalSaveCount = 0;
-      appState.writingWorkspace.codexModalOpenedAt = Date.now();
-      positionWritingCodexModal(anchorNode);
-      el.writingCodexModal.classList.add("is-open");
-      el.writingCodexModal.setAttribute("aria-hidden", "false");
-      updateModalScrollLock();
-      setWritingCodexModalTab("details");
-      if (entry.type === "lore" && entry.key === "lore::series") {
-        var knowledge = getSeriesKnowledgeForProject(project) || {};
-        populateWritingCodexModal(entry, { lore: knowledge.lore || "" }, {});
-        return;
-      }
-      var id = Number(String(entry.key || "").split("::")[1] || 0);
-      if (!id) {
-        setWritingCodexModalLoading(false, "Could not load this codex entry.");
-        return;
-      }
-      var cachedPayload = getWritingCodexCachedPayload(seriesId, entry.type, id);
-      var cachedExtra = getWritingCodexCachedExtra(entry.type, id);
-      if (!cachedPayload) setWritingCodexModalLoading(true, "Loading entry...");
-      loadSkSeriesProjects(seriesId).then(function () {
-        if (String(appState.writingWorkspace.codexModalKey || "") !== String(entry.key || "")) return;
-        if (cachedPayload) {
-          populateWritingCodexModal(entry, cachedPayload, cachedExtra);
-          if (el.writingCodexModalStatus) el.writingCodexModalStatus.textContent = "Ready to edit";
-        }
-      });
-      var loaderName = entry.type === "characters"
-        ? "getSupabaseSeriesCharacterJsonFromClient"
-        : entry.type === "locations"
-          ? "getSupabaseSeriesLocationJsonFromClient"
-          : entry.type === "objects"
-            ? "getSupabaseSeriesObjectJsonFromClient"
-            : entry.type === "lore"
-              ? "getSupabaseSeriesLoreJsonFromClient"
-              : entry.type === "subplots"
-                ? "getSupabaseSeriesSubplotJsonFromClient"
-                : entry.type === "other"
-                  ? "getSupabaseSeriesOtherJsonFromClient"
-                  : "getSupabaseSeriesContinuityEntryJsonFromClient";
-      var projectsReady = loadSkSeriesProjects(seriesId);
-      var fetchSaveCount = appState.writingWorkspace.codexModalSaveCount || 0;
-      if (typeof USE_NEW_CODEX_ENGINE !== "undefined" && USE_NEW_CODEX_ENGINE) {
-        // New engine: data already loaded from getWritingCodexCachedPayload above
-        // No need to fetch from legacy tables
-        return;
-      }
-      callAppsScriptJson(loaderName, [id])
-        .then(function (result) {
-          return projectsReady.then(function () { return result; });
-        })
-        .then(function (result) {
-          if (String(appState.writingWorkspace.codexModalKey || "") !== String(entry.key || "")) return;
-          if ((appState.writingWorkspace.codexModalSaveCount || 0) !== fetchSaveCount) return;
-          if (!result || !result.ok) throw new Error("Unable to load codex details.");
-          var payload = result.character || result.location || result.entry || result.object || result.lore || result.subplot || result.other || {};
-          var extra = {
-            bookLinks: result.bookLinks || [],
-            relationships: result.relationships || [],
-            linkedCharacterIds: result.linkedCharacterIds || [],
-            linkedLocationIds: result.linkedLocationIds || [],
-            linkedLoreIds: result.linkedLoreIds || [],
-            linkedProjectIds: result.linkedProjectIds || []
-          };
-          if (entry.type === "characters") {
-            skCache.characterDetails[id] = extra;
-          } else if (entry.type === "locations") {
-            skCache.locationDetails[id] = extra;
-          } else if (entry.type === "continuity") {
-            var existingCont = skCache.continuityDetails[id] || {};
-            if (extra.linkedCharacterIds.length || extra.linkedLocationIds.length || extra.linkedProjectIds.length) {
-              skCache.continuityDetails[id] = extra;
-            } else {
-              extra.linkedCharacterIds = existingCont.linkedCharacterIds || [];
-              extra.linkedLocationIds = existingCont.linkedLocationIds || [];
-              extra.linkedProjectIds = existingCont.linkedProjectIds || [];
-              skCache.continuityDetails[id] = extra;
-            }
-          } else if (entry.type === "objects") {
-            skCache.objectDetails[id] = extra;
-          }
-          populateWritingCodexModal(entry, payload, extra);
-          setWritingCodexModalMeta("Synced");
-        })
-        .catch(function (error) {
-          if (String(appState.writingWorkspace.codexModalKey || "") !== String(entry.key || "")) return;
-          if (!cachedPayload) {
-            setWritingCodexModalLoading(false, "Failed to load entry: " + (error && error.message ? error.message : error));
-          } else if (el.writingCodexModalStatus) {
-            el.writingCodexModalStatus.textContent = "Editing cached data";
-          }
-        });
-    }
-
-    function openNewCodexModal(type, badge) {
-      var project = getSelectedProject();
-      var seriesId = Number(project && project.series_id || 0);
-      if (!seriesId || !el.writingCodexModal) {
-        if (!seriesId) setStatus("Select a series project first.", "error");
-        return;
-      }
-      var entry = { key: "new::" + type, type: type, title: "", body: "", badge: badge || "", color: "", scope: type === "lore" ? "series" : "book" };
-      appState.writingWorkspace.codexModalKey = entry.key;
-      appState.writingWorkspace.codexModalType = type;
-      appState.writingWorkspace.codexModalTab = "details";
-      appState.writingWorkspace.codexModalSaveCount = 0;
-      appState.writingWorkspace.codexModalOpenedAt = Date.now();
-      positionWritingCodexModal(null);
-      el.writingCodexModal.classList.add("is-open");
-      el.writingCodexModal.setAttribute("aria-hidden", "false");
-      updateModalScrollLock();
-      setWritingCodexModalTab("details");
-      populateWritingCodexModal(entry, {}, {});
-      if (badge && el.writingCodexModalBadgeInput) {
-        el.writingCodexModalBadgeInput.value = badge;
-      }
     }
 
     var CODEX_FIELD_LABELS = {
@@ -4080,258 +3400,6 @@
         });
       }
       return "Codex - " + typeLabel + (changed ? " - " + changed : (nm ? " - " + nm : ""));
-    }
-
-    function saveWritingCodexModal() {
-      var project = getSelectedProject();
-      var seriesId = Number(project && project.series_id || 0);
-      var key = String(appState.writingWorkspace.codexModalKey || "").trim();
-      var type = String(appState.writingWorkspace.codexModalType || "").trim();
-      var isNew = key.indexOf("new::") === 0;
-      var entry = isNew ? { key: key, type: type, title: "", body: "", badge: "", scope: "book" } : getWritingCodexEntryByKey(project, key);
-      if (!seriesId || !key || !type) return;
-      if (!isNew && !entry) return;
-      var titleVal = String(el.writingCodexModalTitle && el.writingCodexModalTitle.value || "").trim();
-      if (!titleVal) {
-        setStatus("Title is required to save.", "error");
-        if (el.writingCodexModalTitle) el.writingCodexModalTitle.focus();
-        return;
-      }
-      var id = isNew ? 0 : Number(String(key).split("::")[1] || 0);
-      var payload = { id: id };
-      var scopeRaw = el.writingCodexModalScopeSelect ? String(el.writingCodexModalScopeSelect.value || "") : "";
-      var scopeBookId = 0;
-      if (scopeRaw === "series") {
-        payload.scope = "series";
-      } else if (scopeRaw.indexOf("book:") === 0) {
-        payload.scope = "book";
-        scopeBookId = Number(scopeRaw.split(":")[1] || 0);
-        if (!scopeBookId) scopeBookId = Number(project && (project.project_id || project.id) || 0);
-      } else {
-        payload.scope = "book";
-        scopeBookId = Number(project && (project.project_id || project.id) || 0);
-      }
-      if (type === "characters") {
-        payload.name = String(el.writingCodexModalTitle && el.writingCodexModalTitle.value || "").trim();
-        payload.role_archetype = String(
-          (el.writingCodexModalRoleSelect && !el.writingCodexModalRoleSelect.hidden ? el.writingCodexModalRoleSelect.value : "") ||
-          (el.writingCodexModalBadgeInput && el.writingCodexModalBadgeInput.value) ||
-          ""
-        ).trim();
-        payload.archetype = String(
-          (el.writingCodexModalArchetypeSelect && !el.writingCodexModalArchetypeSelect.hidden ? el.writingCodexModalArchetypeSelect.value : "") ||
-          ""
-        ).trim();
-        payload.description = String(el.writingCodexModalPrimary && el.writingCodexModalPrimary.value || "").trim();
-        payload.motivation_arc = String(
-          (el.writingCodexModalSecondarySelect && !el.writingCodexModalSecondarySelect.hidden ? el.writingCodexModalSecondarySelect.value : "") ||
-          (el.writingCodexModalSecondary && el.writingCodexModalSecondary.value) ||
-          ""
-        ).trim();
-        payload.backstory = String(el.writingCodexModalTertiary && el.writingCodexModalTertiary.value || "").trim();
-        payload.image_url = String(el.writingCodexModalImage && el.writingCodexModalImage.src || "").trim();
-        payload.color = getActiveColor();
-        payload.bookLinks = payload.scope === "book" && scopeBookId ? [{ project_id: scopeBookId }] : [];
-      } else if (type === "locations") {
-        payload.name = String(el.writingCodexModalTitle && el.writingCodexModalTitle.value || "").trim();
-        payload.type = String(el.writingCodexModalBadgeInput && el.writingCodexModalBadgeInput.value || "").trim();
-        payload.description = String(el.writingCodexModalPrimary && el.writingCodexModalPrimary.value || "").trim();
-        payload.significance = String(el.writingCodexModalSecondary && el.writingCodexModalSecondary.value || "").trim();
-        payload.notable_events = String(el.writingCodexModalTertiary && el.writingCodexModalTertiary.value || "").trim();
-        payload.image_url = String(el.writingCodexModalImage && el.writingCodexModalImage.src || "").trim();
-        payload.color = getActiveColor();
-        payload.bookLinks = payload.scope === "book" && scopeBookId ? [{ project_id: scopeBookId }] : [];
-      } else if (type === "continuity") {
-        payload.title = String(el.writingCodexModalTitle && el.writingCodexModalTitle.value || "").trim();
-        payload.severity = String(el.writingCodexModalSeveritySelect && el.writingCodexModalSeveritySelect.value || "minor").trim() || "minor";
-        payload.description = String(el.writingCodexModalPrimary && el.writingCodexModalPrimary.value || "").trim();
-        payload.image_url = String(el.writingCodexModalImage && el.writingCodexModalImage.src || "").trim();
-        payload.color = getActiveColor();
-        payload.resolved = !!(el.writingCodexModalResolved && el.writingCodexModalResolved.checked);
-        payload.linkedCharacterIds = appState.writingWorkspace.codexModalExtra && appState.writingWorkspace.codexModalExtra.linkedCharacterIds || [];
-        payload.linkedLocationIds = appState.writingWorkspace.codexModalExtra && appState.writingWorkspace.codexModalExtra.linkedLocationIds || [];
-        payload.linkedProjectIds = payload.scope === "book" && scopeBookId ? [scopeBookId] : [];
-      } else if (type === "objects") {
-        payload.name = String(el.writingCodexModalTitle && el.writingCodexModalTitle.value || "").trim();
-        payload.type = String(el.writingCodexModalBadgeInput && el.writingCodexModalBadgeInput.value || "").trim();
-        payload.description = String(el.writingCodexModalPrimary && el.writingCodexModalPrimary.value || "").trim();
-        payload.significance = String(el.writingCodexModalSecondary && el.writingCodexModalSecondary.value || "").trim();
-        payload.notable_events = String(el.writingCodexModalTertiary && el.writingCodexModalTertiary.value || "").trim();
-        payload.image_url = String(el.writingCodexModalImage && el.writingCodexModalImage.src || "").trim();
-        payload.color = getActiveColor();
-        payload.bookLinks = payload.scope === "book" && scopeBookId ? [{ project_id: scopeBookId }] : [];
-        payload.linkedCharacterIds = appState.writingWorkspace.codexModalExtra && appState.writingWorkspace.codexModalExtra.linkedCharacterIds || [];
-        payload.linkedLocationIds = appState.writingWorkspace.codexModalExtra && appState.writingWorkspace.codexModalExtra.linkedLocationIds || [];
-        payload.linkedLoreIds = appState.writingWorkspace.codexModalExtra && appState.writingWorkspace.codexModalExtra.linkedLoreIds || [];
-      } else if (type === "lore") {
-        payload.name = String(el.writingCodexModalTitle && el.writingCodexModalTitle.value || "").trim();
-        payload.description = String(el.writingCodexModalPrimary && el.writingCodexModalPrimary.value || "").trim();
-        payload.image_url = String(el.writingCodexModalImage && el.writingCodexModalImage.src || "").trim();
-        payload.color = getActiveColor();
-        payload.bookLinks = payload.scope === "book" && scopeBookId ? [{ project_id: scopeBookId }] : [];
-      } else if (type === "subplots") {
-        payload.name = String(el.writingCodexModalTitle && el.writingCodexModalTitle.value || "").trim();
-        payload.description = String(el.writingCodexModalPrimary && el.writingCodexModalPrimary.value || "").trim();
-        payload.image_url = String(el.writingCodexModalImage && el.writingCodexModalImage.src || "").trim();
-        payload.color = getActiveColor();
-        payload.bookLinks = payload.scope === "book" && scopeBookId ? [{ project_id: scopeBookId }] : [];
-      } else if (type === "other") {
-        payload.name = String(el.writingCodexModalTitle && el.writingCodexModalTitle.value || "").trim();
-        payload.description = String(el.writingCodexModalPrimary && el.writingCodexModalPrimary.value || "").trim();
-        payload.image_url = String(el.writingCodexModalImage && el.writingCodexModalImage.src || "").trim();
-        payload.color = getActiveColor();
-        payload.bookLinks = payload.scope === "book" && scopeBookId ? [{ project_id: scopeBookId }] : [];
-      }
-      payload.researchNotes = String(el.writingCodexModalResearch && el.writingCodexModalResearch.value || "").trim();
-      payload.mentions = String(el.writingCodexModalMentions && el.writingCodexModalMentions.value || "").trim();
-      payload.trackingNotes = String(el.writingCodexModalTracking && el.writingCodexModalTracking.value || "").trim();
-      var editLabel = codexEditLabel_(type, entry, payload, isNew);
-
-      if (typeof USE_NEW_CODEX_ENGINE !== "undefined" && USE_NEW_CODEX_ENGINE) {
-        var entityTypeId = getCodexEntityTypeId_(seriesId, type);
-        if (!entityTypeId) {
-          setWritingCodexModalLoading(false, "Could not find entity type for " + type);
-          return;
-        }
-        var codexPayload = mapLegacySavePayloadToCodex_(type, payload, id);
-        setWritingCodexModalLoading(true, "Saving...");
-        callAppsScriptJson("saveCodexEntity", [seriesId, entityTypeId, JSON.stringify(codexPayload)])
-          .then(function (result) {
-            var savedEntity = result && result.entity ? result.entity : {};
-            var savedId = Number(savedEntity.id || id || 0);
-            // Reload entities from DB to get fresh data
-            return loadCodexEntities(seriesId).then(function () {
-              return { savedId: savedId, savedEntity: savedEntity };
-            });
-          })
-          .then(function (ctx) {
-            if (appState.writingWorkspace.codexModalKey !== key && !isNew) return;
-            var savedId = ctx.savedId;
-            var pluralMap = { character: 'characters', location: 'locations', item: 'objects', lore: 'lore', quest: 'subplots', continuity_note: 'continuity', journal: 'other', map: 'maps', magic_system: 'magic_systems' };
-            var singularKey = CODEX_GROUP_TO_TYPE_KEY[type] || type;
-            var groupKey = pluralMap[singularKey] || type;
-            if (isNew && savedId) {
-              var newKey = groupKey + '::' + savedId;
-              appState.writingWorkspace.codexModalKey = newKey;
-              appState.writingWorkspace.selectedCodexKey = newKey;
-            }
-            appState.writingWorkspace.codexModalSaveCount = (appState.writingWorkspace.codexModalSaveCount || 0) + 1;
-            setWritingCodexModalLoading(false, "");
-            renderWritingCodexList(project);
-            updateWritingInspectorCodex(project);
-            touchProjectRecency(Number(project && project.rowNumber || 0), "planning", editLabel, { kind: "codex", type: type, id: Number(savedId || id || 0) });
-            setStatus("Codex entry saved.", "ok");
-          })
-          .catch(function (error) {
-            setWritingCodexModalLoading(false, "Failed to save: " + (error && error.message ? error.message : error));
-            setStatus("Codex save failed: " + (error && error.message ? error.message : error), "error");
-          });
-        return;
-      }
-
-      var saverName = type === "characters"
-        ? "saveSupabaseSeriesCharacterJsonFromClient"
-        : type === "locations"
-          ? "saveSupabaseSeriesLocationJsonFromClient"
-          : type === "objects"
-            ? "saveSupabaseSeriesObjectJsonFromClient"
-            : type === "lore"
-              ? "saveSupabaseSeriesLoreJsonFromClient"
-              : type === "subplots"
-                ? "saveSupabaseSeriesSubplotJsonFromClient"
-                : type === "other"
-                  ? "saveSupabaseSeriesOtherJsonFromClient"
-                  : "saveSupabaseSeriesContinuityEntryJsonFromClient";
-      var typeLabel = type === "characters" ? "character" : type === "locations" ? "location" : type === "objects" ? "object" : type === "lore" ? "lore" : type === "subplots" ? "subplot" : type === "other" ? "entry" : "continuity entry";
-      setWritingCodexModalLoading(true, "Saving " + titleCase(typeLabel) + "...");
-      callAppsScriptJson(saverName, [seriesId, JSON.stringify(payload)])
-        .then(function (result) {
-          var saved = result && (result.character || result.location || result.entry || result.object || result.lore || result.subplot || result.other) ? (result.character || result.location || result.entry || result.object || result.lore || result.subplot || result.other) : payload;
-          saved.scope = payload.scope;
-          if (type === "continuity") {
-            saved.linkedProjectIds = result.linkedProjectIds || payload.linkedProjectIds || [];
-            saved.linkedCharacterIds = result.linkedCharacterIds || payload.linkedCharacterIds || [];
-            saved.linkedLocationIds = result.linkedLocationIds || payload.linkedLocationIds || [];
-          } else if (type === "objects") {
-            saved.bookLinks = payload.bookLinks || [];
-            saved.linkedCharacterIds = result.linkedCharacterIds || payload.linkedCharacterIds || [];
-            saved.linkedLocationIds = result.linkedLocationIds || payload.linkedLocationIds || [];
-            saved.linkedLoreIds = result.linkedLoreIds || payload.linkedLoreIds || [];
-          } else {
-            saved.bookLinks = payload.bookLinks || [];
-          }
-          var list = skCache[type] && skCache[type][seriesId] ? skCache[type][seriesId] : [];
-          var savedId = Number(saved.id || id || 0);
-          var nextList = list.filter(function (item) { return Number(item.id || 0) !== savedId; });
-          nextList.push(saved);
-          nextList.sort(function (a, b) {
-            return String((a.name || a.title || "")).localeCompare(String((b.name || b.title || "")));
-          });
-          if (!skCache[type]) skCache[type] = {};
-          skCache[type][seriesId] = nextList;
-          appState.writingWorkspace.codexModalSaveCount = (appState.writingWorkspace.codexModalSaveCount || 0) + 1;
-          if (type === "characters") {
-            if (!skCache.characterDetails) skCache.characterDetails = {};
-            skCache.characterDetails[savedId] = { bookLinks: saved.bookLinks };
-          } else if (type === "locations") {
-            if (!skCache.locationDetails) skCache.locationDetails = {};
-            skCache.locationDetails[savedId] = { bookLinks: saved.bookLinks };
-          } else if (type === "objects") {
-            if (!skCache.objectDetails) skCache.objectDetails = {};
-            skCache.objectDetails[savedId] = { bookLinks: saved.bookLinks };
-          } else if (type === "continuity") {
-            if (!skCache.continuityDetails) skCache.continuityDetails = {};
-            skCache.continuityDetails[savedId] = {
-              linkedCharacterIds: result.linkedCharacterIds || saved.linkedCharacterIds || payload.linkedCharacterIds || [],
-              linkedLocationIds: result.linkedLocationIds || saved.linkedLocationIds || payload.linkedLocationIds || [],
-              linkedProjectIds: result.linkedProjectIds || saved.linkedProjectIds || payload.linkedProjectIds || []
-            };
-          }
-          if (isNew && savedId) {
-            var newKey = type === "characters" ? "character::" + savedId
-              : type === "locations" ? "location::" + savedId
-              : type === "objects" ? "object::" + savedId
-              : type === "lore" ? "lore::" + savedId
-              : type === "subplots" ? "subplot::" + savedId
-              : type === "other" ? "other::" + savedId
-              : "continuity::" + savedId;
-            appState.writingWorkspace.codexModalKey = newKey;
-            appState.writingWorkspace.selectedCodexKey = newKey;
-            entry = getWritingCodexEntryByKey(project, newKey) || entry;
-          }
-          appState.writingWorkspace.codexModalExtra = {
-            bookLinks: saved.bookLinks || [],
-            linkedProjectIds: saved.linkedProjectIds || payload.linkedProjectIds || [],
-            linkedCharacterIds: saved.linkedCharacterIds || payload.linkedCharacterIds || [],
-            linkedLocationIds: saved.linkedLocationIds || payload.linkedLocationIds || [],
-            linkedLoreIds: saved.linkedLoreIds || payload.linkedLoreIds || [],
-            researchNotes: String(payload.researchNotes || "").trim(),
-            mentions: String(payload.mentions || "").trim(),
-            trackingNotes: String(payload.trackingNotes || "").trim()
-          };
-          if (isNew) {
-            var prevTab = appState.writingWorkspace.codexModalTab;
-            populateWritingCodexModal(entry, saved, appState.writingWorkspace.codexModalExtra);
-            setWritingCodexModalTab(prevTab || "details");
-          } else {
-            setWritingCodexModalLoading(false, "");
-          }
-          renderWritingCodexList(project);
-          updateWritingInspectorCodex(project);
-          if (type === "characters" && typeof renderSkCharacterList === "function") {
-            renderSkCharacterList();
-            if (savedId === skEditingCharacterId && typeof editSkCharacter === "function") {
-              editSkCharacter(savedId);
-            }
-          }
-          var entryName = String(entry.name || entry.title || type || "").trim();
-          touchProjectRecency(Number(project && project.rowNumber || 0), "planning", editLabel, { kind: "codex", type: type, id: Number(savedId || id || 0) });
-          setStatus("Codex " + type + " saved" + (entryName ? ": " + entryName : "") + ".", "ok");
-        })
-        .catch(function (error) {
-          setWritingCodexModalLoading(false, "Failed to save entry: " + (error && error.message ? error.message : error));
-          setStatus("Codex entry save failed: " + (error && error.message ? error.message : error), "error");
-        });
     }
 
     function renderWritingCodexList(project) {
@@ -4639,23 +3707,6 @@
       stateList.innerHTML = "<div class='muted' style='padding:4px 0;'>Loading state...</div>";
 
       loadWritingInspectorContextual(seriesId, entityId, selectedProject, stateList, stateSection);
-    }
-
-    /**
-     * Get the current writing chapter's narrative sort order.
-     * Returns null if no chapter context is available.
-     */
-    function getWritingChapterSortOrder() {
-      var scope = String(appState.writingWorkspace.scope || "");
-      if (!scope) return null;
-      var segments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
-      var segment = scope ? segments.find(function (s) { return s.key === scope; }) : null;
-      if (!segment) return null;
-      var project = getSelectedProject();
-      if (!project) return null;
-      var bookNum = codexV2GetBookNumber(project.project_id || project.id);
-      // segment.sortOrder is 1-based (matches database sort_order)
-      return codexV2GlobalSort(bookNum, segment.sortOrder);
     }
 
     /**
@@ -5674,15 +4725,6 @@
       return el.writingWorkspaceEditor ? String(el.writingWorkspaceEditor.innerHTML || "").replace(/\r\n/g, "\n") : "";
     }
 
-    function getWritingWorkspaceEditorText() {
-      return el.writingWorkspaceEditor ? String(el.writingWorkspaceEditor.innerText || "").replace(/\r\n/g, "\n") : "";
-    }
-
-    function getWritingWorkspaceMergedDraftText() {
-      var segments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
-      return segments.map(function (s) { return String(s.text || "").trim(); }).join("\n\n");
-    }
-
     function setWritingWorkspaceMeta(project, message) {
       if (!el.writingWorkspaceMeta) return;
       var selected = project || getSelectedProject();
@@ -5794,11 +4836,6 @@
         return;
       }
       updateWritingWorkspaceSaveState("idle", "Ready");
-    }
-
-    function setWritingWorkspaceEditorText(text) {
-      if (!el.writingWorkspaceEditor) return;
-      el.writingWorkspaceEditor.innerHTML = escapeHtmlForEditor(text);
     }
 
     function scheduleWritingWorkspaceAutoSave() {
@@ -6338,20 +5375,6 @@
       });
     }
 
-    function getDashboardTopTasks(projects) {
-      return (projects || []).slice().sort(function (a, b) {
-        const priorityRank = { High: 0, Medium: 1, Low: 2 };
-        const statusRank = { Writing: 0, Draft: 1, Editing: 2, Planning: 3, Concept: 4, Idea: 5, Complete: 6 };
-        const aPriority = priorityRank[a.priority] != null ? priorityRank[a.priority] : 9;
-        const bPriority = priorityRank[b.priority] != null ? priorityRank[b.priority] : 9;
-        if (aPriority !== bPriority) return aPriority - bPriority;
-        const aStatus = statusRank[a.status] != null ? statusRank[a.status] : 9;
-        const bStatus = statusRank[b.status] != null ? statusRank[b.status] : 9;
-        if (aStatus !== bStatus) return aStatus - bStatus;
-        return String(a.title || "").localeCompare(String(b.title || ""));
-      });
-    }
-
     function getProjectsForSeries(seriesName) {
       const safeSeries = String(seriesName || "").trim();
       return appState.projects
@@ -6531,29 +5554,6 @@
           return "<button class='landing-series-alpha-button" + (enabled ? "" : " is-empty") + "' type='button' data-series-alpha='" + letter + "'" + (enabled ? "" : " disabled") + ">" + letter + "</button>";
         }).join("");
       }
-    }
-
-    function getCachedDashboardWorkspaceLinks(workspaceUrl) {
-      const key = String(workspaceUrl || "").trim();
-      return key ? appState.dashboardLinksByWorkspace[key] || null : null;
-    }
-
-    function loadDashboardWorkspaceLinks(project) {
-      if (!project || !project.workspace_url) return;
-      const workspaceUrl = project.workspace_url;
-      if (appState.dashboardLinksByWorkspace[workspaceUrl]) return;
-      appState.dashboardLinksByWorkspace[workspaceUrl] = { loading: true };
-      supabaseRunner
-        .withSuccessHandler(function (json) {
-          const data = JSON.parse(json);
-          appState.dashboardLinksByWorkspace[workspaceUrl] = data && data.ok && data.links ? data.links : { error: "No links returned" };
-          if (getSelectedProject() && String(getSelectedProject().workspace_url || "").trim() === workspaceUrl) renderLandingDashboard();
-        })
-        .withFailureHandler(function (error) {
-          appState.dashboardLinksByWorkspace[workspaceUrl] = { error: error && error.message ? error.message : String(error || "Unknown error") };
-          if (getSelectedProject() && String(getSelectedProject().workspace_url || "").trim() === workspaceUrl) renderLandingDashboard();
-        })
-        .getWorkspaceDashboardLinksJsonFromClient(workspaceUrl);
     }
 
     function saveSeriesDocUrl(field, url) {
@@ -12630,10 +11630,6 @@ var notes = result.notes || [];
       return cached && cached.data ? cached.data : null;
     }
 
-    function plotThreadsCached(scope) {
-      return plotThreadsFromData_(plotThreadData(scope));
-    }
-
     function _plotThreadLiveCtx(scope) {
       var key = plotThreadScopeKey(scope);
       var states = [];
@@ -14025,28 +13021,6 @@ var notes = result.notes || [];
         .createProjectWorkspaceFromClient(JSON.stringify(payload));
     }
 
-    function sortProjects() {
-      setStatus("Sorting sheet...", "warn");
-
-      supabaseRunner
-        .withSuccessHandler(function (json) {
-          try {
-            const result = parseServerResult(json);
-            if (result.ok === false) {
-              throw new Error(result.error || "Sort failed.");
-            }
-            loadProjects();
-          } catch (err) {
-            setStatus("Sort failed: " + err.message, "error");
-          }
-        })
-        .withFailureHandler(function (error) {
-          console.error("SORT ERROR", error);
-          setStatus("Sort failed: " + (error && error.message ? error.message : error), "error");
-        })
-        .sortProjectsJsonFromClient();
-    }
-
     function clearFilters() {
       el.searchInput.value = "";
       el.seriesFilter.value = "All";
@@ -14074,18 +13048,6 @@ var notes = result.notes || [];
       setStatus("Quick view applied: " + type, "ok");
     }
 
-    function focusImageUrlField() {
-      if (!appState.linksExpanded) {
-        appState.linksExpanded = true;
-        updateLinksPanelUi();
-      }
-      el.detailImageUrl.focus();
-      el.detailImageUrl.scrollIntoView({ behavior: "smooth", block: "center" });
-      el.detailImageUrl.style.borderColor = "#6366f1";
-      el.detailImageUrl.style.boxShadow = "0 0 0 3px rgba(99, 102, 241, 0.18)";
-      setStatus("Paste an image URL into Image URL.", "warn");
-    }
-
     function scheduleAutosave() {
       if (!appState.selectedRowNumber) return;
 
@@ -14111,21 +13073,6 @@ var notes = result.notes || [];
         }
         saveSelectedProject(true);
       }, 700);
-    }
-
-    function scheduleCodexAutoSave() {
-      var sm = typeof saveManager !== "undefined" ? saveManager : null;
-      if (sm) {
-        sm.schedule("writingCodex", {});
-        return;
-      }
-      if (appState.writingWorkspace.codexSaveTimer) {
-        clearTimeout(appState.writingWorkspace.codexSaveTimer);
-      }
-      appState.writingWorkspace.codexSaveTimer = setTimeout(function () {
-        appState.writingWorkspace.codexSaveTimer = 0;
-        saveWritingCodexModal();
-      }, 1000);
     }
 
     function handleDetailFieldInput(event) {
@@ -14274,14 +13221,6 @@ var notes = result.notes || [];
               resolve(true);
             });
           }
-        })
-        .register("writingCodex", {
-          saveFn: function () {
-            return new Promise(function (resolve) {
-              saveWritingCodexModal();
-              resolve(true);
-            });
-          }
         });
     }
 
@@ -14341,13 +13280,6 @@ var notes = result.notes || [];
         event.preventDefault();
         event.returnValue = "";
         return "";
-      }
-      var codexOpen = el.writingCodexModal && el.writingCodexModal.classList.contains("is-open");
-      if (codexOpen) {
-        var codexKey = appState.writingWorkspace && appState.writingWorkspace.codexModalKey;
-        if (codexKey && codexKey.indexOf("new::") !== 0) {
-          saveWritingCodexModal();
-        }
       }
     });
 

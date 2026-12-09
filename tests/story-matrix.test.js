@@ -385,8 +385,7 @@ log("backfill links matching rows and writes only those",
   writes.length === 2);
 log("backfill never touches an existing link", linkState.chapters[3].chapter_key === "ol-7");
 
-log("SCE add-chapter routes through the linked creator",
-  /function quickCreateChapter\(statePos\)[\s\S]*?sceCreateLinkedChapter\(statePos, title\)/.test(timelineSrc) &&
+log("SCE add-chapter routes through the linked creator (the prompt variant was retired)",
   /function quickCreateChapterFast\(statePos\)[\s\S]*?sceCreateLinkedChapter\(statePos, ""\)/.test(timelineSrc));
 log("the linked creator makes a plan chapter and a placement row",
   /function sceCreateLinkedChapter\(statePos, title, onDone\)[\s\S]*?act\.children\.push\(chapter\)[\s\S]*?syncOutlineToSegments\(\)[\s\S]*?schedulePlanOutlineSave\(\)[\s\S]*?chapter_key: key \|\| null/.test(coreSrc));
@@ -628,14 +627,13 @@ log("Plan drag-between-acts pushes the new order to SCE and re-renders",
 log("SCE drops move the outline node between its new neighbors (cross-act)",
   /function storyMoveOutlineChapterBetween_\(chapterKey, beforeKey, afterKey, targetActId, statePos\)/.test(coreSrc) &&
   /var targetAct = \(before && before\.act\) \|\| \(after && after\.act\) \|\| nodeAct;/.test(coreSrc) &&
-  /storyMoveOutlineChapterBetween_\(String\(chapter\.chapter_key\), beforeKey/.test(timelineSrc) &&
-  /storyMoveOutlineChapterBetween_\(String\(dragged\.chapter_key\), beforeKey2/.test(timelineSrc));
+  /storyMoveOutlineChapterBetween_\(String\(chapter\.chapter_key\), beforeKey/.test(timelineSrc));
 log("the outline move keeps sortOrder fresh for segments and export",
   /storyMoveOutlineChapterBetween_[\s\S]{0,4200}?renumberOutlineChapters\(\);[\s\S]{0,160}?syncOutlineToSegments\(\);[\s\S]{0,160}?schedulePlanOutlineSave\(\)/.test(coreSrc));
 log("repair pulls a reordered chapter into its gap (never moves neighbors)",
   /newStart = Math\.max\(start, floor\);[\s\S]{0,320}?newStart > nextStart && nextStart >= floor\) newStart = nextStart;/.test(coreSrc));
-log("both SCE drop paths push the outline move",
-  (timelineSrc.match(/storyMoveOutlineChapterBetween_\(String\(/g) || []).length === 2);
+log("SCE drops push the outline move (the retired twin path is pinned as gone)",
+  (timelineSrc.match(/storyMoveOutlineChapterBetween_\(String\(/g) || []).length === 1);
 log("mirrored creates stamp the link and never duplicate (idempotent)",
   /if \(exists\) return;[\s\S]*?chapter_key: String\(chapterNode\.id\)/.test(coreSrc) &&
   /if \(exists\) return;[\s\S]*?scene_key: String\(sceneNode\.id\)/.test(coreSrc));
@@ -857,7 +855,6 @@ log("territory repair still never touches text",
   !/function storyRepairChapterPlacement_\(\)[\s\S]{0,2600}?(before_text|what_happens|after_text|next_text)\s*=/.test(coreSrc));
 log("SCE drops parent the chapter into the drop state's act (empty rows too)",
   /bandAct \? String\(bandAct\.id\) : null, statePos\)/.test(timelineSrc) &&
-  /bandAct2 \? String\(bandAct2\.id\) : null, statePos\)/.test(timelineSrc) &&
   /if \(targetActId\) \{[\s\S]{0,240}?if \(forced\) targetAct = forced;/.test(coreSrc) &&
   /else if \(statePos != null && typeof _sceState !== "undefined"\)/.test(coreSrc));
 log("without the framework, SCE creates still land in the nearest act",
@@ -956,7 +953,6 @@ log("both confirms name the cross-store scope (no silent surprises)",
 console.log("\n== drops move what the user SEES (canonical order) ==");
 log("moves insert in canonical order, never raw sort_order order",
   /var stateChapters = sceSortChaptersCanonically_\(_sceState\.chapters\.filter\(function \(c\) \{ return c\.start_state === statePos && Number\(c\.id\) !== chapterId; \}\)\)/.test(timelineSrc) &&
-  /var stateChapters = sceSortChaptersCanonically_\(_sceState\.chapters\.filter\(function \(c\) \{ return c\.start_state === statePos; \}\)\)/.test(timelineSrc) &&
   /var withoutDragged = sceSortChaptersCanonically_\(_sceState\.chapters\.filter/.test(timelineSrc));
 log("episode-row drops land at the TARGET chapter's state (no silent no-op)",
   /var targetRow = _sceState\.chapters\.find\(function \(c\) \{ return Number\(c\.id\) === targetId; \}\);[\s\S]{0,200}?var statePos = Number\(targetRow\.start_state\);/.test(timelineSrc) &&
@@ -1815,6 +1811,68 @@ log("Plan wires the Series <-> Book toggle (Open jumps to the book)",
   /data-plan-scope="series"/.test(indexSrc) && /id="planSeriesOverview"/.test(indexSrc) &&
   /setPlanScope\(btn\.getAttribute\("data-plan-scope"\)\)/.test(bindSrc) &&
   /selectProject\(row\);/.test(planSrc2) && /setPlanScope\("book"\);/.test(planSrc2));
+
+// --- Phase G1: dead code gone (retired editor, orphaned twins, loose helpers) ---
+console.log("\n== Phase G1: dead code gone ==");
+const goneG1 = [
+  "sceBlockHasTextBeyondTitle", "sceRenderBlockEditor", "toggleSCEBlockExpand",
+  "sceBlockTextFields", "sceBlockCardHeight", "SCE_BLOCK_TEXT_FIELDS",
+  "SCE_IDEA_BLOCK_TEXT_FIELDS", "sceRgbToHex", "sceSplitEpisodeAt",
+  "reorderChapterToIndex", "quickCreateChapter", "splitIntoActs",
+  "getOutlineChapterCount", "plotThreadsCached", "alignSectionsToDraftStructure",
+  "isProjectSummaryMarkdownField", "usesSectionedReferencePanel",
+  "getPreferredReferenceFieldForActiveEditor", "updateBackgroundSaveTabs",
+  "openUrlFromInput", "getCanvas", "getWritingChapterSortOrder",
+  "getWritingWorkspaceEditorText", "getWritingWorkspaceMergedDraftText",
+  "setWritingWorkspaceEditorText", "getDashboardTopTasks",
+  "getCachedDashboardWorkspaceLinks", "loadDashboardWorkspaceLinks",
+  "sortProjects", "focusImageUrlField"
+];
+const g1Src = [clientSrc, timelineSrc, coreSrc, inspector,
+  fs.readFileSync(path.join(ROOT, "scripts", "plan-outline.html"), "utf8"),
+  fs.readFileSync(path.join(ROOT, "scripts", "sce-blocks.html"), "utf8"),
+  fs.readFileSync(path.join(ROOT, "scripts", "sce-catalogue.html"), "utf8")].join("\n");
+log("the retired inline block editor, its twin drop path and the dead helpers are gone",
+  goneG1.every(function (name) {
+    return !new RegExp("\\b" + name.replace(/\$/g, "\\$") + "\\b").test(g1Src);
+  }));
+log("the live editing homes survive (inline title edit + inspector fields)",
+  /function sceStartInlineEdit\(/.test(timelineSrc) &&
+  /function moveChapterToStateAt\(/.test(timelineSrc) &&
+  /id='sceBlockTitle'/.test(inspector) && /id='sceBlockNext'/.test(inspector));
+log("the Ideas | Catalogue | Story Mix switch never captures the mode/scope buttons",
+  /\.sce-panel-view-tab\[data-sce-view\]/.test(coreSrc) &&
+  /\.sce-panel-view-tab\[data-sce-view\]/.test(fs.readFileSync(path.join(ROOT, "scripts", "sce-catalogue.html"), "utf8")));
+
+// --- Phase G3: the Writing sidebar quick-edit modal folds into one card ---
+console.log("\n== Phase G3: the quick-edit modal is retired ==");
+const goneG3 = [
+  "openWritingCodexModal", "saveWritingCodexModal", "openNewCodexModal",
+  "populateWritingCodexModal", "closeWritingCodexModal", "scheduleCodexAutoSave",
+  "getWritingCodexEntryByKey", "setWritingCodexModalTab", "renderWritingCodexRelations",
+  "updateWritingCodexModalPreview", "updateWritingCodexModalWordCount",
+  "getWritingCodexCachedPayload", "getWritingCodexCachedExtra",
+  "mapCodexEntityToEditorModel_", "mapLegacyRecordToCodexPayload_",
+  "mapCodexPayloadToLegacy_", "mapCodexEntityToSceneTag_"
+];
+const g3Src = [clientSrc, bindSrc, viewModelsSrc,
+  fs.readFileSync(path.join(ROOT, "scripts", "el-cache.html"), "utf8"),
+  fs.readFileSync(path.join(ROOT, "scripts", "app-state.html"), "utf8"),
+  fs.readFileSync(path.join(ROOT, "scripts", "series-knowledge.html"), "utf8"),
+  indexSrc].join("\n");
+log("the modal machinery, its markup, cache entries and state fields are gone",
+  goneG3.every(function (name) {
+    return !new RegExp("\\b" + name.replace(/\$/g, "\\$") + "\\b").test(g3Src);
+  }) && g3Src.indexOf("writingCodexModal") === -1);
+log("a Writing sidebar row opens the ONE entity card through the one open path",
+  /codexOpenEntityRef_\(groupKey, codexEntityId\)/.test(bindSrc) &&
+  /var groupKey = \{ character: "characters"/.test(bindSrc));
+log("New Entry creates in the one entity card (the Resources create path)",
+  /showCodexEntityDetail\(newEntryEntity, newTypeKey\)/.test(bindSrc) &&
+  /switchMainTab\("codex"\)/.test(bindSrc));
+log("series lore keeps its home in the Resources editor (never a dead-end row)",
+  /lore::series/.test(clientSrc) &&
+  /resourceSeriesKnowledgeLore/.test(fs.readFileSync(path.join(ROOT, "scripts", "series-knowledge.html"), "utf8")));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
