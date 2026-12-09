@@ -1874,6 +1874,31 @@ log("series lore keeps its home in the Resources editor (never a dead-end row)",
   /lore::series/.test(clientSrc) &&
   /resourceSeriesKnowledgeLore/.test(fs.readFileSync(path.join(ROOT, "scripts", "series-knowledge.html"), "utf8")));
 
+// --- Phase G2: one chip renderer everywhere (colors ride on --chip-color) ---
+console.log("\n== Phase G2: one chip renderer, one color slot ==");
+const skSrc = fs.readFileSync(path.join(ROOT, "scripts", "series-knowledge.html"), "utf8");
+const g2Src = [clientSrc, planSrc2, bindSrc, skSrc, indexSrc, stylesSrc].join("\n");
+log("every entity color dot is built by the one chip renderer",
+  /codexChipHtml_\(\{ type: entryKeyParts\[0\], id: entryKeyParts\[1\], color: color, cls: "writing-codex-entry-dot"/.test(clientSrc) &&
+  /codexChipHtml_\(\{ type: "characters", id: cid, color: color, cls: "codex-picker-dot"/.test(planSrc2));
+log("no renderer composes entity color strings any more",
+  !/style="background:' \+ escapeHtml\(color\)/.test(g2Src) &&
+  !/style='border-color:" \+ color/.test(g2Src) &&
+  !/"color:" \+ color \+ ";"/.test(g2Src) &&
+  !/"background:" \+ color/.test(g2Src) &&
+  !/var dotStyle = color \?/.test(g2Src) &&
+  !/style\.(background|borderColor|color) = (color|safe|safeColor|c)\b/.test(g2Src));
+log("the --chip-color slot + [data-color] CSS carry every entity color",
+  /style="--chip-color:' \+ escapeHtml\(color\)/.test(clientSrc) &&
+  /setProperty\("--chip-color", safe\)/.test(skSrc) &&
+  /\.writing-codex-entry-dot\[data-color\]/.test(stylesSrc) &&
+  /\.world-entity-card-thumb\[data-color\]/.test(stylesSrc) &&
+  /\.codex-picker-dot\[data-color\]/.test(stylesSrc) &&
+  /\.writing-codex-entry-title\[data-color\]/.test(stylesSrc));
+log("colorless chips stay colorless (guards + var fallbacks, never blank)",
+  /\.writing-codex-entry-dot\[data-color\][^{]*\{[^}]*var\(--chip-color,/.test(stylesSrc) &&
+  /\.sk-color-dot-trigger\[data-color\][^{]*\{[^}]*var\(--chip-color,/.test(stylesSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);

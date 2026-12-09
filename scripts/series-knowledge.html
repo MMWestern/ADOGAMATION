@@ -106,11 +106,16 @@
     function setSkCharacterActiveColor(color) {
         if (!el.skCharacterColorTrigger) return;
         var safe = String(color || "").trim();
-        var bg = safe || "#3a3a42";
+        // Phase G2: the swatch and the name ride on data-color + the one
+        // --chip-color slot; CSS does the looks.
         el.skCharacterColorTrigger.setAttribute("data-color", safe);
-        el.skCharacterColorTrigger.style.background = bg;
+        if (safe) el.skCharacterColorTrigger.style.setProperty("--chip-color", safe);
+        else el.skCharacterColorTrigger.style.removeProperty("--chip-color");
         var name = document.getElementById("skCharacterNameDisplay");
-        if (name) name.style.color = safe || "";
+        if (name) {
+            if (safe) { name.setAttribute("data-color", safe); name.style.setProperty("--chip-color", safe); }
+            else { name.removeAttribute("data-color"); name.style.removeProperty("--chip-color"); }
+        }
     }
 
     function setSkSubTab(tabKey) {
@@ -508,7 +513,7 @@
             var snippet = (ch.description || ch.role_archetype || "").substring(0, 80);
             var imgUrl = String(ch.image_url || "").trim();
             var color = String(ch.color || "").trim();
-            var thumbStyle = color ? " style='border-color:" + color + "'" : "";
+            var thumbStyle = color ? " data-color='" + color + "' style='--chip-color:" + color + "'" : "";
             var thumb = imgUrl ? "<div class='world-entity-card-thumb'" + thumbStyle + "><img src='" + escapeHtml(imgUrl) + "' alt='' /></div>" : "";
             return "<div class='world-entity-card" + active + "' data-sk-char-id='" + ch.id + "'>" +
                 "<div class='world-entity-card-header'>" +
@@ -883,7 +888,7 @@
             var snippet = (loc.description || loc.significance || "").substring(0, 80);
             var imgUrl = String(loc.image_url || "").trim();
             var color = String(loc.color || "").trim();
-            var thumbStyle = color ? " style='border-color:" + color + "'" : "";
+            var thumbStyle = color ? " data-color='" + color + "' style='--chip-color:" + color + "'" : "";
             var thumb = imgUrl ? "<div class='world-entity-card-thumb'" + thumbStyle + "><img src='" + escapeHtml(imgUrl) + "' alt='' /></div>" : "";
             return "<div class='world-entity-card" + active + "' data-sk-loc-id='" + loc.id + "'>" +
                 "<div class='world-entity-card-header'>" +
@@ -2095,10 +2100,16 @@
     function setSkCodexInspectorColor(color) {
         if (!el.skCodexInspectorColorTrigger) return;
         var safe = String(color || "").trim();
+        // Phase G2: the swatch and the name ride on data-color + the one
+        // --chip-color slot; CSS does the looks.
         el.skCodexInspectorColorTrigger.setAttribute("data-color", safe);
-        el.skCodexInspectorColorTrigger.style.background = safe || "#3a3a42";
+        if (safe) el.skCodexInspectorColorTrigger.style.setProperty("--chip-color", safe);
+        else el.skCodexInspectorColorTrigger.style.removeProperty("--chip-color");
         var name = document.getElementById("skCodexInspectorNameDisplay");
-        if (name) name.style.color = safe || "";
+        if (name) {
+            if (safe) { name.setAttribute("data-color", safe); name.style.setProperty("--chip-color", safe); }
+            else { name.removeAttribute("data-color"); name.style.removeProperty("--chip-color"); }
+        }
         var inspectorId = el.skCodexInspectorId ? Number(el.skCodexInspectorId.value || 0) : 0;
         if (inspectorId && skCurrentSeriesId && codexCache.entitiesBySeries[skCurrentSeriesId]) {
             var entity = codexCache.entitiesBySeries[skCurrentSeriesId].find(function (e) { return Number(e.id) === inspectorId; });
@@ -2153,7 +2164,7 @@
             var snippet = (entry.description || "").substring(0, 80);
             var imgUrl = String(entry.image_url || "").trim();
             var color = String(entry.color || "").trim();
-            var thumbStyle = color ? " style='border-color:" + color + "'" : "";
+            var thumbStyle = color ? " data-color='" + color + "' style='--chip-color:" + color + "'" : "";
             var thumb = imgUrl ? "<div class='world-entity-card-thumb'" + thumbStyle + "><img src='" + escapeHtml(imgUrl) + "' alt='' /></div>" : "";
             return "<div class='world-entity-card' data-sk-lore-id='" + entry.id + "'>" +
                 "<div class='world-entity-card-header'>" +
@@ -2191,7 +2202,7 @@
             var snippet = (obj.description || obj.significance || "").substring(0, 80);
             var imgUrl = String(obj.image_url || "").trim();
             var color = String(obj.color || "").trim();
-            var thumbStyle = color ? " style='border-color:" + color + "'" : "";
+            var thumbStyle = color ? " data-color='" + color + "' style='--chip-color:" + color + "'" : "";
             var thumb = imgUrl ? "<div class='world-entity-card-thumb'" + thumbStyle + "><img src='" + escapeHtml(imgUrl) + "' alt='' /></div>" : "";
             return "<div class='world-entity-card' data-sk-obj-id='" + obj.id + "'>" +
                 "<div class='world-entity-card-header'>" +
@@ -5339,7 +5350,7 @@
       entryHtml += thumbHtml;
       entryHtml += "<div class='writing-codex-entry-content'>";
       entryHtml += "<div class='writing-codex-entry-top'>";
-      entryHtml += "<div class='writing-codex-entry-title' style='" + (color ? "color:" + color + ";" : "") + "'>" + escapeHtml(name) + "</div>";
+      entryHtml += "<div class='writing-codex-entry-title' data-color='" + (color || "") + "' style='" + (color ? "--chip-color:" + color + ";" : "") + "'>" + escapeHtml(name) + "</div>";
       entryHtml += "<div class='writing-codex-entry-badges'>" + catBadge + "</div>";
       entryHtml += "</div>";
       if (desc) entryHtml += "<div class='writing-codex-entry-body'>" + escapeHtml(desc.substring(0, 120)) + "</div>";
@@ -5606,7 +5617,7 @@
       html += thumbHtml;
       html += "<div class='writing-codex-entry-content'>";
       html += "<div class='writing-codex-entry-top'>";
-      html += "<div class='writing-codex-entry-title' style='" + (color ? "color:" + color + ";" : "") + "'>" + escapeHtml(name) + "</div>";
+      html += "<div class='writing-codex-entry-title' data-color='" + (color || "") + "' style='" + (color ? "--chip-color:" + color + ";" : "") + "'>" + escapeHtml(name) + "</div>";
       html += "<div class='writing-codex-entry-badges'>" + pillHtml + "</div>";
       html += "</div>";
       html += "<div class='writing-codex-entry-body'>" + escapeHtml(desc.substring(0, 120)) + "</div>";
@@ -7233,7 +7244,7 @@
       html += "<div class='codex-detail-header-top'>";
       // Color selector first
       html += "<div class='codex-detail-color-wrap'>";
-      html += "<button type='button' class='codex-detail-color-dot' id='codexDetailColorTrigger' data-color='" + escapeHtml(color) + "' style='background:" + (color || "#3a3a42") + ";' title='Color tag'></button>";
+      html += "<button type='button' class='codex-detail-color-dot' id='codexDetailColorTrigger'" + (color ? " data-color='" + escapeHtml(color) + "' style='--chip-color:" + escapeHtml(color) + "'" : "") + " title='Color tag'></button>";
       html += "<div class='codex-detail-color-dropdown' id='codexDetailColorDropdown' hidden>";
       COLORS.forEach(function (c) {
         if (!c) {
@@ -7979,9 +7990,23 @@
       var nameField = document.getElementById("codexDetailName");
       if (!trigger || !dropdown) return;
       function applyColor_(c) {
-        trigger.setAttribute("data-color", c);
-        trigger.style.background = c || "#888";
-        if (nameField) nameField.style.color = c || "#f2f2f4";
+        // Phase G2: data-color + the one --chip-color slot; CSS does the looks.
+        var safeColor = String(c || "").trim();
+        if (safeColor) {
+          trigger.setAttribute("data-color", safeColor);
+          trigger.style.setProperty("--chip-color", safeColor);
+          if (nameField) {
+            nameField.setAttribute("data-color", safeColor);
+            nameField.style.setProperty("--chip-color", safeColor);
+          }
+        } else {
+          trigger.removeAttribute("data-color");
+          trigger.style.removeProperty("--chip-color");
+          if (nameField) {
+            nameField.removeAttribute("data-color");
+            nameField.style.removeProperty("--chip-color");
+          }
+        }
       }
       applyColor_(trigger.getAttribute("data-color") || "");
       trigger.addEventListener("click", function (e) {
@@ -8032,12 +8057,20 @@
         if (entityId) {
           var card = el.codexTreeContainer && el.codexTreeContainer.querySelector('[data-entity-id="' + entityId + '"]');
           if (card) {
-            var dot = card.querySelector(".codex-tree-item-dot");
-            if (dot) dot.style.background = c || "#3a3a42";
-            var thumb = card.querySelector(".codex-tree-item-thumb");
-            if (thumb) thumb.style.borderColor = c || "";
+            // Phase G2: the color rides on data-color + the one --chip-color
+            // slot; CSS does the looks. (The old dot/thumb painting targeted
+            // classes no renderer emits.)
             var titleEl = card.querySelector(".writing-codex-entry-title");
-            if (titleEl) titleEl.style.color = c || "";
+            if (titleEl) {
+              var safeColor = String(c || "").trim();
+              if (safeColor) {
+                titleEl.setAttribute("data-color", safeColor);
+                titleEl.style.setProperty("--chip-color", safeColor);
+              } else {
+                titleEl.removeAttribute("data-color");
+                titleEl.style.removeProperty("--chip-color");
+              }
+            }
           }
         }
       }

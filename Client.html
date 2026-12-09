@@ -3494,12 +3494,14 @@
         var words = title.split(/\s+/).filter(Boolean);
         var initials = words.slice(0, 2).map(function (part) { return part.charAt(0).toUpperCase(); }).join("") || "C";
         var color = String(entry.color || "").trim();
-        var colorAttr = color ? ' data-color="' + escapeHtml(color) + '" style="color:' + escapeHtml(color) + '"' : "";
-        var dotHtml = color ? '<span class="writing-codex-entry-dot" style="background:' + escapeHtml(color) + '"></span>' : "";
+        // Phase G2: entity colors ride on data-color + the ONE --chip-color
+        // style slot; the dot is built by the one chip renderer.
+        var entryKeyParts = String(entry.key || "").split("::");
+        var colorAttr = color ? ' data-color="' + escapeHtml(color) + '" style="--chip-color:' + escapeHtml(color) + '"' : "";
+        var dotHtml = color ? codexChipHtml_({ type: entryKeyParts[0], id: entryKeyParts[1], color: color, cls: "writing-codex-entry-dot", labelHtml: "" }) : "";
         var imgUrl = String(entry.image_url || "").trim();
-        var thumbStyle = '';
         var avatarHtml = imgUrl
-          ? '<div class="writing-codex-entry-thumb"' + thumbStyle + '><img src="' + escapeHtml(imgUrl) + '" alt="" /></div>'
+          ? '<div class="writing-codex-entry-thumb"><img src="' + escapeHtml(imgUrl) + '" alt="" /></div>'
           : '<div class="writing-codex-entry-avatar">' + dotHtml + escapeHtml(initials) + '</div>';
         var badge = String(entry.badge || "").trim();
         var role = String(entry.role || "").trim();
@@ -3562,10 +3564,14 @@
           var words = title.split(/\s+/).filter(Boolean);
           var initials = words.slice(0, 2).map(function (part) { return part.charAt(0).toUpperCase(); }).join("") || "C";
           var color = String(entry.color || "").trim();
+          // Phase G2: color via the one --chip-color slot (margin-left is
+          // layout indent, not an entity color).
+          var entryKeyParts = String(entry.key || "").split("::");
           var styleAttr = "";
-          if (indentPx) styleAttr = ' style="margin-left:' + indentPx + 'px;' + (color ? 'color:' + color + ';' : '') + '"';
-          else if (color) styleAttr = ' style="color:' + color + ';"';
-          var dotHtml = color ? '<span class="writing-codex-entry-dot" style="background:' + escapeHtml(color) + '"></span>' : "";
+          if (indentPx) styleAttr = ' style="margin-left:' + indentPx + 'px;' + (color ? '--chip-color:' + color + ';' : '') + '"';
+          else if (color) styleAttr = ' style="--chip-color:' + color + ';"';
+          var colorData = color ? ' data-color="' + escapeHtml(color) + '"' : "";
+          var dotHtml = color ? codexChipHtml_({ type: entryKeyParts[0], id: entryKeyParts[1], color: color, cls: "writing-codex-entry-dot", labelHtml: "" }) : "";
           var imgUrl = String(entry.image_url || "").trim();
           var avatarHtml = imgUrl
             ? '<div class="writing-codex-entry-thumb"><img src="' + escapeHtml(imgUrl) + '" alt="" /></div>'
@@ -3577,7 +3583,7 @@
           if (role) pillsHtml += '<span class="writing-codex-entry-pill badge-color-' + badgeColorIndex(role) + '">' + escapeHtml(role) + '</span>';
           if (archetype) pillsHtml += '<span class="writing-codex-entry-pill badge-color-' + badgeColorIndex(archetype) + '">' + escapeHtml(archetype) + '</span>';
           if (!pillsHtml && badge) pillsHtml = '<span class="writing-codex-entry-pill" style="background:#5f6971;color:#f1e6c8">' + escapeHtml(badge) + '</span>';
-          html += "<button type='button' class='writing-codex-entry" + active + depthClass + "'" + styleAttr + " data-writing-codex-key='" + escapeHtml(entry.key) + "' data-depth='" + depth + "'>" +
+          html += "<button type='button' class='writing-codex-entry" + active + depthClass + "'" + colorData + styleAttr + " data-writing-codex-key='" + escapeHtml(entry.key) + "' data-depth='" + depth + "'>" +
             avatarHtml +
             "<div class='writing-codex-entry-content'>" +
               "<div class='writing-codex-entry-top'>" +
