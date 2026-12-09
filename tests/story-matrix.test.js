@@ -1899,6 +1899,44 @@ log("colorless chips stay colorless (guards + var fallbacks, never blank)",
   /\.writing-codex-entry-dot\[data-color\][^{]*\{[^}]*var\(--chip-color,/.test(stylesSrc) &&
   /\.sk-color-dot-trigger\[data-color\][^{]*\{[^}]*var\(--chip-color,/.test(stylesSrc));
 
+// --- Phase G4: integrity pins (the invariants of the whole spine) ---
+console.log("\n== Phase G4: integrity pins ==");
+// Landmine #2: migrations are additive - 347 projects of real data may never
+// be deleted or rewritten. Sweeps EVERY migration file: no DELETE / TRUNCATE /
+// DROP TABLE / DROP COLUMN anywhere except the one prototype-tables cleanup
+// that predates the schema (it dropped the prototype tables by design), and
+// the story-spine era (2026-12) migrations must be purely additive - not even
+// a backfill UPDATE, only new columns/tables.
+const migrationNames = fs.readdirSync(path.join(ROOT, "migrations")).filter(function (f) { return /\.sql$/i.test(f); });
+const lossyMigrations = migrationNames.filter(function (f) {
+  if (f === "20260605_drop_prototype_tables.sql") return false;
+  const sql = fs.readFileSync(path.join(ROOT, "migrations", f), "utf8");
+  return /\b(DELETE\s+FROM|TRUNCATE|DROP\s+TABLE|DROP\s+COLUMN)\b/i.test(sql);
+});
+const spineMigrations = migrationNames.filter(function (f) { return /^202612/.test(f); });
+const spineRewrites = spineMigrations.filter(function (f) {
+  const sql = fs.readFileSync(path.join(ROOT, "migrations", f), "utf8");
+  return /\b(UPDATE\s+[a-z_]+|DELETE\s+FROM|TRUNCATE|DROP\s+(TABLE|COLUMN)|ALTER\s+TABLE[^\n]*\bDROP\s+COLUMN)\b/i.test(sql);
+});
+log("no migration deletes rows or drops live tables (only the old prototype cleanup may)",
+  migrationNames.length > 0 && lossyMigrations.length === 0, lossyMigrations.join(", "));
+log("the story-spine migrations are purely additive (no rewrites at all)",
+  spineMigrations.length > 0 && spineRewrites.length === 0, spineRewrites.join(", "));
+// Landmine #1: the export goldens' pins guard byte-identical exports; the
+// guard itself must never shrink quietly.
+const bookTypPinSites = (fs.readFileSync(path.join(ROOT, "tests", "book-typography.test.js"), "utf8").match(/\b(assert|equal|check|log|is)\(/g) || []).length;
+const epubMetaPinSites = (fs.readFileSync(path.join(ROOT, "tests", "epub-metadata.test.js"), "utf8").match(/\b(assert|equal|check|log|is)\(/g) || []).length;
+log("the export golden suites keep their pins (150 + 163 assertions)",
+  bookTypPinSites >= 150 && epubMetaPinSites >= 163,
+  bookTypPinSites + " + " + epubMetaPinSites);
+// The gate is the spine's other guard: every suite in it has to exist.
+const gateSuites = ["story-matrix", "state-column", "writing-ui", "docx-export", "plan-outline-sync",
+  "book-typography", "epub-metadata", "print-setup", "print-paginator", "home-covers", "doc-cache"];
+log("all 11 gate suites are present (nothing fell out of the gate)",
+  gateSuites.every(function (name) {
+    return fs.existsSync(path.join(ROOT, "tests", name + ".test.js"));
+  }));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
