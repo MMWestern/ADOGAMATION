@@ -1,0 +1,140 @@
+    // ============================================================
+    // ATLAS CORE - coordinates, scale calibration, measurement.
+    //
+    // Engine-independent BY DESIGN (spec architectural rule): this
+    // file must never import Leaflet or touch the DOM, so coordinate
+    // and distance math is independently testable. The ONLY lines
+    // that know about Leaflet are the two thin adapter wrappers;
+    // L.CRS.Simple orders coordinates [y, x], Atlas stores {x, y},
+    // and every conversion goes through here (spec 5.1).
+    //
+    // Scale is physical distance PER MAP UNIT (spec 5.3: 1,000 map
+    // units = 500 miles -> scale 0.5 mi/unit). Map coordinates are
+    // independent of pixels and image resolution; zooming changes
+    // nothing here.
+    // ============================================================
+
+    // ---- coordinate adapter (spec 5.1) ----
+
+    // Pure array forms (Leaflet ordering [lat, y | lng, x]).
+    function atlasToLeafletArray(point) {
+      return [point.y, point.x];
+    }
+    function atlasFromLeafletArray(lat, lng) {
+      return { x: lng, y: lat };
+    }
+
+    // Thin Leaflet wrappers (the only Leaflet-aware core code).
+    function atlasToLeaflet(point) {
+      return L.latLng(point.y, point.x);
+    }
+    function atlasFromLeaflet(latlng) {
+      return { x: latlng.lng, y: latlng.lat };
+    }
+
+    // ---- distance units (spec 5.2 / 11) ----
+
+    // Canonical factors to metres. Light-years are for schematic
+    // star maps where connections usually carry explicit durations;
+    // the factor exists so display conversion stays uniform.
+    var ATLAS_UNIT_FACTORS_TO_M = {
+      mi: 1609.344,
+      km: 1000,
+      m: 1,
+      ly: 9.4607e15
+    };
+    var ATLAS_UNIT_LABELS = {
+      mi: "mi",
+      km: "km",
+      m: "m",
+      ly: "ly"
+    };
+
+    // Accepts "mi" / "miles" / "kilometres" / "light-years" etc.
+    function atlasNormalizeUnit(unit) {
+      var raw = String(unit || "").trim().toLowerCase();
+      var aliases = {
+        mi: "mi", mile: "mi", miles: "mi",
+        km: "km", kilometer: "km", kilometres: "km", kilometers: "km", kilometeres: "km",
+        m: "m", metre: "m", metres: "m", meter: "m", meters: "m",
+        ly: "ly", "light-year": "ly", "light-yearly": "ly", "light years": "ly", "light-years": "ly", lightyears: "ly"
+      };
+      var key = aliases[raw];
+      if (!key) throw new Error("Unknown distance unit: " + unit);
+      return key;
+    }
+
+    function atlasConvertDistance(value, fromUnit, toUnit) {
+      var from = atlasNormalizeUnit(fromUnit);
+      var to = atlasNormalizeUnit(toUnit);
+      return (value * ATLAS_UNIT_FACTORS_TO_M[from]) / ATLAS_UNIT_FACTORS_TO_M[to];
+    }
+
+    function atlasFormatDistance(value, unit) {
+      var u = atlasNormalizeUnit(unit);
+      var rounded = Math.round(value * 100) / 100;
+      var text = String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      return text + " " + ATLAS_UNIT_LABELS[u];
+    }
+
+    // ---- scale calibration (spec 5.2 / 5.3) ----
+
+    // A calibration is { method, scale, unit }: "dimensions" or "line"
+    // carry a scale (physical distance per map unit); "schematic" has
+    // scale null and takes explicit distances per connection instead.
+    function atlasValidateCalibration(calibration) {
+      var cal = calibration || {};
+      var unit = atlasNormalizeUnit(cal.unit || "mi");
+      if (cal.method === "schematic") return { method: "schematic", scale: null, unit: unit };
+      var scale = Number(cal.scale);
+      if (!isFinite(scale) || scale <= 0) {
+        throw new Error("Invalid calibration: scale must be a positive number");
+      }
+      return { method: cal.method === "line" ? "line" : "dimensions", scale: scale, unit: unit };
+    }
+
+    // Method 1: the physical size the whole map represents (spec 5.2).
+    function atlasCalibrationFromDimensions(mapWidthUnits, physicalWidth, unit) {
+      var width = Number(mapWidthUnits);
+      var physical = Number(physicalWidth);
+      if (!isFinite(width) || width <= 0 || !isFinite(physical) || physical <= 0) {
+        throw new Error("Invalid calibration: map width and physical width must be positive");
+      }
+      return atlasValidateCalibration({ method: "dimensions", scale: physical / width, unit: unit });
+    }
+
+    // Method 2: a measured line with a known physical distance (spec 5.2).
+    function atlasCalibrationFromLine(lineLengthUnits, linePhysicalDistance, unit) {
+      var length = Number(lineLengthUnits);
+      var physical = Number(linePhysicalDistance);
+      if (!isFinite(length) || length <= 0 || !isFinite(physical) || physical <= 0) {
+        throw new Error("Invalid calibration: line length and physical distance must be positive");
+      }
+      return atlasValidateCalibration({ method: "line", scale: physical / length, unit: unit });
+    }
+
+    // Method 3: unscaled schematic - distances are declared on
+    // connections, never inferred from positions (spec 5.2 / 13.2).
+    function atlasCalibrationSchematic(unit) {
+      return atlasValidateCalibration({ method: "schematic", scale: null, unit: unit });
+    }
+
+    // ---- measurement (spec 5.4) ----
+
+    // Straight-line distance in physical units. scale = physical
+    // distance per map unit (pass 1 to measure raw map units).
+    function atlasDistance(a, b, scale) {
+      var s = Number(scale);
+      if (!isFinite(s) || s <= 0) throw new Error("Invalid scale: must be a positive number");
+      return Math.hypot(b.x - a.x, b.y - a.y) * s;
+    }
+
+    // Distance ALONG THE ACTUAL PATH, not the endpoints (spec 5.4).
+    function atlasPathLength(points, scale) {
+      var pts = Array.isArray(points) ? points : [];
+      var total = 0;
+      for (var i = 1; i < pts.length; i++) {
+        total += atlasDistance(pts[i - 1], pts[i], scale);
+      }
+      return total;
+    }

@@ -1931,8 +1931,9 @@ log("the export golden suites keep their pins (150 + 163 assertions)",
   bookTypPinSites + " + " + epubMetaPinSites);
 // The gate is the spine's other guard: every suite in it has to exist.
 const gateSuites = ["story-matrix", "state-column", "writing-ui", "docx-export", "plan-outline-sync",
-  "book-typography", "epub-metadata", "print-setup", "print-paginator", "home-covers", "doc-cache"];
-log("all 11 gate suites are present (nothing fell out of the gate)",
+  "book-typography", "epub-metadata", "print-setup", "print-paginator", "home-covers", "doc-cache",
+  "atlas-core"];
+log("all 12 gate suites are present (nothing fell out of the gate)",
   gateSuites.every(function (name) {
     return fs.existsSync(path.join(ROOT, "tests", name + ".test.js"));
   }));

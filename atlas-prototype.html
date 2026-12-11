@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ATLAS - Phase 0 prototype</title>
+  <link rel="stylesheet" href="vendor/leaflet-1.9.4/leaflet.css" />
+  <link rel="stylesheet" href="vendor/leaflet-geoman-2.20.8/leaflet-geoman.css" />
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: flex;
+      flex-direction: column;
+      background: #14161d;
+      color: #e8e8ec;
+      font: 13px/1.5 "Segoe UI", system-ui, sans-serif;
+    }
+    .atlas-proto-bar {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      padding: 8px 16px;
+      background: #1b1e27;
+      border-bottom: 1px solid #2c3040;
+      flex: 0 0 auto;
+    }
+    .atlas-proto-title { font-weight: 700; letter-spacing: 0.08em; }
+    .atlas-proto-cal { color: #9aa3b2; }
+    .atlas-proto-cal strong { color: #e8e8ec; }
+    .atlas-proto-readout { margin-left: auto; color: #9aa3b2; }
+    .atlas-proto-readout strong { color: #7ec8a9; font-variant-numeric: tabular-nums; }
+    #atlasProtoMap { flex: 1 1 auto; background: #9db8c4; }
+    .atlas-proto-status {
+      flex: 0 0 auto;
+      padding: 6px 16px;
+      background: #1b1e27;
+      border-top: 1px solid #2c3040;
+      color: #9aa3b2;
+      font-size: 12px;
+    }
+    /* Placeholder flat fills - the illustrated styling is the gate work
+       (spec 7 forbids flat fills as the FINAL look). */
+    .atlas-proto-land { fill: #b9c89f; stroke: #6b7b57; stroke-width: 1.5; }
+    .atlas-proto-road { color: #b0653a; }
+  </style>
+</head>
+<body>
+  <div class="atlas-proto-bar">
+    <div class="atlas-proto-title">ATLAS / PHASE 0 PROTOTYPE</div>
+    <div class="atlas-proto-cal">Calibration: <strong>1,000 map units = 500 mi</strong> &rarr; scale <strong id="atlasProtoScale">0.5</strong> mi/unit</div>
+    <div class="atlas-proto-readout">Last measured: <strong id="atlasProtoMeasure">-</strong></div>
+  </div>
+  <div id="atlasProtoMap"></div>
+  <div class="atlas-proto-status" id="atlasProtoStatus">
+    Draw a road or shape with the toolbar; lengths are measured in map units and scaled to miles.
+  </div>
+
+  <script src="vendor/leaflet-1.9.4/leaflet.js"></script>
+  <script src="vendor/leaflet-geoman-2.20.8/leaflet-geoman.js"></script>
+  <script>
+    <?!= include('scripts/atlas-core'); ?>
+  </script>
+  <script>
+    <?!= include('scripts/atlas-engine'); ?>
+  </script>
+  <script>
+    // ---- prototype wiring (demo UI; production UI lands in the tab) ----
+    var CAL = atlasCalibrationFromDimensions(1000, 500, "mi");
+    document.getElementById("atlasProtoScale").textContent = String(CAL.scale);
+
+    var map = atlasCreateMap("atlasProtoMap", 1200, 800);
+    var statusEl = document.getElementById("atlasProtoStatus");
+    var measureEl = document.getElementById("atlasProtoMeasure");
+
+    // Geoman Free toolbar: polygon + polyline + markers, with editing.
+    map.pm.addControls({
+      position: "topleft",
+      drawMarker: false,
+      drawCircle: false,
+      drawCircleMarker: false,
+      drawRectangle: false,
+      drawText: false,
+      editMode: true,
+      dragMode: true,
+      removalMode: true
+    });
+
+    // Seed geometry in ATLAS coordinates (engine-independent data).
+    var seedLand = [[
+      { x: 120, y: 90 }, { x: 420, y: 70 }, { x: 640, y: 150 },
+      { x: 860, y: 130 }, { x: 1030, y: 300 }, { x: 980, y: 540 },
+      { x: 760, y: 680 }, { x: 480, y: 720 }, { x: 260, y: 620 },
+      { x: 140, y: 420 }
+    ]];
+    var seedRoad = [
+      { x: 250, y: 220 }, { x: 480, y: 280 }, { x: 700, y: 250 },
+      { x: 900, y: 380 }
+    ];
+
+    var land = atlasPolygonFromCoords(seedLand).addTo(map);
+    land.getElement && (land.getElement().className.baseVal = "atlas-proto-land");
+    land.setStyle({ className: "atlas-proto-land" });
+
+    var road = atlasPolylineFromCoords(seedRoad).addTo(map);
+    road.setStyle({ color: "#b0653a", weight: 4, opacity: 0.95 });
+
+    // Measurement readout - works on the seed road AND anything drawn.
+    function measureLayer(layer) {
+      var coords;
+      if (layer instanceof L.Polygon) coords = atlasCoordsFromPolygon(layer);
+      else if (layer instanceof L.Polyline) coords = atlasCoordsFromPolyline(layer);
+      else return;
+      var units = atlasPathLength(coords, 1);
+      var physical = atlasPathLength(coords, CAL.scale);
+      measureEl.textContent = atlasFormatDistance(physical, CAL.unit) +
+        " (" + Math.round(units) + " map units)";
+    }
+    measureLayer(road);
+
+    map.on("pm:create", function (e) {
+      measureLayer(e.layer);
+      statusEl.textContent = "Shape created - measured against the 0.5 mi/unit calibration.";
+    });
+    map.on("pm:edit", function (e) {
+      var layers = (e.layers && e.layers.getLayers) ? e.layers.getLayers() : [e.layer];
+      layers.forEach(measureLayer);
+      statusEl.textContent = "Edit saved - lengths follow the geometry, not the endpoints.";
+    });
+
+    // Coordinate adapter sanity: log where the road sits in Atlas space.
+    console.log("[atlas-proto] road endpoints (Atlas coords):",
+      JSON.stringify(seedRoad[0]), "->", JSON.stringify(seedRoad[seedRoad.length - 1]));
+    console.log("[atlas-proto] CRS.Simple is [y, x]: adapter put x=250 at lat", seedRoad[0].y);
+  </script>
+</body>
+</html>

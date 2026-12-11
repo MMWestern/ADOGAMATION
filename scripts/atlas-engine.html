@@ -1,0 +1,50 @@
+    // ============================================================
+    // ATLAS ENGINE - the thin Leaflet surface.
+    //
+    // This is the ONLY Atlas file allowed to construct Leaflet
+    // objects. Everything else works in Atlas {x, y} coordinates via
+    // the adapter in atlas-core. Leaflet is the navigation and
+    // interaction engine, not the creative identity of Atlas (spec
+    // architectural rule) - rendering lives in atlas-render.
+    // ============================================================
+
+    // Create a CRS.Simple map for a rectangular Atlas coordinate
+    // space of mapUnitsWidth x mapUnitsHeight, origin bottom-left.
+    function atlasCreateMap(containerId, mapUnitsWidth, mapUnitsHeight, opts) {
+      opts = opts || {};
+      var sw = atlasToLeaflet({ x: 0, y: 0 });
+      var ne = atlasToLeaflet({ x: mapUnitsWidth, y: mapUnitsHeight });
+      var bounds = L.latLngBounds(sw, ne);
+      var map = L.map(containerId, {
+        crs: L.CRS.Simple,
+        minZoom: opts.minZoom != null ? opts.minZoom : -2,
+        maxZoom: opts.maxZoom != null ? opts.maxZoom : 4,
+        zoomSnap: opts.zoomSnap != null ? opts.zoomSnap : 0.25,
+        zoomDelta: opts.zoomDelta != null ? opts.zoomDelta : 0.5,
+        wheelPxPerZoomLevel: opts.wheelPxPerZoomLevel || 90,
+        attributionControl: false
+      });
+      map.fitBounds(bounds, { padding: [24, 24] });
+      map.atlasBounds = bounds;
+      map.atlasUnits = { width: mapUnitsWidth, height: mapUnitsHeight };
+      return map;
+    }
+
+    // Leaflet geometry -> engine-independent Atlas coordinate arrays.
+    function atlasCoordsFromPolyline(layer) {
+      return layer.getLatLngs().map(function (ll) { return atlasFromLeaflet(ll); });
+    }
+    function atlasCoordsFromPolygon(layer) {
+      // First ring only for now; holes arrive with the lake tool.
+      return layer.getLatLngs()[0].map(function (ll) { return atlasFromLeaflet(ll); });
+    }
+
+    // Engine-independent Atlas coordinates -> Leaflet geometry.
+    function atlasPolylineFromCoords(coords) {
+      return L.polyline(coords.map(atlasToLeaflet));
+    }
+    function atlasPolygonFromCoords(rings) {
+      return L.polygon(rings.map(function (ring) {
+        return ring.map(atlasToLeaflet);
+      }));
+    }
