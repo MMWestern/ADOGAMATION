@@ -49,12 +49,13 @@ log("the derived shoreline is deterministic per seed",
   JSON.stringify(api.atlasCoastlineDerived(ctrl, { segments: 6, roughness: 4, seed: "isle", levels: 2 })) === JSON.stringify(coast) &&
   JSON.stringify(api.atlasCoastlineDerived(ctrl, { segments: 6, roughness: 4, seed: "other", levels: 2 })) !== JSON.stringify(coast));
 
-log("without roughness the pipeline is exactly the smoothed path",
+log("without roughness the pipeline is exactly the smoothed path, closed with its start point",
   JSON.stringify(api.atlasCoastlineDerived(ctrl, { segments: 6 })) ===
-  JSON.stringify(api.atlasSmoothPath(ctrl, { segments: 6, closed: true })));
+  JSON.stringify(api.atlasSmoothPath(ctrl, { segments: 6, closed: true }).concat([{ x: ctrl[0].x, y: ctrl[0].y }])));
 
-log("derived coastlines keep the ring closed (no stray ends)",
-  coast.length === ctrl.length * 6 * 4);
+log("derived coastlines close at the start/end seam (the outline draws where it meets)",
+  coast[0].x === coast[coast.length - 1].x && coast[0].y === coast[coast.length - 1].y &&
+  coast.length === ctrl.length * 6 * 4 + 1);
 
 console.log("\n== scatter brush (spec 7.2: persistent seed) ==");
 
@@ -212,6 +213,21 @@ log("roads and rivers route BOTH their strokes through world sizing",
 log("vector geometry is never view-clipped (clipping re-anchors texture patterns and re-phases dashes)",
   (renderSrc.match(/noClip: true/g) || []).length >= 8,
   (renderSrc.match(/noClip: true/g) || []).length + " shapes");
+
+// ---- behavioral: the derived ring closes where it starts ----
+{
+  const square = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }];
+  const closedOk = function (r) {
+    return r.length > 2 && r[0].x === r[r.length - 1].x && r[0].y === r[r.length - 1].y;
+  };
+  const plain = api.atlasCoastlineDerived(square, {});
+  const rough = api.atlasCoastlineDerived(square, { roughness: 2, seed: 3 });
+  log("closed rings close their outline with and without roughness",
+    closedOk(plain) && closedOk(rough),
+    "plain=" + closedOk(plain) + " rough=" + closedOk(rough));
+  log("open paths stay open (roads/rivers gain no closing edge)",
+    !closedOk(api.atlasCoastlineDerived(square, { closed: false })));
+}
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");

@@ -18,17 +18,31 @@
     // the stored feature keeps its editable source forever.
     function atlasCoastlineDerived(controlPoints, params) {
       params = params || {};
+      var closed = params.closed !== false;
       var smoothed = atlasSmoothPath(controlPoints, {
         segments: params.segments || 8,
         tension: params.tension,
-        closed: params.closed !== false
+        closed: closed
       });
       var roughness = Number(params.roughness) || 0;
-      if (!roughness) return smoothed;
-      return atlasRoughenPath(smoothed, roughness, params.seed != null ? params.seed : 0, {
-        levels: params.levels != null ? params.levels : 3,
-        closed: params.closed !== false
-      });
+      var out = roughness
+        ? atlasRoughenPath(smoothed, roughness, params.seed != null ? params.seed : 0, {
+            levels: params.levels != null ? params.levels : 3,
+            closed: closed
+          })
+        : smoothed;
+      // Close the ring EXPLICITLY: the derivations generate the seam
+      // segment but wrap modulo instead of repeating the first point,
+      // so stroked outlines left the start/end seam undrawn.
+      if (closed && out.length > 1) {
+        var first = out[0];
+        var last = out[out.length - 1];
+        if (first.x !== last.x || first.y !== last.y) {
+          out = out.slice();
+          out.push({ x: first.x, y: first.y });
+        }
+      }
+      return out;
     }
 
     // ---- panes and textures ----
