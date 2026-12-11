@@ -3,7 +3,10 @@
 -- Phase 1: Core Atlas framework
 --
 -- Follows the Codex RLS model (20260604_enable_codex_rls.sql):
--- authenticated users get full access. Purely additive.
+-- authenticated users get full access. Purely additive. If the tables
+-- were created with the SQL editor's "Run and enable RLS", the ALTER
+-- TABLE lines below are harmless no-ops and the policies are the part
+-- that matters.
 
 ALTER TABLE atlas_maps ENABLE ROW LEVEL SECURITY;
 ALTER TABLE atlas_layers ENABLE ROW LEVEL SECURITY;

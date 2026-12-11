@@ -2,6 +2,11 @@
 -- Date: 2026-12-11
 -- Phase 1: Core Atlas framework (spec A.4 map records, A.14 data model)
 --
+-- APPLYING THIS FILE: the SQL editor will warn "creates tables without
+-- enabling Row Level Security" (it only sees this one query). Choose
+-- "Run and enable RLS" - then run 20261211_enable_atlas_rls.sql, which
+-- is safe on already-enabled tables and adds the access policies.
+--
 -- Purely additive. Geometry is engine-independent (spec A.14.4):
 -- features store {schemaVersion, type, coordinates} in Atlas {x, y}
 -- map units inside JSONB - Leaflet never dictates stored data.
