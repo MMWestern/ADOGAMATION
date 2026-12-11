@@ -1,0 +1,93 @@
+    // ============================================================
+    // ATLAS WORKSPACE - the three-pane tab shell (spec p4):
+    //   Map explorer | map canvas | Properties/Journey inspector.
+    // The map stays visible while editing. Phase 1 slice 1a wires
+    // the shell; map records, the canvas and the inspector bind to
+    // real data in the following slices (schema + CRUD first).
+    // ============================================================
+
+    var atlasWorkspace = {
+      maps: [],
+      activeMapId: null,
+      loading: false,
+      initialized: false
+    };
+
+    // Lazy tab entry (the Codex pattern): series-scoped Atlas data is
+    // fetched only when the ATLAS tab is opened or the project changes.
+    function initAtlasTab() {
+      if (!atlasWorkspace.initialized) {
+        atlasWorkspace.initialized = true;
+      }
+      renderAtlasWorkspace();
+      loadAtlasDataForSelectedProject();
+    }
+
+    function loadAtlasDataForSelectedProject() {
+      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+      var seriesId = Number((project && project.series_id) || 0);
+      atlasWorkspace.loading = true;
+      renderAtlasWorkspace();
+      // Slice 1b: atlas_maps for the series arrive here (supabase-atlas).
+      atlasWorkspace.maps = [];
+      atlasWorkspace.loading = false;
+      if (atlasWorkspace.activeMapId &&
+          !atlasWorkspace.maps.some(function (m) { return m.id === atlasWorkspace.activeMapId; })) {
+        atlasWorkspace.activeMapId = null;
+      }
+      renderAtlasWorkspace();
+      return Promise.resolve(atlasWorkspace.maps);
+    }
+
+    function renderAtlasWorkspace() {
+      renderAtlasMapList();
+      renderAtlasInspector();
+    }
+
+    function renderAtlasMapList() {
+      if (!el.atlasMapList) return;
+      if (atlasWorkspace.loading) {
+        el.atlasMapList.innerHTML = '<div class="atlas-empty-state">Loading maps&hellip;</div>';
+        return;
+      }
+      if (!atlasWorkspace.maps.length) {
+        el.atlasMapList.innerHTML =
+          '<div class="atlas-empty-state">' +
+          '<div class="atlas-empty-title">No maps yet</div>' +
+          '<div class="tiny muted">Maps for this series appear here. ' +
+          'Create the first one once map storage lands in this build.</div>' +
+          '</div>';
+        return;
+      }
+      el.atlasMapList.innerHTML = atlasWorkspace.maps.map(function (m) {
+        var cls = "atlas-map-item" + (m.id === atlasWorkspace.activeMapId ? " is-active" : "");
+        return '<button type="button" class="' + cls + '" data-atlas-map-id="' + Number(m.id) + '">' +
+          '<span class="atlas-map-name"></span>' +
+          '<span class="tiny muted atlas-map-type"></span>' +
+          '</button>';
+      }).join("");
+      // Names set via textContent (never HTML) - house XSS rule.
+      Array.prototype.forEach.call(el.atlasMapList.querySelectorAll(".atlas-map-item"), function (btn, i) {
+        var m = atlasWorkspace.maps[i];
+        btn.querySelector(".atlas-map-name").textContent = String(m.name || "Untitled map");
+        btn.querySelector(".atlas-map-type").textContent = String(m.map_type || "");
+        bindUiOnce(btn, "atlas-map-select", "click", function () {
+          selectAtlasMap(m.id);
+        });
+      });
+    }
+
+    function renderAtlasInspector() {
+      if (!el.atlasInspectorBody) return;
+      el.atlasInspectorBody.innerHTML =
+        '<div class="atlas-empty-state">' +
+        '<div class="atlas-empty-title">Nothing selected</div>' +
+        '<div class="tiny muted">Properties for the selected map or feature appear here, ' +
+        'alongside the Journey inspector.</div>' +
+        '</div>';
+    }
+
+    function selectAtlasMap(mapId) {
+      atlasWorkspace.activeMapId = Number(mapId) || null;
+      renderAtlasWorkspace();
+    }
