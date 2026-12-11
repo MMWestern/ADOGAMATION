@@ -302,6 +302,10 @@ log("extent growth is capped (the raster canvas may never run away)",
 log("forced re-projections re-anchor the co-located painted art (stamps/labels)",
   /map\.fire\("atlasreproject"\)/.test(engineSrc));
 
+log("geometry converters build unclippable shapes (clipping would move texture anchors)",
+  /L\.polyline\(coords\.map\(atlasToLeaflet\), \{ noClip: true \}\)/.test(engineSrc) &&
+  /\}\), \{ noClip: true \}\);/.test(engineSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);

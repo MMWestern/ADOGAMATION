@@ -209,6 +209,10 @@ log("roads and rivers route BOTH their strokes through world sizing",
   /function atlasRoadGroup\([\s\S]*?atlasWorldStroke_\(map, casing, weight \+ 2\.5, opts\.dashArray[\s\S]*?atlasWorldStroke_\(map, fill, weight, opts\.dashArray/.test(renderSrc) &&
   /function atlasRiverGroup\([\s\S]*?atlasWorldStroke_\(map, edge, weight \+ 2\)[\s\S]*?atlasWorldStroke_\(map, fill, weight\)/.test(renderSrc));
 
+log("vector geometry is never view-clipped (clipping re-anchors texture patterns and re-phases dashes)",
+  (renderSrc.match(/noClip: true/g) || []).length >= 8,
+  (renderSrc.match(/noClip: true/g) || []).length + " shapes");
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
