@@ -28,7 +28,8 @@ const api = new Function(
   "var L = { layerGroup: function () { return { addTo: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
   "\nreturn { atlasCoastlineDerived, atlasPointInRing, atlasScatterInRegion," +
-  " ATLAS_ASSETS, ATLAS_TEXTURE_DEFS, ATLAS_STYLE_PRESETS, atlasSmoothPath, atlasRoughenPath };"
+  " ATLAS_ASSETS, ATLAS_TEXTURE_DEFS, ATLAS_STYLE_PRESETS, ATLAS_ASSET_PACKS," +
+  " atlasAssetPackId, atlasAssetPackSummary, atlasSmoothPath, atlasRoughenPath };"
 )();
 
 console.log("== coastline pipeline (p8: control points -> smooth -> organic) ==");
@@ -119,14 +120,31 @@ log("the texture set covers grass, forest, sand, water, mountain",
     return texIds.indexOf(k) !== -1;
   }));
 
-log("every texture is authored in 0-1 tile space with a positive tile size",
+log("every texture is authored in 0-1 tile space with a positive world-unit tile",
   texIds.every(function (k) {
     var t = api.ATLAS_TEXTURE_DEFS[k];
-    return Number(t.size) > 0 && t.content.length > 0 && !/<pattern/.test(t.content);
+    return Number(t.tileUnits) > 0 && t.content.length > 0 && !/<pattern/.test(t.content);
   }));
 
-log("textures are data, not markup fragments (the injector builds patterns)",
+log("textures are data, not markup fragments (the renderer builds patterns)",
   texIds.every(function (k) { return typeof api.ATLAS_TEXTURE_DEFS[k].content === "string"; }));
+
+console.log("\n== asset packs (imported artwork joins the same registry) ==");
+
+log("the registry is pack-aware (bundled starter pack exists)",
+  Array.isArray(api.ATLAS_ASSET_PACKS) &&
+  api.ATLAS_ASSET_PACKS.some(function (p) { return p.id === "starter" && p.builtin; }));
+
+log("every asset resolves to a registered pack",
+  assetIds.every(function (id) {
+    var packId = api.atlasAssetPackId(api.ATLAS_ASSETS[id]);
+    return api.ATLAS_ASSET_PACKS.some(function (p) { return p.id === packId; });
+  }));
+
+log("pack summaries carry ids, names and counts for the library UI",
+  api.atlasAssetPackSummary().every(function (s) {
+    return s.id && s.name && s.count >= 0 && Array.isArray(s.assetIds);
+  }) && api.atlasAssetPackSummary().reduce(function (n, s) { return n + s.count; }, 0) === assetIds.length);
 
 console.log("\n== visual style presets (spec 7.6) ==");
 
@@ -145,10 +163,7 @@ log("every preset texture reference resolves to a real texture",
   ["natural", "parchment"].every(function (k) {
     var p = presets[k];
     return [p.land, p.lake, p.field].every(function (s) {
-      var name = s.texture.replace("atlasTex", "").toLowerCase();
-      return Object.keys(api.ATLAS_TEXTURE_DEFS).some(function (key) {
-        return key.toLowerCase() === name;
-      });
+      return !!api.ATLAS_TEXTURE_DEFS[s.texture];
     });
   }));
 

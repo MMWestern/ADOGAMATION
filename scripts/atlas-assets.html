@@ -299,21 +299,49 @@
       }
     };
 
+    // ---- asset packs (spec 7.1) ----
+    //
+    // Assets are grouped into PACKS so imported artwork libraries can
+    // join the bundled starter pack: custom uploads keep the same
+    // registry shape (one source file reused across every placement
+    // instance, searchable categories, licence metadata travel with
+    // the pack). Uploads land in Supabase Storage per spec 14.6 and
+    // register here at load time - the renderer never cares where an
+    // asset came from.
+    var ATLAS_ASSET_PACKS = [
+      { id: "starter", name: "Atlas starter pack", builtin: true }
+    ];
+
+    // Bundled artwork defaults to the starter pack; imported packs
+    // tag their assets explicitly with pack: "<pack id>".
+    function atlasAssetPackId(asset) {
+      return (asset && asset.pack) || "starter";
+    }
+
+    // Pack listing with counts (the asset library UI reads this).
+    function atlasAssetPackSummary() {
+      return ATLAS_ASSET_PACKS.map(function (p) {
+        var ids = Object.keys(ATLAS_ASSETS).filter(function (id) {
+          return atlasAssetPackId(ATLAS_ASSETS[id]) === p.id;
+        });
+        return { id: p.id, name: p.name, builtin: !!p.builtin, count: ids.length, assetIds: ids };
+      });
+    }
+
     // ---- seamless terrain textures (spec 7.3) ----
     //
     // SVG <pattern> definitions in objectBoundingBox units: the tile
     // scales with the filled geometry's size, so a texture reads as
     // "part of the land" at every zoom instead of screen-fixed grain.
-    // Each entry is { size (tile as a fraction of the geometry's
-    // bounding box), content (authored in 0-1 tile space) }; the
-    // injector wraps content in a scale(size) group because
-    // patternContentUnits='objectBoundingBox' spans the full bounding
-    // box, not the tile. Injected once into the map pane's SVG
-    // <defs>, then referenced as style.fill = "url(#atlasTexGrass)" -
+    // Each entry is { tileUnits (the tile's size in MAP UNITS, so the
+    // grain is identical on every feature and scales with the map),
+    // content (authored in 0-1 tile space) }; per-shape pattern
+    // instances are sized from the shape's world-space bounding box
+    // (atlasTexturePatternId_). Referenced as style.fill = "url(#…)" -
     // never as flat fill strings.
     var ATLAS_TEXTURE_DEFS = {
       grass: {
-        size: 0.085,
+        tileUnits: 34,
         content:
           "<rect width='1' height='1' fill='#aebd8c'/>" +
           "<path d='M0.18 0.78 Q0.22 0.62 0.2 0.5 M0.52 0.3 Q0.55 0.18 0.54 0.08 M0.82 0.86 Q0.85 0.72 0.84 0.62' stroke='#93a870' stroke-width='0.035' fill='none'/>" +
@@ -324,7 +352,7 @@
       },
 
       forest: {
-        size: 0.09,
+        tileUnits: 38,
         content:
           "<rect width='1' height='1' fill='#8aa06b'/>" +
           "<path d='M0.2 0.5 L0.28 0.3 L0.36 0.5 Z M0.6 0.8 L0.7 0.56 L0.8 0.8 Z M0.66 0.3 L0.73 0.14 L0.8 0.3 Z' fill='#6f8549'/>" +
@@ -332,7 +360,7 @@
       },
 
       sand: {
-        size: 0.075,
+        tileUnits: 30,
         content:
           "<rect width='1' height='1' fill='#e2d2a8'/>" +
           "<path d='M0.1 0.28 Q0.3 0.22 0.5 0.28 M0.5 0.7 Q0.7 0.64 0.9 0.7' stroke='#d2bd8c' stroke-width='0.035' fill='none'/>" +
@@ -341,14 +369,14 @@
       },
 
       field: {
-        size: 0.1,
+        tileUnits: 42,
         content:
           "<rect width='1' height='1' fill='#d3bd85'/>" +
           "<path d='M0.05 0.1 L0.95 0.1 M0.05 0.3 L0.95 0.3 M0.05 0.5 L0.95 0.5 M0.05 0.7 L0.95 0.7 M0.05 0.9 L0.95 0.9' stroke='#c2a86c' stroke-width='0.045' fill='none'/>"
       },
 
       paper: {
-        size: 0.12,
+        tileUnits: 50,
         content:
           "<rect width='1' height='1' fill='#e6d6ab'/>" +
           "<path d='M0.12 0.32 Q0.3 0.28 0.46 0.32 M0.55 0.66 Q0.72 0.62 0.88 0.66 M0.2 0.82 Q0.34 0.79 0.48 0.82' stroke='#dcc999' stroke-width='0.03' fill='none'/>" +
@@ -358,14 +386,14 @@
       },
 
       paperWater: {
-        size: 0.12,
+        tileUnits: 50,
         content:
           "<rect width='1' height='1' fill='#d9c79e'/>" +
           "<path d='M0.1 0.3 Q0.3 0.23 0.5 0.3 Q0.7 0.37 0.9 0.3 M0.15 0.7 Q0.35 0.63 0.55 0.7 Q0.75 0.77 0.95 0.7' stroke='#c2ab7c' stroke-width='0.035' fill='none'/>"
       },
 
       water: {
-        size: 0.11,
+        tileUnits: 46,
         content:
           "<rect width='1' height='1' fill='#7fa3b2'/>" +
           "<path d='M0.08 0.3 Q0.28 0.2 0.48 0.3 Q0.68 0.4 0.9 0.3 M0.12 0.72 Q0.32 0.62 0.52 0.72 Q0.72 0.82 0.94 0.72' stroke='#93b6c2' stroke-width='0.045' fill='none'/>" +
@@ -373,7 +401,7 @@
       },
 
       mountain: {
-        size: 0.09,
+        tileUnits: 40,
         content:
           "<rect width='1' height='1' fill='#b3a894'/>" +
           "<path d='M0.12 0.72 L0.22 0.5 L0.32 0.72 Z M0.55 0.44 L0.64 0.26 L0.73 0.44 Z M0.62 0.88 L0.72 0.7 L0.82 0.88 Z' fill='#9a8e78'/>" +

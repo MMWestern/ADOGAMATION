@@ -31,6 +31,25 @@
       });
     }
 
+    // ---- zoom-consistent scaling: an illustrated map is a painting ----
+    //
+    // Stamps and textures must scale WITH the map at every zoom (and
+    // stay mutually consistent) instead of staying screen-sized like
+    // web-map pins. One CSS variable carries the zoom factor against
+    // the map's reference zoom; stamps scale around their ground point
+    // (transform-origin 50% 100%), textures scale via their
+    // world-sized tiles. Spec 7.5 labels stay screen-sized on purpose:
+    // text must remain readable at every zoom.
+    function atlasBindZoomScaling(map) {
+      function apply() {
+        var ref = map.atlasRefZoom != null ? map.atlasRefZoom : map.getZoom();
+        var k = Math.pow(2, map.getZoom() - ref);
+        map.getContainer().style.setProperty("--atlas-k", String(Math.round(k * 1000) / 1000));
+      }
+      map.on("zoomend", apply);
+      apply();
+    }
+
     // ---- panes and textures ----
 
     // Stacked panes (an After Effects-style order, spec 8): water halo
@@ -48,30 +67,50 @@
       };
     }
 
-    // Inject the seamless texture <defs> into a pane's SVG root so
-    // geometry can fill with url(#atlasTex...) instead of flat color.
-    // Content is authored in 0-1 tile space and wrapped in scale(size)
-    // because patternContentUnits='objectBoundingBox' spans the whole
-    // bounding box rather than the tile.
-    function atlasInjectTextures(map, paneName) {
-      var pane = map.getPane(paneName || "overlayPane");
-      if (!pane) return false;
-      var svgRoot = pane.querySelector("svg");
-      if (!svgRoot) return false;
-      if (svgRoot.querySelector("#atlasTextureDefs")) return true;
-      var defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
-      defs.setAttribute("id", "atlasTextureDefs");
-      defs.innerHTML = Object.keys(ATLAS_TEXTURE_DEFS).map(function (k) {
-        var tex = ATLAS_TEXTURE_DEFS[k];
-        var size = Number(tex.size) || 0.1;
-        return "<pattern id='atlasTex" + k.charAt(0).toUpperCase() + k.slice(1) +
-          "' width='" + size + "' height='" + size +
-          "' patternUnits='objectBoundingBox' patternContentUnits='objectBoundingBox'>" +
-          "<g transform='scale(" + size + ")'>" + tex.content + "</g>" +
-          "</pattern>";
-      }).join("");
-      svgRoot.insertBefore(defs, svgRoot.firstChild);
-      return true;
+    // ---- textures: world-consistent grain (spec 7.3) ----
+    //
+    // A texture's tile is sized in MAP UNITS (tileUnits), never as a
+    // fraction of one shape, so the same texture has the same grain on
+    // the island and on a small field, and the grain scales with zoom
+    // exactly like the artwork around it. Each shape gets a pattern
+    // instance sized from its own world-space bounding box (which
+    // never changes - geometry is stored), so panning and zooming
+    // cannot slide or rescale the grain.
+    function atlasTexturePatternId_(map, texName, bboxW, bboxH) {
+      var tex = ATLAS_TEXTURE_DEFS[texName];
+      if (!tex) return null;
+      var pane = map.getPane("overlayPane");
+      var svgRoot = pane && pane.querySelector("svg");
+      if (!svgRoot) return null;
+      var defs = svgRoot.querySelector("#atlasTextureDefs");
+      if (!defs) {
+        defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+        defs.setAttribute("id", "atlasTextureDefs");
+        svgRoot.insertBefore(defs, svgRoot.firstChild);
+      }
+      var w = Number(tex.tileUnits) / Math.max(bboxW, 1);
+      var h = Number(tex.tileUnits) / Math.max(bboxH, 1);
+      var id = "atlasTex_" + texName + "_" + Math.round(w * 100000) + "x" + Math.round(h * 100000);
+      if (!defs.querySelector("#" + id)) {
+        var pat = document.createElementNS("http://www.w3.org/2000/svg", "pattern");
+        pat.setAttribute("id", id);
+        pat.setAttribute("width", w);
+        pat.setAttribute("height", h);
+        pat.setAttribute("patternUnits", "objectBoundingBox");
+        pat.setAttribute("patternContentUnits", "objectBoundingBox");
+        pat.innerHTML = "<g transform='scale(" + w + "," + h + ")'>" + tex.content + "</g>";
+        defs.appendChild(pat);
+      }
+      return id;
+    }
+
+    function atlasRingBBox(points) {
+      var xs = points.map(function (p) { return p.x; });
+      var ys = points.map(function (p) { return p.y; });
+      return {
+        w: Math.max.apply(null, xs) - Math.min.apply(null, xs),
+        h: Math.max.apply(null, ys) - Math.min.apply(null, ys)
+      };
     }
 
     // ---- landmass (spec 6.1 / 7.4) ----
@@ -117,13 +156,15 @@
         pmIgnore: true
       }).addTo(group);
 
-      // The pane's SVG (and our <defs>) may not exist until the layer
-      // is really on the map; the fill is applied via CSS style so it
-      // survives Leaflet's attribute-level style resets on zoom.
+      // The pane's SVG (and our per-shape pattern) may not exist until
+      // the layer is really on the map; the fill is applied via CSS
+      // style so it survives Leaflet's attribute-level style resets.
       land.on("add", function () {
-        atlasInjectTextures(map, land.getPane());
         var el = land.getElement && land.getElement();
-        if (el) el.style.fill = "url(#" + (style.texture || "atlasTexGrass") + ")";
+        if (!el) return;
+        var bbox = atlasRingBBox(derived);
+        var patId = atlasTexturePatternId_(map, style.texture || "grass", bbox.w, bbox.h);
+        el.style.fill = patId ? "url(#" + patId + ")" : (style.textureColor || "#aebd8c");
       });
 
       // 3. crisp shoreline on top of the fill.
@@ -211,18 +252,18 @@
         label: "Natural atlas",
         sea: "#7fa3b2",
         land: {
-          texture: "atlasTexGrass", textureColor: "#aebd8c",
+          texture: "grass", textureColor: "#aebd8c",
           coast: "#33505a", coastWidth: 1.6,
           halo: ["#bfe0e6", "#cfe9ee", "#e3f2f5"],
           haloWidths: [22, 13, 6], haloOpacities: [0.35, 0.5, 0.7]
         },
         lake: {
-          texture: "atlasTexWater", textureColor: "#7fa3b2",
+          texture: "water", textureColor: "#7fa3b2",
           coast: "#33505a", coastWidth: 1.6,
           halo: ["#bfe0e6", "#d4e8ee"], haloWidths: [14, 7], haloOpacities: [0.5, 0.7]
         },
         field: {
-          texture: "atlasTexField", textureColor: "#d3bd85",
+          texture: "field", textureColor: "#d3bd85",
           coast: "#8a6a45", coastWidth: 1.2,
           halo: [], haloWidths: [], haloOpacities: []
         },
@@ -236,17 +277,17 @@
         label: "Parchment",
         sea: "#d9c79e",
         land: {
-          texture: "atlasTexPaper", textureColor: "#e6d6ab",
+          texture: "paper", textureColor: "#e6d6ab",
           coast: "#5f4326", coastWidth: 2.2,
           halo: ["#b59a6b", "#cdb588"], haloWidths: [12, 6], haloOpacities: [0.65, 0.8]
         },
         lake: {
-          texture: "atlasTexPaperWater", textureColor: "#d9c79e",
+          texture: "paperWater", textureColor: "#d9c79e",
           coast: "#5f4326", coastWidth: 1.8,
           halo: ["#b59a6b"], haloWidths: [8], haloOpacities: [0.7]
         },
         field: {
-          texture: "atlasTexField", textureColor: "#d3bd85",
+          texture: "field", textureColor: "#d3bd85",
           coast: "#6b4a2f", coastWidth: 1,
           halo: [], haloWidths: [], haloOpacities: []
         },
@@ -298,8 +339,13 @@
       // encodeURIComponent leaves apostrophes raw, which would close
       // the src='...' attribute early - escape them too.
       var dataUri = "data:image/svg+xml;utf8," + encodeURIComponent(asset.svg).replace(/'/g, "%27");
+      // Painted-map scaling: the stamp grows with the map (the
+      // --atlas-k factor from atlasBindZoomScaling) around its ground
+      // point, so artwork and textures stay mutually consistent at
+      // every zoom.
+      var transform = "scale(var(--atlas-k,1))" + (rotation ? " rotate(" + rotation + "deg)" : "");
       var html = "<img class='atlas-asset-img' src='" + dataUri + "' style='width:" + w + "px;height:" + h +
-        "px;" + (rotation ? "transform:rotate(" + rotation + "deg);" : "") +
+        "px;transform-origin:50% 100%;transform:" + transform + ";" +
         (opts.filter ? "filter:" + opts.filter + ";" : "") + "' alt='' draggable='false' />";
       var icon = L.divIcon({
         className: "atlas-asset",
