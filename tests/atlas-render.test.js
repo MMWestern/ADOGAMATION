@@ -194,6 +194,15 @@ log("painted labels scale in map units with stroke halos (spec 7.5)",
 log("the paint layer re-renders on zoom so sizes stay exact after animation",
   /map\.on\("zoomend viewreset"/.test(renderSrc));
 
+log("every drawn stroke is sized in map units and rescales on zoom (no px pops)",
+  /function atlasWorldStroke_\(/.test(renderSrc) &&
+  /map\.on\("zoomend", function \(\) \{[\s\S]*?setStyle\(atlasStrokeStyle_/.test(renderSrc) &&
+  (renderSrc.match(/atlasWorldStroke_\(map, /g) || []).length >= 6);
+
+log("roads and rivers route BOTH their strokes through world sizing",
+  /function atlasRoadGroup\([\s\S]*?atlasWorldStroke_\(map, casing, weight \+ 2\.5, opts\.dashArray[\s\S]*?atlasWorldStroke_\(map, fill, weight, opts\.dashArray/.test(renderSrc) &&
+  /function atlasRiverGroup\([\s\S]*?atlasWorldStroke_\(map, edge, weight \+ 2\)[\s\S]*?atlasWorldStroke_\(map, fill, weight\)/.test(renderSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);

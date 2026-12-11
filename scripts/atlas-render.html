@@ -115,16 +115,16 @@
       var haloWidths = style.haloWidths || [22, 13, 6];
       var haloOpacities = style.haloOpacities || [0.35, 0.5, 0.7];
       for (var i = 0; i < haloWidths.length; i++) {
-        L.polyline(rings[0], {
+        var haloBand = L.polyline(rings[0], {
           pane: haloPane,
           color: haloColors[i],
-          weight: haloWidths[i],
           opacity: haloOpacities[i],
           lineCap: "round",
           lineJoin: "round",
           interactive: false,
           pmIgnore: true
         }).addTo(group);
+        atlasWorldStroke_(map, haloBand, haloWidths[i]);
       }
 
       // 2. textured land (pattern fill + subtle base color underlay).
@@ -149,20 +149,54 @@
       });
 
       // 3. crisp shoreline on top of the fill.
-      L.polyline(rings[0], {
+      var shore = L.polyline(rings[0], {
         pane: "atlasShore",
         color: style.coast || "#33505a",
-        weight: style.coastWidth || 1.6,
         opacity: 0.9,
         lineCap: "round",
         lineJoin: "round",
         interactive: false,
         pmIgnore: true
       }).addTo(group);
+      atlasWorldStroke_(map, shore, style.coastWidth || 1.6);
 
       group.atlasDerived = derived;
       group.atlasLandLayer = land;
       return group;
+    }
+
+    // ---- painted strokes: widths are MAP UNITS (like all artwork) ----
+    //
+    // Leaflet stroke weights are screen pixels - constant at every
+    // zoom, which pops after zoom animations (the animation scales
+    // the whole SVG container, the redraw resets the width). Every
+    // Atlas stroke registers its weight in map units here and is
+    // rescaled on zoom, so lines grow with the painting and the
+    // animation lands EXACTLY on the redrawn width: no pop anywhere.
+    function atlasStrokeStyle_(item, ppu) {
+      var style = { weight: item.weight * ppu };
+      if (item.dash) {
+        style.dashArray = String(item.dash).split(/[, ]+/).map(function (n) {
+          return String(Math.round(Number(n) * ppu * 10) / 10);
+        }).join(" ");
+      }
+      return style;
+    }
+
+    function atlasWorldStroke_(map, layer, weightUnits, dashUnits) {
+      if (!map._atlasStrokes) {
+        map._atlasStrokes = [];
+        map.on("zoomend", function () {
+          var ppu = atlasPixelsPerUnit(map);
+          map._atlasStrokes = map._atlasStrokes.filter(function (item) {
+            if (!item.layer._map) return false;
+            item.layer.setStyle(atlasStrokeStyle_(item, ppu));
+            return true;
+          });
+        });
+      }
+      map._atlasStrokes.push({ layer: layer, weight: weightUnits, dash: dashUnits || "" });
+      layer.setStyle(atlasStrokeStyle_({ weight: weightUnits, dash: dashUnits || "" }, atlasPixelsPerUnit(map)));
     }
 
     // ---- roads (spec 6.4; A.4's cased, winding look) ----
@@ -171,26 +205,25 @@
       opts = opts || {};
       var latlngs = coords.map(atlasToLeaflet);
       var group = L.layerGroup();
-      L.polyline(latlngs, {
+      var casing = L.polyline(latlngs, {
         color: opts.casingColor || "#6b4a2f",
-        weight: (opts.weight || 5) + 2.5,
         opacity: 0.95,
         lineCap: "round",
         lineJoin: "round",
-        dashArray: opts.dashArray || null,
         interactive: false,
         pmIgnore: true
       }).addTo(group);
-      L.polyline(latlngs, {
+      var fill = L.polyline(latlngs, {
         color: opts.color || "#d9b98a",
-        weight: opts.weight || 5,
         opacity: 1,
         lineCap: "round",
         lineJoin: "round",
-        dashArray: opts.dashArray || null,
         interactive: false,
         pmIgnore: true
       }).addTo(group);
+      var weight = opts.weight || 5;
+      atlasWorldStroke_(map, casing, weight + 2.5, opts.dashArray || "");
+      atlasWorldStroke_(map, fill, weight, opts.dashArray || "");
       return group;
     }
 
@@ -200,24 +233,25 @@
       opts = opts || {};
       var latlngs = coords.map(atlasToLeaflet);
       var group = L.layerGroup();
-      L.polyline(latlngs, {
+      var edge = L.polyline(latlngs, {
         color: opts.edgeColor || "#5b8494",
-        weight: (opts.weight || 7) + 2,
         opacity: 0.8,
         lineCap: "round",
         lineJoin: "round",
         interactive: false,
         pmIgnore: true
       }).addTo(group);
-      L.polyline(latlngs, {
+      var fill = L.polyline(latlngs, {
         color: opts.color || "#7fa3b2",
-        weight: opts.weight || 7,
         opacity: 1,
         lineCap: "round",
         lineJoin: "round",
         interactive: false,
         pmIgnore: true
       }).addTo(group);
+      var weight = opts.weight || 7;
+      atlasWorldStroke_(map, edge, weight + 2);
+      atlasWorldStroke_(map, fill, weight);
       return group;
     }
 
