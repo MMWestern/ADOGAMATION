@@ -27,7 +27,109 @@
       map.fitBounds(bounds, { padding: [24, 24] });
       map.atlasBounds = bounds;
       map.atlasUnits = { width: mapUnitsWidth, height: mapUnitsHeight };
+      atlasEnableLiveInteraction_(map);
       return map;
+    }
+
+    // ---- live interaction (author request: the map must update WHILE
+    // you scroll or drag, not only once you stop) ----
+    //
+    // Diagnosis against the vendored Leaflet 1.9.4 source (pinned):
+    // 1. Map._tryAnimatedZoom answers "handled" WITHOUT DOING ANYTHING
+    //    when a zoom animation is already running - every zoom request
+    //    landing inside the 250ms transition window (wheel notches,
+    //    repeated +/- clicks) is silently dropped. That is exactly why
+    //    the map felt frozen until the zoom ended.
+    // 2. Map._animateZoom schedules its transition-end timer without
+    //    resetting the previous one, so a retargeted animation would be
+    //    committed early and snap to the end state.
+    // 3. The painted map (stamps, patterns, type) is one large SVG that
+    //    was re-rasterized on every pan/zoom frame because its layers
+    //    were not compositor-promoted - the "frozen until I release the
+    //    mouse" symptom.
+    // The patches retarget the running CSS transition instead of
+    // dropping input and promote the transformed layers so interaction
+    // paints every frame. Re-verify these against the source when
+    // upgrading Leaflet past 1.9.4.
+    function atlasEnableLiveInteraction_(map) {
+      atlasEnsureLiveCss_();
+
+      var proto = L.Map.prototype;
+      if (!proto._atlasLive_) {
+        proto._atlasLive_ = true;
+
+        // Hard-stop a running zoom animation WITHOUT moving the map -
+        // the instant view paths below are authoritative.
+        proto._atlasStopZoomAnim_ = function () {
+          clearTimeout(this._atlasZoomEndTimer);
+          if (this._mapPane) L.DomUtil.removeClass(this._mapPane, "leaflet-zoom-anim");
+          this._animatingZoom = false;
+          delete this._tempFireZoomEvent;
+        };
+
+        // Stock _animateZoom, except the transition-end timer restarts
+        // on every retarget, so the commit lands when the (retargeted)
+        // transition actually finishes instead of snapping early.
+        proto._animateZoom = function (center, zoom, startAnim, noUpdate) {
+          if (!this._mapPane) return;
+          if (startAnim) {
+            this._animatingZoom = true;
+            L.DomUtil.addClass(this._mapPane, "leaflet-zoom-anim");
+          }
+          this._animateToCenter = center;
+          this._animateToZoom = zoom;
+          this.fire("zoomanim", { center: center, zoom: zoom, noUpdate: noUpdate });
+          this._tempFireZoomEvent = this._tempFireZoomEvent || (this._zoom !== this._animateToZoom);
+          this._move(this._animateToCenter, this._animateToZoom, undefined, true);
+          clearTimeout(this._atlasZoomEndTimer);
+          this._atlasZoomEndTimer = setTimeout(this._onZoomTransitionEnd.bind(this), 250);
+        };
+
+        // A zoom request during an animation RETARGETS the running CSS
+        // transition at the new zoom (the transform end-value changes
+        // and the browser eases to it from where it is) instead of
+        // being dropped. Only truly instant requests (animate: false)
+        // hard-stop the animation and fall through to _resetView.
+        var stockTryAnimatedZoom = proto._tryAnimatedZoom;
+        proto._tryAnimatedZoom = function (center, zoom, options) {
+          options = options || {};
+          if (this._animatingZoom) {
+            if (options.animate === false) {
+              this._atlasStopZoomAnim_();
+              return false;
+            }
+            this._animateZoom(center, zoom, false);
+            return true;
+          }
+          return stockTryAnimatedZoom.call(this, center, zoom, options);
+        };
+
+        // Instant view changes (reset, fitBounds during an animation)
+        // must also end the running zoom animation, or its stale timer
+        // commits the OLD target over the new view.
+        var stockResetView = proto._resetView;
+        proto._resetView = function (center, zoom, noMoveStart) {
+          if (this._animatingZoom) this._atlasStopZoomAnim_();
+          return stockResetView.call(this, center, zoom, noMoveStart);
+        };
+      }
+
+      // Promote the element pan/drag transforms (see the CSS note).
+      map._mapPane.style.willChange = "transform";
+    }
+
+    // Compositor promotion: pan and zoom are pure transforms of the map
+    // pane and the SVG renderer root. Promoting them lets the browser
+    // paint those transforms EVERY FRAME instead of re-rasterizing the
+    // whole painted map per mousemove/zoom frame.
+    function atlasEnsureLiveCss_() {
+      if (document.getElementById("atlasLiveInteractionCss")) return;
+      var style = document.createElement("style");
+      style.id = "atlasLiveInteractionCss";
+      style.textContent =
+        "/* Atlas live interaction (atlasEnableLiveInteraction_): */\n" +
+        ".leaflet-map-pane, .leaflet-zoom-animated { will-change: transform; }";
+      document.head.appendChild(style);
     }
 
     // Leaflet geometry -> engine-independent Atlas coordinate arrays.

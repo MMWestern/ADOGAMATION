@@ -189,10 +189,16 @@ log("no HTML markers or divIcons carry artwork or labels (they pop on zoom)",
 log("painted labels scale in map units with stroke halos (spec 7.5)",
   /ATLAS_LABEL_STYLES/.test(renderSrc) &&
   /paint-order/.test(renderSrc) &&
-  /fontSize = style\.fontSize \* ppu/.test(renderSrc));
+  /fontSize: style\.fontSize/.test(renderSrc) &&
+  /var fontSize = d\.fontSize \* ppu/.test(renderSrc));
 
-log("the paint layer re-renders on zoom so sizes stay exact after animation",
+log("the paint layer keeps sizes exact after zoom animations",
   /map\.on\("zoomend viewreset"/.test(renderSrc));
+
+log("stamps and labels resize IN PLACE on zoom (no rebuild, no image re-decode)",
+  /function reposition_\(\)/.test(renderSrc) &&
+  /el\.__atlas = \{/.test(renderSrc) &&
+  /map\.on\("zoomend viewreset", function \(\) \{\s*if \(elements\.length\) reposition_\(\);/.test(renderSrc));
 
 log("every drawn stroke is sized in map units and rescales on zoom (no px pops)",
   /function atlasWorldStroke_\(/.test(renderSrc) &&

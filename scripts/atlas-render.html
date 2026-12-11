@@ -350,52 +350,76 @@
         elements = [];
       }
 
-      function addStamp(p, filter) {
-        var asset = ATLAS_ASSETS[p.assetId];
-        if (!asset) return;
-        var lp = map.latLngToLayerPoint(atlasToLeaflet(p.at));
-        var w = asset.w * (Number(p.scale) || 1) * ppu;
-        var h = asset.h * (Number(p.scale) || 1) * ppu;
-        var el = document.createElementNS("http://www.w3.org/2000/svg", "image");
+      // Elements keep their placement in map units (el.__atlas) so
+      // zoom/pan can RESIZE AND MOVE THEM IN PLACE: no rebuild, no
+      // data-URI image re-decode, no DOM churn while interacting.
+      function placeStamp_(el) {
+        var d = el.__atlas;
+        var lp = map.latLngToLayerPoint(atlasToLeaflet(d.at));
+        var w = d.w * ppu;
+        var h = d.h * ppu;
         el.setAttribute("x", lp.x - w / 2);
         el.setAttribute("y", lp.y - h);
         el.setAttribute("width", w);
         el.setAttribute("height", h);
+        if (d.rotation) el.setAttribute("transform", "rotate(" + d.rotation + " " + lp.x + " " + lp.y + ")");
+      }
+
+      function placeLabel_(el) {
+        var d = el.__atlas;
+        var lp = map.latLngToLayerPoint(atlasToLeaflet(d.at));
+        var fontSize = d.fontSize * ppu;
+        el.setAttribute("x", lp.x);
+        el.setAttribute("y", lp.y);
+        el.setAttribute("font-size", fontSize);
+        el.setAttribute("stroke-width", fontSize * 0.18);
+        if (d.rotate) el.setAttribute("transform", "rotate(" + d.rotate + " " + lp.x + " " + lp.y + ")");
+      }
+
+      function addStamp(p, filter) {
+        var asset = ATLAS_ASSETS[p.assetId];
+        if (!asset) return;
+        var el = document.createElementNS("http://www.w3.org/2000/svg", "image");
+        el.__atlas = {
+          kind: "stamp",
+          at: p.at,
+          rotation: Number(p.rotation) || 0,
+          w: asset.w * (Number(p.scale) || 1),
+          h: asset.h * (Number(p.scale) || 1)
+        };
         el.setAttribute("href", atlasAssetDataUri_(asset));
-        if (p.rotation) {
-          el.setAttribute("transform", "rotate(" + Number(p.rotation) + " " + lp.x + " " + lp.y + ")");
-        }
         if (filter) el.style.filter = filter;
         el.style.pointerEvents = "none";
+        placeStamp_(el);
         svgRoot.appendChild(el);
         elements.push(el);
       }
 
       function addLabel(l) {
         var style = ATLAS_LABEL_STYLES[l.size] || ATLAS_LABEL_STYLES.place;
-        var lp = map.latLngToLayerPoint(atlasToLeaflet(l.at));
-        var fontSize = style.fontSize * ppu;
         var el = document.createElementNS("http://www.w3.org/2000/svg", "text");
-        el.setAttribute("x", lp.x);
-        el.setAttribute("y", lp.y);
+        el.__atlas = {
+          kind: "label",
+          at: l.at,
+          rotate: Number(l.rotate) || 0,
+          fontSize: style.fontSize
+        };
         el.setAttribute("text-anchor", "middle");
         el.setAttribute("dominant-baseline", "central");
         el.setAttribute("font-family", style.family);
-        el.setAttribute("font-size", fontSize);
         if (style.weight) el.setAttribute("font-weight", style.weight);
         if (style.italic) el.setAttribute("font-style", "italic");
         if (l.color) el.setAttribute("fill", l.color);
         // Halo via stroke behind the fill: the painted-map equivalent
         // of a text outline (spec 7.5 labels carry outline styling).
         el.setAttribute("stroke", style.halo || "rgba(255,255,255,0.8)");
-        el.setAttribute("stroke-width", fontSize * 0.18);
         el.setAttribute("paint-order", "stroke");
         el.setAttribute("stroke-linejoin", "round");
         if (style.letterSpacing) el.style.letterSpacing = style.letterSpacing + "em";
         if (style.caps) el.style.fontVariant = "small-caps";
-        if (l.rotate) el.setAttribute("transform", "rotate(" + Number(l.rotate) + " " + lp.x + " " + lp.y + ")");
         el.style.pointerEvents = "none";
         el.textContent = String(l.text || "");
+        placeLabel_(el);
         svgRoot.appendChild(el);
         elements.push(el);
       }
@@ -411,13 +435,23 @@
         (lastOpts.labels || []).forEach(addLabel);
       }
 
-      // Layer points only change on zoom; the SVG container transform
-      // handles the animation, the recalc keeps sizes exact after it.
+      // Layer points and sizes only change on zoom; the SVG container
+      // transform animates it, this keeps sizes exact after it. The
+      // existing elements are RESIZED IN PLACE (image hrefs untouched -
+      // no re-decode), so zoom commits stay cheap and smooth.
+      function reposition_() {
+        ppu = atlasPixelsPerUnit(map);
+        elements.forEach(function (el) {
+          if (el.__atlas.kind === "stamp") placeStamp_(el);
+          else placeLabel_(el);
+        });
+      }
+
       map.on("zoomend viewreset", function () {
-        if (elements.length) render(lastOpts);
+        if (elements.length) reposition_();
       });
 
-      return { render: render, clear: clear };
+      return { render: render, clear: clear, reposition: reposition_ };
     }
 
     // Painted label sizes in MAP UNITS: the type belongs to the
