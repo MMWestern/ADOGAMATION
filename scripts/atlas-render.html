@@ -31,25 +31,6 @@
       });
     }
 
-    // ---- zoom-consistent scaling: an illustrated map is a painting ----
-    //
-    // Stamps and textures must scale WITH the map at every zoom (and
-    // stay mutually consistent) instead of staying screen-sized like
-    // web-map pins. One CSS variable carries the zoom factor against
-    // the map's reference zoom; stamps scale around their ground point
-    // (transform-origin 50% 100%), textures scale via their
-    // world-sized tiles. Spec 7.5 labels stay screen-sized on purpose:
-    // text must remain readable at every zoom.
-    function atlasBindZoomScaling(map) {
-      function apply() {
-        var ref = map.atlasRefZoom != null ? map.atlasRefZoom : map.getZoom();
-        var k = Math.pow(2, map.getZoom() - ref);
-        map.getContainer().style.setProperty("--atlas-k", String(Math.round(k * 1000) / 1000));
-      }
-      map.on("zoomend", apply);
-      apply();
-    }
-
     // ---- panes and textures ----
 
     // Stacked panes (an After Effects-style order, spec 8): water halo
@@ -299,68 +280,120 @@
       }
     };
 
-    // ---- labels are styled map objects (spec 7.5) ----
-
-    function atlasLabelMarker(map, opts) {
-      opts = opts || {};
-      var cls = "atlas-label atlas-label-" + (opts.size || "place");
-      var styleAttr = "transform:translate(-50%,-50%)";
-      if (opts.rotate) styleAttr += " rotate(" + Number(opts.rotate) + "deg)";
-      styleAttr += ";";
-      if (opts.color) styleAttr += "color:" + opts.color + ";";
-      if (opts.letterSpacing != null) styleAttr += "letter-spacing:" + opts.letterSpacing + "em;";
-      var icon = L.divIcon({
-        className: cls,
-        html: "<div class='atlas-label-text' style='" + styleAttr + "'>" + String(opts.text || "") + "</div>",
-        iconSize: [0, 0]
-      });
-      var marker = L.marker(atlasToLeaflet(opts.at), {
-        icon: icon,
-        interactive: false,
-        keyboard: false
-      });
-      if (opts.addToMap !== false) marker.addTo(map);
-      return marker;
-    }
-
-    // ---- asset stamps (spec 6.5) ----
+    // ---- asset stamps (spec 6.5): painted into the map's SVG world ----
     //
-    // One source SVG reused across instances: a marker carries only
-    // asset id + placement (position, scale, rotation).
+    // Stamps are <image> elements inside the SAME SVG renderer that
+    // draws the terrain, so they zoom, pan and animate EXACTLY with
+    // the artwork around them - no HTML markers, no screen-sized
+    // pins, no pop at zoom end. (HTML markers do not ride Leaflet's
+    // zoom animation; the SVG container does.) This also honours the
+    // spec's performance rule: decorative terrain must not become
+    // thousands of individual HTML elements. One source asset is
+    // reused across every placement instance (spec 6.5).
 
-    function atlasAssetMarker(map, opts) {
-      opts = opts || {};
-      var asset = ATLAS_ASSETS[opts.assetId];
-      if (!asset) return null;
-      var scale = Number(opts.scale) || 1;
-      var w = asset.w * scale;
-      var h = asset.h * scale;
-      var rotation = Number(opts.rotation) || 0;
-      // encodeURIComponent leaves apostrophes raw, which would close
-      // the src='...' attribute early - escape them too.
-      var dataUri = "data:image/svg+xml;utf8," + encodeURIComponent(asset.svg).replace(/'/g, "%27");
-      // Painted-map scaling: the stamp grows with the map (the
-      // --atlas-k factor from atlasBindZoomScaling) around its ground
-      // point, so artwork and textures stay mutually consistent at
-      // every zoom.
-      var transform = "scale(var(--atlas-k,1))" + (rotation ? " rotate(" + rotation + "deg)" : "");
-      var html = "<img class='atlas-asset-img' src='" + dataUri + "' style='width:" + w + "px;height:" + h +
-        "px;transform-origin:50% 100%;transform:" + transform + ";" +
-        (opts.filter ? "filter:" + opts.filter + ";" : "") + "' alt='' draggable='false' />";
-      var icon = L.divIcon({
-        className: "atlas-asset",
-        html: html,
-        iconSize: [w, h],
-        iconAnchor: [w / 2, h]
-      });
-      var marker = L.marker(atlasToLeaflet(opts.at), {
-        icon: icon,
-        draggable: !!opts.draggable,
-        keyboard: false
-      });
-      if (opts.addToMap !== false) marker.addTo(map);
-      return marker;
+    function atlasAssetDataUri_(asset) {
+      // encodeURIComponent leaves apostrophes raw, which would break
+      // attribute parsing - escape them too.
+      return "data:image/svg+xml;utf8," + encodeURIComponent(asset.svg).replace(/'/g, "%27");
     }
+
+    function atlasStampLayer(map) {
+      var pane = map.getPane("overlayPane");
+      var svgRoot = pane.querySelector("svg");
+      if (!svgRoot) {
+        // Force Leaflet's SVG container into existence.
+        L.polyline([[0, 0]], { opacity: 0, interactive: false, pmIgnore: true }).addTo(map);
+        svgRoot = pane.querySelector("svg");
+      }
+      var elements = [];
+      var lastOpts = { stamps: [], labels: [] };
+      var ppu = 1;
+
+      function clear() {
+        elements.forEach(function (el) {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        });
+        elements = [];
+      }
+
+      function addStamp(p, filter) {
+        var asset = ATLAS_ASSETS[p.assetId];
+        if (!asset) return;
+        var lp = map.latLngToLayerPoint(atlasToLeaflet(p.at));
+        var w = asset.w * (Number(p.scale) || 1) * ppu;
+        var h = asset.h * (Number(p.scale) || 1) * ppu;
+        var el = document.createElementNS("http://www.w3.org/2000/svg", "image");
+        el.setAttribute("x", lp.x - w / 2);
+        el.setAttribute("y", lp.y - h);
+        el.setAttribute("width", w);
+        el.setAttribute("height", h);
+        el.setAttribute("href", atlasAssetDataUri_(asset));
+        if (p.rotation) {
+          el.setAttribute("transform", "rotate(" + Number(p.rotation) + " " + lp.x + " " + lp.y + ")");
+        }
+        if (filter) el.style.filter = filter;
+        el.style.pointerEvents = "none";
+        svgRoot.appendChild(el);
+        elements.push(el);
+      }
+
+      function addLabel(l) {
+        var style = ATLAS_LABEL_STYLES[l.size] || ATLAS_LABEL_STYLES.place;
+        var lp = map.latLngToLayerPoint(atlasToLeaflet(l.at));
+        var fontSize = style.fontSize * ppu;
+        var el = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        el.setAttribute("x", lp.x);
+        el.setAttribute("y", lp.y);
+        el.setAttribute("text-anchor", "middle");
+        el.setAttribute("dominant-baseline", "central");
+        el.setAttribute("font-family", style.family);
+        el.setAttribute("font-size", fontSize);
+        if (style.weight) el.setAttribute("font-weight", style.weight);
+        if (style.italic) el.setAttribute("font-style", "italic");
+        if (l.color) el.setAttribute("fill", l.color);
+        // Halo via stroke behind the fill: the painted-map equivalent
+        // of a text outline (spec 7.5 labels carry outline styling).
+        el.setAttribute("stroke", style.halo || "rgba(255,255,255,0.8)");
+        el.setAttribute("stroke-width", fontSize * 0.18);
+        el.setAttribute("paint-order", "stroke");
+        el.setAttribute("stroke-linejoin", "round");
+        if (style.letterSpacing) el.style.letterSpacing = style.letterSpacing + "em";
+        if (style.caps) el.style.fontVariant = "small-caps";
+        if (l.rotate) el.setAttribute("transform", "rotate(" + Number(l.rotate) + " " + lp.x + " " + lp.y + ")");
+        el.style.pointerEvents = "none";
+        el.textContent = String(l.text || "");
+        svgRoot.appendChild(el);
+        elements.push(el);
+      }
+
+      // opts: { stamps: [{assetId, at, scale, rotation}],
+      //         labels: [{at, text, size, color, rotate}],
+      //         filter (e.g. the parchment asset tint) }
+      function render(opts) {
+        lastOpts = opts || { stamps: [], labels: [] };
+        ppu = atlasPixelsPerUnit(map);
+        clear();
+        (lastOpts.stamps || []).forEach(function (p) { addStamp(p, lastOpts.filter); });
+        (lastOpts.labels || []).forEach(addLabel);
+      }
+
+      // Layer points only change on zoom; the SVG container transform
+      // handles the animation, the recalc keeps sizes exact after it.
+      map.on("zoomend viewreset", function () {
+        if (elements.length) render(lastOpts);
+      });
+
+      return { render: render, clear: clear };
+    }
+
+    // Painted label sizes in MAP UNITS: the type belongs to the
+    // artwork and scales with it (spec 7.5; A.1/A.4's painted type).
+    var ATLAS_LABEL_STYLES = {
+      region: { fontSize: 26, family: "Georgia, 'Times New Roman', serif", caps: true, letterSpacing: 0.42, halo: "rgba(255,255,255,0.55)" },
+      ocean: { fontSize: 22, family: "Georgia, 'Times New Roman', serif", caps: true, letterSpacing: 0.34, halo: "rgba(30,60,75,0.45)" },
+      place: { fontSize: 13, family: "Georgia, 'Times New Roman', serif", weight: "600", letterSpacing: 0.06, halo: "rgba(255,255,255,0.85)" },
+      landmark: { fontSize: 11, family: "Georgia, 'Times New Roman', serif", italic: true, letterSpacing: 0.05, halo: "rgba(255,255,255,0.85)" }
+    };
 
     // ---- scatter brush (spec 7.2) ----
     //

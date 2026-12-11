@@ -53,53 +53,6 @@
       font-size: 12px;
     }
 
-    /* ---- styled map labels (spec 7.5: labels are map objects) ----
-       Production CSS moves into Styles.html with the Phase 1 tab. */
-    .atlas-label { pointer-events: none; }
-    .atlas-label .atlas-label-text {
-      white-space: nowrap;
-      font-family: Georgia, "Times New Roman", serif;
-    }
-    .atlas-label-region .atlas-label-text {
-      font-size: 21px;
-      letter-spacing: 0.42em;
-      text-shadow: 0 1px 2px rgba(255, 255, 255, 0.55), 0 0 8px rgba(255, 255, 255, 0.35);
-      font-variant: small-caps;
-    }
-    .atlas-label-ocean .atlas-label-text {
-      font-size: 18px;
-      letter-spacing: 0.34em;
-      text-shadow: 0 1px 3px rgba(30, 60, 75, 0.55);
-      font-variant: small-caps;
-    }
-    .atlas-label-place .atlas-label-text {
-      font-size: 13px;
-      font-weight: 600;
-      letter-spacing: 0.06em;
-      text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85), 0 0 5px rgba(255, 255, 255, 0.65);
-    }
-    .atlas-label-landmark .atlas-label-text {
-      font-size: 11px;
-      font-style: italic;
-      letter-spacing: 0.05em;
-      text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85);
-    }
-    /* Parchment: ink labels on paper - no white glow. */
-    .atlas-style-parchment .atlas-label .atlas-label-text {
-      text-shadow: 0 1px 1px rgba(255, 250, 235, 0.45);
-    }
-
-    /* ---- asset stamps ---- */
-    .atlas-asset { pointer-events: none; }
-    .atlas-asset-img {
-      display: block;
-      filter: drop-shadow(0 2px 2px rgba(40, 50, 35, 0.28));
-      user-select: none;
-    }
-    .atlas-style-parchment .atlas-asset-img {
-      filter: sepia(0.5) saturate(0.75) contrast(0.95) drop-shadow(0 2px 2px rgba(70, 55, 35, 0.25));
-    }
-
     /* Parchment's decorative border (A.2's frame). */
     .atlas-style-parchment .atlas-proto-stage::after {
       content: "";
@@ -175,7 +128,6 @@
 
     var map = atlasCreateMap("atlasProtoMap", 1200, 800);
     atlasInitPanes(map);
-    atlasBindZoomScaling(map);
     var statusEl = document.getElementById("atlasProtoStatus");
     var measureEl = document.getElementById("atlasProtoMeasure");
 
@@ -304,6 +256,7 @@
 
     // ---- scene builder: one geometry, any style (spec 7.6) ----
     var sceneRoot = L.layerGroup().addTo(map);
+    var paintLayer = atlasStampLayer(map);
 
     function buildScene(preset) {
       map.removeLayer(sceneRoot);
@@ -325,30 +278,23 @@
       sceneRoot.addLayer(atlasRiverGroup(map, RIVER, preset.river));
       sceneRoot.addLayer(atlasRoadGroup(map, ROAD, preset.road));
 
+      var placements = [];
       WOODS.forEach(function (w) {
         atlasScatterInRegion(w.ring, { seed: w.seed, density: 0.6, spacing: 30, minScale: 0.4, maxScale: 0.68 })
           .forEach(function (p) {
-            sceneRoot.addLayer(atlasAssetMarker(map, {
-              assetId: w.assetId, at: p.at, scale: p.scale, rotation: p.rotation,
-              filter: preset.assetFilter || "", addToMap: false
-            }));
+            placements.push({ assetId: w.assetId, at: p.at, scale: p.scale, rotation: p.rotation });
           });
       });
+      STAMPS.forEach(function (s) { placements.push(s); });
 
-      STAMPS.forEach(function (s) {
-        sceneRoot.addLayer(atlasAssetMarker(map, {
-          assetId: s.assetId, at: s.at, scale: s.scale, rotation: s.rotation,
-          filter: preset.assetFilter || "", addToMap: false
-        }));
-      });
-
-      LABELS.forEach(function (l) {
-        var tone = preset.labelTone && preset.labelTone[l.size] ? preset.labelTone[l.size] : "";
-        sceneRoot.addLayer(atlasLabelMarker(map, {
+      var labels = LABELS.map(function (l) {
+        return {
           at: l.at, text: l.text, size: l.size, rotate: l.rotate,
-          color: tone, addToMap: false
-        }));
+          color: preset.labelTone && preset.labelTone[l.size] ? preset.labelTone[l.size] : ""
+        };
       });
+
+      paintLayer.render({ stamps: placements, labels: labels, filter: preset.assetFilter || "" });
 
       statusEl.textContent = "Style: " + preset.label +
         " - same coordinates, same distances, same Codex links. Style only changes the look.";

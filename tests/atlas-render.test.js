@@ -176,6 +176,24 @@ log("style presets are pure style - they carry NO coordinates or lengths",
     return !/"x"\s*:|"y"\s*:|coordinates|controlPoints|distance|codex/i.test(str);
   }));
 
+console.log("\n== painted map world (artwork and type live in the SVG) ==");
+
+log("stamps and labels are painted into the map's SVG world",
+  /function atlasStampLayer\(/.test(renderSrc) &&
+  /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "image"\)/.test(renderSrc) &&
+  /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "text"\)/.test(renderSrc));
+
+log("no HTML markers or divIcons carry artwork or labels (they pop on zoom)",
+  !/function atlasAssetMarker|function atlasLabelMarker|L\.divIcon|L\.marker\(/.test(renderSrc));
+
+log("painted labels scale in map units with stroke halos (spec 7.5)",
+  /ATLAS_LABEL_STYLES/.test(renderSrc) &&
+  /paint-order/.test(renderSrc) &&
+  /fontSize = style\.fontSize \* ppu/.test(renderSrc));
+
+log("the paint layer re-renders on zoom so sizes stay exact after animation",
+  /map\.on\("zoomend viewreset"/.test(renderSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
