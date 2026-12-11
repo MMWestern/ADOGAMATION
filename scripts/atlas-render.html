@@ -467,17 +467,24 @@
       }
 
       function addStamp(p, filter) {
-        var asset = ATLAS_ASSETS[p.assetId];
-        if (!asset) return;
+        // Bundled or uploaded - the renderer never cares which (spec
+        // 7.1); a stamp can also carry its own src/w/h (scatter rows
+        // snapshot the brush asset). One source image is reused
+        // across every placement instance (spec 6.5).
+        var asset = atlasAssetById_(p.assetId);
+        var src = p.src || (asset ? atlasAssetSrc_(asset) : null);
+        if (!src) return;
+        var baseW = asset ? asset.w : (Number(p.w) || 24);
+        var baseH = asset ? asset.h : (Number(p.h) || 24);
         var el = document.createElementNS("http://www.w3.org/2000/svg", "image");
         el.__atlas = {
           kind: "stamp",
           at: p.at,
           rotation: Number(p.rotation) || 0,
-          w: asset.w * (Number(p.scale) || 1),
-          h: asset.h * (Number(p.scale) || 1)
+          w: baseW * (Number(p.scale) || 1),
+          h: baseH * (Number(p.scale) || 1)
         };
-        el.setAttribute("href", atlasAssetDataUri_(asset));
+        el.setAttribute("href", src);
         if (filter) el.style.filter = filter;
         el.style.pointerEvents = "none";
         placeStamp_(el);
@@ -601,6 +608,27 @@
         });
       }
       return placed;
+    }
+
+    // A scatter feature is stored as ring + brush params ONLY (never
+    // the generated positions); the arrangement re-derives on paint,
+    // exactly reproduced by its persistent seed (spec 7.2). Returns
+    // full stamp descriptors ready for the stamp layer.
+    function atlasScatterStamps_(controlPoints, params) {
+      params = params || {};
+      var brush = params.scatter || {};
+      var ring = atlasCoastlineDerived(controlPoints, params);
+      return atlasScatterInRegion(ring, brush).map(function (p) {
+        return {
+          assetId: brush.assetId || null,
+          src: brush.src || null,
+          w: brush.w,
+          h: brush.h,
+          at: p.at,
+          scale: p.scale,
+          rotation: p.rotation
+        };
+      });
     }
 
     function atlasPointInRing(point, ring) {

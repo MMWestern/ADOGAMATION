@@ -14,6 +14,9 @@
       activeMap: null,
       layers: [],
       features: [],
+      assets: [],              // library: bundled + uploaded (spec 7.1)
+      assetFilter: "",
+      assetCategory: "",
       selectedLayerId: null,
       loading: false,
       creating: false,
@@ -45,7 +48,9 @@
             "atlas-tool-lake": el.atlasToolLake,
             "atlas-tool-region": el.atlasToolRegion,
             "atlas-tool-road": el.atlasToolRoad,
-            "atlas-tool-river": el.atlasToolRiver
+            "atlas-tool-river": el.atlasToolRiver,
+            "atlas-tool-stamp": el.atlasToolStamp,
+            "atlas-tool-scatter": el.atlasToolScatter
           };
           Object.keys(atlasToolButtons).forEach(function (key) {
             var btn = atlasToolButtons[key];
@@ -97,10 +102,12 @@
       renderAtlasWorkspace();
       return Promise.all([
         atlasCall_("listAtlasMaps", [seriesId]).catch(function () { return { maps: [] }; }),
-        atlasCall_("listArchivedAtlasMaps", [seriesId]).catch(function () { return { maps: [] }; })
+        atlasCall_("listArchivedAtlasMaps", [seriesId]).catch(function () { return { maps: [] }; }),
+        atlasCall_("listAtlasAssets", [seriesId]).catch(function () { return { assets: [] }; })
       ]).then(function (results) {
         atlasWorkspace.maps = results[0].maps || [];
         atlasWorkspace.archivedMaps = results[1].maps || [];
+        atlasBuildAssetLibrary_(results[2].assets || []);
         atlasWorkspace.loading = false;
         var stillThere = atlasWorkspace.maps.some(function (m) {
           return m.id === atlasWorkspace.activeMapId;
@@ -120,6 +127,36 @@
       });
     }
 
+    // The library is the MERGED registry (spec 7.1: uploads join the
+    // bundled shape). Uploads register globally so the stamp layer
+    // resolves either kind by id.
+    function atlasBuildAssetLibrary_(uploadRows) {
+      if (typeof atlasRegisterUserAssets_ === "function") atlasRegisterUserAssets_(uploadRows);
+      atlasWorkspace.uploadRows = uploadRows || [];
+      var list = Object.keys(ATLAS_ASSETS).map(function (id) {
+        return {
+          assetId: id,
+          name: ATLAS_ASSETS[id].name,
+          category: ATLAS_ASSETS[id].category,
+          w: ATLAS_ASSETS[id].w,
+          h: ATLAS_ASSETS[id].h,
+          src: null,
+          builtin: true
+        };
+      });
+      (uploadRows || []).forEach(function (r) {
+        list.push({
+          assetId: String(r.id),
+          name: r.name,
+          category: r.category || "uploads",
+          w: Number(r.w) || 24,
+          h: Number(r.h) || 24,
+          src: r.source_url,
+          builtin: false
+        });
+      });
+      atlasWorkspace.assets = list;
+    }
     // ---- map selection ----
 
     function selectAtlasMap(mapId) {
@@ -571,6 +608,7 @@
         '<div class="atlas-form-actions" id="atlasFormActions"></div>' +
         '<div class="tiny atlas-form-status" id="atlasFormStatus"></div>' +
         '<div id="atlasFeatureSection"></div>' +
+        '<div id="atlasAssetSection"></div>' +
         '<div id="atlasBackgroundSection"></div>' +
         '<div id="atlasLayerSection"></div>';
 
@@ -698,6 +736,7 @@
       renderAtlasBackgroundSection_();
       renderAtlasLayerSection_();
       renderAtlasFeatureSection_();
+      renderAtlasAssetSection_();
     }
 
     // ---- selected feature (Phase 2 editing) ----
@@ -713,6 +752,9 @@
           'toolbar tools; new features land on the selected layer.</div>';
         return;
       }
+      var params = (f.geometry && f.geometry.params) || {};
+      var isAsset = f.feature_type === "asset";
+      var isScatter = f.feature_type === "scatter";
       host.innerHTML =
         '<div class="atlas-form-title">Selected feature</div>' +
         '<label class="atlas-form-field"><span>Name</span><input id="atlasFeatureName" type="text" /></label>' +
@@ -720,6 +762,26 @@
         '<div class="atlas-form-row" id="atlasFeatureParamsRow">' +
         '<label class="atlas-form-field"><span>Roughness</span><input id="atlasFeatureRough" type="number" min="0" step="0.5" /></label>' +
         '<label class="atlas-form-field"><span>Seed</span><input id="atlasFeatureSeed" type="number" step="1" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row" id="atlasFeatureAssetRow">' +
+        '<label class="atlas-form-field"><span>Scale</span><input id="atlasFeatureScale" type="number" min="0.1" step="0.1" /></label>' +
+        '<label class="atlas-form-field"><span>Rotation</span><input id="atlasFeatureRotation" type="number" step="5" /></label>' +
+        '</div>' +
+        '<div id="atlasFeatureBrushRow">' +
+        '<div class="tiny muted" id="atlasFeatureBrushAsset"></div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Arrangement seed</span><input id="atlasBrushSeed" type="number" step="1" /></label>' +
+        '<label class="atlas-form-field"><span>Density</span><input id="atlasBrushDensity" type="number" min="0.05" max="1" step="0.05" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Spacing</span><input id="atlasBrushSpacing" type="number" min="4" step="1" /></label>' +
+        '<label class="atlas-form-field"><span>Rotation variation</span><input id="atlasBrushRot" type="number" min="0" step="1" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Min size</span><input id="atlasBrushMin" type="number" min="0.1" step="0.1" /></label>' +
+        '<label class="atlas-form-field"><span>Max size</span><input id="atlasBrushMax" type="number" min="0.1" step="0.1" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-actions"><button type="button" id="atlasBrushReseed" class="writing-workspace-ghost-button">Reseed arrangement</button></div>' +
         '</div>' +
         '<label class="atlas-form-field"><span>Layer</span><select id="atlasFeatureLayer"></select></label>' +
         '<div class="atlas-form-actions">' +
@@ -730,6 +792,10 @@
       var paramsRow = host.querySelector("#atlasFeatureParamsRow");
       var roughEl = host.querySelector("#atlasFeatureRough");
       var seedEl = host.querySelector("#atlasFeatureSeed");
+      var assetRow = host.querySelector("#atlasFeatureAssetRow");
+      var scaleEl = host.querySelector("#atlasFeatureScale");
+      var rotationEl = host.querySelector("#atlasFeatureRotation");
+      var brushRow = host.querySelector("#atlasFeatureBrushRow");
       var layerEl = host.querySelector("#atlasFeatureLayer");
       nameEl.value = String(f.name || "");
       // Show the LIVE measurement (geometry + current calibration),
@@ -742,10 +808,27 @@
       var isRing = typeof atlasEditorIsRingType_ === "function"
         ? atlasEditorIsRingType_(f.feature_type)
         : (f.feature_type === "landmass" || f.feature_type === "lake" || f.feature_type === "field");
-      paramsRow.style.display = isRing ? "" : "none";
-      var params = (f.geometry && f.geometry.params) || {};
+      // Scatter rings get the brush row instead of the boundary row -
+      // one clear set of knobs at a time.
+      paramsRow.style.display = isRing && !isScatter ? "" : "none";
+      assetRow.style.display = isAsset ? "" : "none";
+      brushRow.style.display = isScatter ? "" : "none";
       roughEl.value = params.roughness != null ? String(params.roughness) : "0";
       seedEl.value = params.seed != null ? String(params.seed) : "0";
+      scaleEl.value = params.scale != null ? String(params.scale) : (f.geometry && f.geometry.scale != null ? String(f.geometry.scale) : "1");
+      rotationEl.value = params.rotation != null ? String(params.rotation) : (f.geometry && f.geometry.rotation != null ? String(f.geometry.rotation) : "0");
+      if (isScatter) {
+        var sc = params.scatter || {};
+        var brushAsset = atlasAssetById_ ? atlasAssetById_(sc.assetId) : null;
+        host.querySelector("#atlasFeatureBrushAsset").textContent =
+          "Brush asset: " + (brushAsset ? brushAsset.name : "(missing)");
+        host.querySelector("#atlasBrushSeed").value = sc.seed != null ? String(sc.seed) : "0";
+        host.querySelector("#atlasBrushDensity").value = sc.density != null ? String(sc.density) : "0.5";
+        host.querySelector("#atlasBrushSpacing").value = sc.spacing != null ? String(sc.spacing) : "26";
+        host.querySelector("#atlasBrushRot").value = sc.rotationVariation != null ? String(sc.rotationVariation) : "6";
+        host.querySelector("#atlasBrushMin").value = sc.minScale != null ? String(sc.minScale) : "0.7";
+        host.querySelector("#atlasBrushMax").value = sc.maxScale != null ? String(sc.maxScale) : "1.3";
+      }
       var noneOpt = document.createElement("option");
       noneOpt.value = "";
       noneOpt.textContent = "(no layer)";
@@ -761,11 +844,28 @@
       function saveFeatureFields() {
         var before = JSON.parse(JSON.stringify(f));
         f.name = nameEl.value.trim() || f.name;
-        if (isRing) {
+        if (isRing || isAsset) {
           f.geometry = JSON.parse(JSON.stringify(f.geometry));
           f.geometry.params = f.geometry.params || {};
+        }
+        if (isRing && !isScatter) {
           f.geometry.params.roughness = Number(roughEl.value) || 0;
           f.geometry.params.seed = Number(seedEl.value) || 0;
+        }
+        if (isAsset) {
+          // Placement params live on the feature; the artwork source
+          // is never copied into it (spec 6.5).
+          f.geometry.params.scale = Number(scaleEl.value) || 1;
+          f.geometry.params.rotation = Number(rotationEl.value) || 0;
+        }
+        if (isScatter) {
+          var sc = f.geometry.params.scatter = f.geometry.params.scatter || {};
+          sc.seed = Number(host.querySelector("#atlasBrushSeed").value) || 0;
+          sc.density = Number(host.querySelector("#atlasBrushDensity").value) || 0.5;
+          sc.spacing = Number(host.querySelector("#atlasBrushSpacing").value) || 26;
+          sc.rotationVariation = Number(host.querySelector("#atlasBrushRot").value) || 0;
+          sc.minScale = Number(host.querySelector("#atlasBrushMin").value) || 0.7;
+          sc.maxScale = Number(host.querySelector("#atlasBrushMax").value) || 1.3;
         }
         f.layer_id = layerEl.value ? Number(layerEl.value) : null;
         if (typeof atlasEditorRefreshMeasure_ === "function") atlasEditorRefreshMeasure_(f);
@@ -783,12 +883,173 @@
           atlasSetStatus_("Could not save the feature: " + ((err && err.message) || err));
         });
       }
-      [nameEl, roughEl, seedEl, layerEl].forEach(function (elm) {
+      [nameEl, roughEl, seedEl, scaleEl, rotationEl, layerEl].forEach(function (elm) {
         elm.addEventListener("change", saveFeatureFields);
       });
+      if (isScatter) {
+        ["atlasBrushSeed", "atlasBrushDensity", "atlasBrushSpacing", "atlasBrushRot", "atlasBrushMin", "atlasBrushMax"].forEach(function (id) {
+          host.querySelector("#" + id).addEventListener("change", saveFeatureFields);
+        });
+        // Reseed: a fresh arrangement, still reproducible (the stored
+        // seed is the source of truth from here on).
+        host.querySelector("#atlasBrushReseed").addEventListener("click", function () {
+          host.querySelector("#atlasBrushSeed").value = String(Math.floor(Math.random() * 1000000));
+          saveFeatureFields();
+        });
+      }
       host.querySelector("#atlasFeatureDelete").addEventListener("click", function () {
         atlasEditorDeleteSelected_();
       });
+    }
+
+    // ---- asset library (spec 7.1: categories/search/upload) ----
+    //
+    // Clicking an asset ARMS it for the Stamp (S) and Scatter (B)
+    // tools. Uploads join the bundled registry shape (one source
+    // file, reused across every placement - spec 6.5).
+
+    function renderAtlasAssetSection_() {
+      var host = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasAssetSection");
+      if (!host) return;
+      var assets = atlasWorkspace.assets || [];
+      var categories = [];
+      assets.forEach(function (a) {
+        if (a.category && categories.indexOf(a.category) === -1) categories.push(a.category);
+      });
+      categories.sort();
+      var armed = typeof atlasEditor !== "undefined" ? atlasEditor.asset : null;
+
+      host.innerHTML =
+        '<div class="atlas-form-title">Asset library</div>' +
+        '<div class="tiny muted">Click an asset to arm it, then use the Stamp (S) or Scatter (B) tool.</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Search</span><input id="atlasAssetSearch" type="text" placeholder="name..." /></label>' +
+        '<label class="atlas-form-field"><span>Category</span><select id="atlasAssetCategory"></select></label>' +
+        '</div>' +
+        '<div class="atlas-asset-grid" id="atlasAssetGrid"></div>' +
+        '<div class="atlas-form-actions">' +
+        '<button type="button" id="atlasAssetUploadBtn" class="writing-workspace-ghost-button">Upload asset...</button>' +
+        '<input type="file" id="atlasAssetUpload" accept=".svg,.png,.jpg,.jpeg,.webp,image/*" style="display:none" />' +
+        '</div>' +
+        '<div class="tiny atlas-form-status" id="atlasAssetStatus"></div>';
+
+      var searchEl = host.querySelector("#atlasAssetSearch");
+      var categoryEl = host.querySelector("#atlasAssetCategory");
+      var gridEl = host.querySelector("#atlasAssetGrid");
+      var statusEl = host.querySelector("#atlasAssetStatus");
+      searchEl.value = atlasWorkspace.assetFilter || "";
+
+      var allOpt = document.createElement("option");
+      allOpt.value = "";
+      allOpt.textContent = "All categories";
+      categoryEl.appendChild(allOpt);
+      categories.forEach(function (c) {
+        var opt = document.createElement("option");
+        opt.value = c;
+        opt.textContent = c;
+        categoryEl.appendChild(opt);
+      });
+      categoryEl.value = atlasWorkspace.assetCategory || "";
+
+      function rebuildGrid_() {
+        var filter = (atlasWorkspace.assetFilter || "").toLowerCase();
+        var cat = atlasWorkspace.assetCategory || "";
+        gridEl.innerHTML = "";
+        assets.filter(function (a) {
+          return (!cat || a.category === cat) &&
+            (!filter || String(a.name || "").toLowerCase().indexOf(filter) !== -1);
+        }).forEach(function (a) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "atlas-asset-thumb" + (armed && armed.assetId === a.assetId ? " is-armed" : "");
+          btn.title = a.name + " (" + a.category + ")";
+          var img = document.createElement("img");
+          img.src = a.src ? a.src : atlasAssetSrc_(ATLAS_ASSETS[a.assetId]);
+          img.alt = a.name;
+          btn.appendChild(img);
+          btn.addEventListener("click", function () {
+            atlasEditor.asset = {
+              assetId: a.assetId,
+              src: a.src || null,
+              w: a.w,
+              h: a.h,
+              name: a.name
+            };
+            renderAtlasAssetSection_();
+          });
+          gridEl.appendChild(btn);
+        });
+        statusEl.textContent = armed
+          ? "Armed: " + String(armed.name || "asset") + " \u00b7 Stamp (S) or Scatter (B)."
+          : "No asset armed.";
+      }
+      rebuildGrid_();
+
+      searchEl.addEventListener("input", function () {
+        atlasWorkspace.assetFilter = searchEl.value;
+        rebuildGrid_();
+      });
+      categoryEl.addEventListener("change", function () {
+        atlasWorkspace.assetCategory = categoryEl.value;
+        renderAtlasAssetSection_();
+      });
+
+      var fileEl = host.querySelector("#atlasAssetUpload");
+      host.querySelector("#atlasAssetUploadBtn").addEventListener("click", function () {
+        fileEl.click();
+      });
+      fileEl.addEventListener("change", function () {
+        var file = fileEl.files && fileEl.files[0];
+        if (!file) return;
+        var reader = new FileReader();
+        reader.onload = function () {
+          var dataUrl = String(reader.result || "");
+          atlasUploadAsset_(file, dataUrl);
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    // Upload = Storage file + registry row (all-or-nothing in the
+    // service). The intrinsic size is measured here so stamps scale
+    // naturally; SVG sizes come from their viewBox.
+    function atlasUploadAsset_(file, dataUrl) {
+      var w = 24, h = 24;
+      var done = function () {
+        var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+        var seriesId = Number((project && project.series_id) || 0);
+        atlasSetStatus_("Uploading " + file.name + "...");
+        atlasCall_("uploadAtlasAsset", [
+          seriesId, file.name, file.type, dataUrl,
+          String(file.name || "asset").replace(/\.[^.]+$/, ""), "uploads", w, h
+        ]).then(function (res) {
+          atlasSetStatus_("Asset uploaded.");
+          atlasBuildAssetLibrary_((atlasWorkspace.uploadRows || []).concat([res.asset]));
+          renderAtlasAssetSection_();
+        }).catch(function (err) {
+          atlasSetStatus_("Could not upload the asset: " + ((err && err.message) || err));
+        });
+      };
+      if (/svg/i.test(file.type) || /\.svg$/i.test(file.name)) {
+        try {
+          var text = atob(String(dataUrl).split(",")[1] || "");
+          var m = text.match(/viewBox\s*=\s*['"]\s*[\d.+-]+[ ,]+[\d.+-]+[ ,]+([\d.+-]+)[ ,]+([\d.+-]+)/i);
+          if (m && Number(m[1]) > 0 && Number(m[2]) > 0) {
+            w = Number(m[1]);
+            h = Number(m[2]);
+            done();
+            return;
+          }
+        } catch (e) {}
+      }
+      var img = new Image();
+      img.onload = function () {
+        w = img.naturalWidth || 24;
+        h = img.naturalHeight || 24;
+        done();
+      };
+      img.onerror = function () { done(); };
+      img.src = dataUrl;
     }
 
     // ---- editor chrome helpers ----
@@ -808,7 +1069,9 @@
         lake: el.atlasToolLake,
         region: el.atlasToolRegion,
         road: el.atlasToolRoad,
-        river: el.atlasToolRiver
+        river: el.atlasToolRiver,
+        stamp: el.atlasToolStamp,
+        scatter: el.atlasToolScatter
       };
       Object.keys(buttons).forEach(function (name) {
         if (buttons[name]) buttons[name].classList.toggle("is-active", tool === name);

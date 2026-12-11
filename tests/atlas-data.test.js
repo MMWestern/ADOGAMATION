@@ -14,6 +14,7 @@ const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8").replace(/\r\n/g,
 
 const schemaSql = read("migrations/20261211_create_atlas_tables.sql");
 const rlsSql = read("migrations/20261211_enable_atlas_rls.sql");
+const assetsSql = read("migrations/20261211_create_atlas_assets.sql");
 const crudSrc = read("scripts/supabase-atlas.html");
 const saveMgrSrc = read("scripts/save-manager.html");
 const workspaceSrc = read("scripts/atlas-workspace.html");
@@ -67,8 +68,20 @@ log("features only REFERENCE Codex (ON DELETE SET NULL - never cascade, never co
   const rewrites = /\b(UPDATE\s+[a-z_]+|DELETE\s+FROM|TRUNCATE|DROP\s+(TABLE|COLUMN)|ALTER\s+TABLE[^\n]*\bDROP\s+COLUMN)\b/i;
   log("the Atlas migrations are purely additive (202612* rules)",
     !lossy.test(schemaSql) && !rewrites.test(schemaSql) &&
-    !lossy.test(rlsSql) && !rewrites.test(rlsSql));
+    !lossy.test(rlsSql) && !rewrites.test(rlsSql) &&
+    !lossy.test(assetsSql) && !rewrites.test(assetsSql));
 }
+
+log("the asset library table joins the bundled registry shape (spec 7.1)",
+  /CREATE TABLE IF NOT EXISTS atlas_assets/.test(assetsSql) &&
+  /series_id BIGINT NOT NULL REFERENCES series\(id\)/.test(assetsSql) &&
+  /source_url TEXT NOT NULL/.test(assetsSql) &&
+  /w NUMERIC NOT NULL DEFAULT 24/.test(assetsSql) &&
+  /h NUMERIC NOT NULL DEFAULT 24/.test(assetsSql) &&
+  /deleted_at TIMESTAMPTZ/.test(assetsSql) &&
+  /ENABLE ROW LEVEL SECURITY/.test(assetsSql) &&
+  /CREATE POLICY "Authenticated full access" ON atlas_assets/.test(assetsSql) &&
+  /NOTIFY pgrst, 'reload schema';/.test(assetsSql));
 
 log("RLS is enabled with the standard authenticated policy on all three tables",
   (rlsSql.match(/ENABLE ROW LEVEL SECURITY/g) || []).length === 3 &&
@@ -80,7 +93,7 @@ log("RLS is enabled with the standard authenticated policy on all three tables",
 const crudNames = ["listAtlasMaps", "listArchivedAtlasMaps", "getAtlasMap", "saveAtlasMap", "deleteAtlasMap", "restoreAtlasMap",
   "listAtlasLayers", "saveAtlasLayer", "deleteAtlasLayer",
   "listAtlasFeatures", "saveAtlasFeature", "saveAtlasFeaturesBulk", "deleteAtlasFeature",
-  "uploadAtlasBackground"];
+  "uploadAtlasBackground", "listAtlasAssets", "uploadAtlasAsset"];
 log("every Atlas CRUD endpoint is registered",
   crudNames.every(function (n) { return crudSrc.indexOf("_sbDefine('" + n + "'") !== -1; }),
   crudNames.filter(function (n) { return crudSrc.indexOf("_sbDefine('" + n + "'") === -1; }).join(", "));
@@ -122,6 +135,15 @@ log("background images land in the atlas-assets bucket under backgrounds/ (spec 
   /storage\.from\('atlas-assets'\)\.upload\(path/.test(crudSrc) &&
   /'backgrounds\/' \+ Date\.now\(\)/.test(crudSrc) &&
   /getPublicUrl\(path\)/.test(crudSrc));
+
+log("asset uploads are all-or-nothing (a failed row rolls the file back - no orphans)",
+  /_sbDefine\('uploadAtlasAsset'/.test(crudSrc) &&
+  /'assets\/' \+ Date\.now\(\)/.test(crudSrc) &&
+  /Roll back the leg that landed - the file goes too\./.test(crudSrc) &&
+  /storage\.from\('atlas-assets'\)\.remove\(\[path\]\)/.test(crudSrc));
+
+log("the asset list is series-scoped and excludes soft-deleted rows",
+  /_sbDefine\('listAtlasAssets'[\s\S]*?\.eq\('series_id', Number\(seriesId\) \|\| 0\)[\s\S]*?\.is\('deleted_at', null\)/.test(crudSrc));
 
 // ---- autosave channel (save-manager + workspace) ----
 

@@ -28,7 +28,8 @@ const api = new Function(
   "var L = { layerGroup: function () { return { addTo: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
   "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRegionGroup, atlasPointInRing," +
-  " atlasScatterInRegion, atlasPathLength," +
+  " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
+  " atlasRegisterUserAssets_, atlasAssetById_, atlasAssetSrc_," +
   " ATLAS_ASSETS, ATLAS_TEXTURE_DEFS, ATLAS_STYLE_PRESETS, ATLAS_ASSET_PACKS," +
   " atlasAssetPackId, atlasAssetPackSummary, atlasSmoothPath, atlasRoughenPath };"
 )();
@@ -98,6 +99,43 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("both style presets carry a region style (style swaps never touch geometry)",
     !!api.ATLAS_STYLE_PRESETS.natural.region && !!api.ATLAS_STYLE_PRESETS.parchment.region &&
     !("coordinates" in api.ATLAS_STYLE_PRESETS.natural.region));
+}
+
+// ---- behavioral: scatter brush (spec 7.2: persistent seed) ----
+{
+  const area = [
+    { x: 0, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 300 }, { x: 0, y: 300 }
+  ];
+  const params = {
+    segments: 4, tension: 0.5, roughness: 0, closed: true,
+    scatter: { assetId: "pine_green", seed: "western-wood", density: 0.6, spacing: 30 }
+  };
+  const a = api.atlasScatterStamps_(area, params);
+  const b = api.atlasScatterStamps_(area, params);
+  log("a scatter feature re-derives its arrangement exactly from the stored seed",
+    a.length > 0 && JSON.stringify(a) === JSON.stringify(b));
+
+  log("scattered stamps carry the brush asset (the feature never stores generated positions)",
+    a.every(function (p) { return p.assetId === "pine_green" && p.at && p.scale > 0; }) &&
+    !("coordinates" in params.scatter));
+
+  const reseeded = api.atlasScatterStamps_(area, Object.assign({}, params, {
+    scatter: Object.assign({}, params.scatter, { seed: "eastern-pines" })
+  }));
+  log("a different seed scatters differently (the seed is the arrangement)",
+    JSON.stringify(reseeded) !== JSON.stringify(a));
+}
+
+// ---- uploads join the bundled registry shape (spec 7.1) ----
+{
+  api.atlasRegisterUserAssets_([
+    { id: 7, name: "My tower", category: "uploads", w: 60, h: 90, source_url: "https://x.test/tower.svg" }
+  ]);
+  const up = api.atlasAssetById_(7);
+  const bundled = api.atlasAssetById_("pine_green") || api.atlasAssetById_(Object.keys(api.ATLAS_ASSETS)[0]);
+  log("uploaded assets resolve through the same lookup as bundled ones",
+    up && up.w === 60 && up.h === 90 && api.atlasAssetSrc_(up) === "https://x.test/tower.svg" &&
+    !!bundled && api.atlasAssetSrc_(bundled).indexOf("data:image/svg+xml") === 0);
 }
 
 console.log("\n== scatter brush (spec 7.2: persistent seed) ==");

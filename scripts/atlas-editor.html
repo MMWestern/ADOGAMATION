@@ -11,7 +11,8 @@
     // ============================================================
 
     var atlasEditor = {
-      tool: "select",            // select | landmass | freehand | lake | region | road | river
+      tool: "select",            // select | landmass | freehand | lake | region | road | river | stamp | scatter
+      asset: null,               // armed library asset {assetId, src, w, h} for stamp/scatter
       drawing: [],               // in-progress control points (Atlas {x,y})
       selectedFeatureId: null,
       drag: null,                // { featureId, index } while dragging a handle
@@ -64,12 +65,14 @@
         var at = atlasFromLeaflet(ev.latlng);
         if (atlasEditor.tool === "select") {
           atlasEditorSelectAt_(at);
+        } else if (atlasEditor.tool === "stamp") {
+          atlasEditorCommitStamp_(at);
         } else if (atlasEditor.tool !== "freehand") {
           atlasEditorPushPoint_(at);
         }
       });
       map.on("dblclick", function () {
-        if (atlasEditor.tool !== "select" && atlasEditor.tool !== "freehand") {
+        if (atlasEditor.tool !== "select" && atlasEditor.tool !== "freehand" && atlasEditor.tool !== "stamp") {
           atlasEditorCommitDrawing_();
         }
       });
@@ -169,7 +172,7 @@
     }
 
     function atlasEditorIsRingType_(t) {
-      return t === "landmass" || t === "lake" || t === "region" || t === "field";
+      return t === "landmass" || t === "lake" || t === "region" || t === "field" || t === "scatter";
     }
 
     function atlasEditorHitTest_(at) {
@@ -307,7 +310,10 @@
     // ---- drawing: rings (landmass/lake/region) and paths (road/river) ----
 
     function atlasEditorNextName_(featureType) {
-      var labels = { landmass: "Landmass", lake: "Lake", region: "Region", field: "Region", road: "Road", river: "River" };
+      var labels = {
+        landmass: "Landmass", lake: "Lake", region: "Region", field: "Region",
+        road: "Road", river: "River", asset: "Stamp", scatter: "Scatter"
+      };
       var n = (atlasWorkspace.features || []).filter(function (f) {
         return f.feature_type === featureType;
       }).length + 1;
@@ -317,9 +323,86 @@
     // Enter/double-click commit: routes by tool kind.
     function atlasEditorCommitDrawing_() {
       var tool = atlasEditor.tool;
-      if (tool === "select" || tool === "freehand") return;
+      if (tool === "select" || tool === "freehand" || tool === "stamp") return;
       if (tool === "road" || tool === "river") atlasEditorCommitPath_(tool);
+      else if (tool === "scatter") atlasEditorCommitScatter_();
       else atlasEditorCommitRing_(tool, "click");
+    }
+
+    // ---- stamping (spec 6.5: one source asset, many placements) ----
+    //
+    // A stamp stores only its asset reference + placement params -
+    // the artwork source is reused, never copied into the feature.
+
+    function atlasEditorCommitStamp_(at) {
+      var a = atlasEditor.asset;
+      if (!a) {
+        if (typeof atlasSetStatus_ === "function") atlasSetStatus_("Pick an asset in the library first.");
+        return;
+      }
+      atlasEditorSaveNew_({
+        feature_type: "asset",
+        geometry: {
+          schemaVersion: 1,
+          type: "Point",
+          coordinates: [[at.x, at.y]],
+          params: {
+            assetId: a.assetId || null,
+            src: a.src || null,
+            w: a.w,
+            h: a.h,
+            scale: 1,
+            rotation: 0
+          }
+        }
+      });
+    }
+
+    // ---- scatter brush (spec 7.2: persistent seed) ----
+    //
+    // The feature stores the AREA (ring) + brush params - asset,
+    // seed, density, spacing, size/rotation variation. The
+    // arrangement re-derives on paint and reproduces exactly from the
+    // stored seed after reload.
+
+    function atlasEditorCommitScatter_() {
+      var a = atlasEditor.asset;
+      if (!a) {
+        if (typeof atlasSetStatus_ === "function") atlasSetStatus_("Pick an asset in the library first.");
+        return;
+      }
+      var pts = atlasEditor.drawing.slice();
+      if (pts.length < 3) {
+        atlasEditorCancelDrawing_();
+        return;
+      }
+      atlasEditorCancelDrawing_();
+      atlasEditorSaveNew_({
+        feature_type: "scatter",
+        geometry: {
+          schemaVersion: 1,
+          type: "Polygon",
+          coordinates: pts.map(function (p) { return [p.x, p.y]; }),
+          params: {
+            segments: 8,
+            tension: 0.5,
+            roughness: 0,
+            closed: true,
+            scatter: {
+              assetId: a.assetId || null,
+              src: a.src || null,
+              w: a.w,
+              h: a.h,
+              seed: Math.floor(Math.random() * 1000000),
+              density: 0.5,
+              spacing: 26,
+              minScale: 0.7,
+              maxScale: 1.3,
+              rotationVariation: 6
+            }
+          }
+        }
+      });
     }
 
     function atlasEditorCommitRing_(featureType, mode) {
@@ -521,7 +604,8 @@
           // Single-key tool shortcuts (the letters the toolbar titles advertise).
           var toolKeys = {
             v: "select", l: "landmass", f: "freehand",
-            k: "lake", g: "region", d: "road", w: "river"
+            k: "lake", g: "region", d: "road", w: "river",
+            s: "stamp", b: "scatter"
           };
           var tool = toolKeys[ev.key.toLowerCase()];
           if (tool) {

@@ -224,12 +224,24 @@
             entry.group.addLayer(atlasRiverGroup(map, coords,
               Object.assign({}, preset.river, style, { shape: g.params || {} })));
             break;
-          case "asset":
+          case "asset": {
+            var ap = g.params || {};
             entry.stamps.push({
-              assetId: g.assetId || style.assetId,
+              assetId: ap.assetId || g.assetId || style.assetId,
+              src: ap.src || g.src || null,
+              w: ap.w != null ? ap.w : g.w,
+              h: ap.h != null ? ap.h : g.h,
               at: coords[0] || { x: 0, y: 0 },
-              scale: g.scale != null ? Number(g.scale) : 1,
-              rotation: g.rotation != null ? Number(g.rotation) : 0
+              scale: ap.scale != null ? Number(ap.scale) : (g.scale != null ? Number(g.scale) : 1),
+              rotation: ap.rotation != null ? Number(ap.rotation) : (g.rotation != null ? Number(g.rotation) : 0)
+            });
+            break;
+          }
+          case "scatter":
+            // The feature stores ring + brush params; the arrangement
+            // re-derives per persistent seed (spec 7.2).
+            atlasScatterStamps_(coords, g.params || {}).forEach(function (p) {
+              entry.stamps.push(p);
             });
             break;
           case "label":

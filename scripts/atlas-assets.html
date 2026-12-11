@@ -328,6 +328,39 @@
       });
     }
 
+    // ---- user uploads (spec 7.1: the SAME registry shape) ----
+    //
+    // Upload rows join the registry at load time; the renderer never
+    // cares where an asset came from. An upload entry carries a `src`
+    // (public Storage URL) instead of inline SVG, and its id is the
+    // atlas_assets row id.
+    var atlasUserAssets = {};
+
+    function atlasRegisterUserAssets_(rows) {
+      atlasUserAssets = {};
+      (rows || []).forEach(function (r) {
+        atlasUserAssets[String(r.id)] = {
+          name: r.name,
+          category: r.category || "uploads",
+          w: Number(r.w) || 24,
+          h: Number(r.h) || 24,
+          src: r.source_url,
+          pack: r.pack || "uploads"
+        };
+      });
+    }
+
+    // One lookup for bundled + uploaded (spec 6.5: ONE source file
+    // reused across every placement instance).
+    function atlasAssetById_(id) {
+      return ATLAS_ASSETS[id] || atlasUserAssets[String(id)] || null;
+    }
+
+    function atlasAssetSrc_(asset) {
+      if (!asset) return "";
+      return asset.src ? asset.src : atlasAssetDataUri_(asset);
+    }
+
     // ---- seamless terrain textures (spec 7.3) ----
     //
     // SVG <pattern> definitions in objectBoundingBox units: the tile

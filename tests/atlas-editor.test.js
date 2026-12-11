@@ -183,6 +183,38 @@ function sourcePins() {
     /map\.on\("dblclick", function \(\) \{[\s\S]*?atlasEditorCommitDrawing_\(\);/.test(editorSrc) &&
     /function atlasEditorPushPoint_\(at\)/.test(editorSrc));
 
+  log("stamps store placement params only - the artwork source is never copied (spec 6.5)",
+    /function atlasEditorCommitStamp_\(at\)/.test(editorSrc) &&
+    /feature_type: "asset"/.test(editorSrc) &&
+    /type: "Point"/.test(editorSrc) &&
+    /assetId: a\.assetId \|\| null,[\s\S]*?src: a\.src \|\| null,[\s\S]*?scale: 1,[\s\S]*?rotation: 0/.test(editorSrc));
+
+  log("scatter features store ring + brush params with a persistent seed (spec 7.2)",
+    /function atlasEditorCommitScatter_\(\)/.test(editorSrc) &&
+    /feature_type: "scatter"/.test(editorSrc) &&
+    /scatter: \{[\s\S]*?seed: Math\.floor\(Math\.random\(\) \* 1000000\),[\s\S]*?density: 0\.5,[\s\S]*?spacing: 26,/.test(editorSrc));
+
+  log("scatter areas are rings in derivation, hit tests and selection",
+    /t === "scatter"/.test(editorSrc) &&
+    /atlasScatterStamps_\(coords, g\.params \|\| \{\}\)/.test(canvasSrc));
+
+  log("the inspector exposes stamp placement and brush controls with reseed",
+    /id="atlasFeatureScale"/.test(workspaceSrc) &&
+    /id="atlasBrushSeed"/.test(workspaceSrc) &&
+    /id="atlasBrushReseed"/.test(workspaceSrc) &&
+    /sc\.seed = Number\(host\.querySelector\("#atlasBrushSeed"\)\.value\)/.test(workspaceSrc));
+
+  log("the library offers categories, search, arming and upload (spec 7.1)",
+    /function renderAtlasAssetSection_\(\)/.test(workspaceSrc) &&
+    /id="atlasAssetSearch"/.test(workspaceSrc) &&
+    /id="atlasAssetCategory"/.test(workspaceSrc) &&
+    /atlasEditor\.asset = \{/.test(workspaceSrc) &&
+    /function atlasUploadAsset_\(file, dataUrl\)/.test(workspaceSrc));
+
+  log("uploading measures the intrinsic size (SVG viewBox, images naturally)",
+    /viewBox\\s\*=\\s\*\['"\]/.test(workspaceSrc) &&
+    /img\.naturalWidth \|\| 24/.test(workspaceSrc));
+
   log("the toolbar exposes the tools and history buttons the workspace needs",
     /id="atlasToolSelect"/.test(indexSrc) &&
     /id="atlasToolLandmass"/.test(indexSrc) &&
@@ -190,13 +222,16 @@ function sourcePins() {
     /id="atlasToolRegion"/.test(indexSrc) &&
     /id="atlasToolRoad"/.test(indexSrc) &&
     /id="atlasToolRiver"/.test(indexSrc) &&
+    /id="atlasToolStamp"/.test(indexSrc) &&
+    /id="atlasToolScatter"/.test(indexSrc) &&
     /id="atlasUndoBtn"/.test(indexSrc) &&
     /function atlasRefreshToolButtons_\(\)/.test(workspaceSrc) &&
     /function atlasRefreshHistoryButtons_\(\)/.test(workspaceSrc));
 
   log("the tool single-key shortcuts are real (the toolbar titles advertise them)",
     /v: "select", l: "landmass", f: "freehand"/.test(editorSrc) &&
-    /k: "lake", g: "region", d: "road", w: "river"/.test(editorSrc));
+    /k: "lake", g: "region", d: "road", w: "river",/.test(editorSrc) &&
+    /s: "stamp", b: "scatter"/.test(editorSrc));
 
   log("the history and editor modules load before the workspace",
     clientSrc.indexOf("include('scripts/atlas-history')") < clientSrc.indexOf("include('scripts/atlas-editor')") &&

@@ -426,3 +426,60 @@
         return Promise.resolve(JSON.stringify({ ok: false, error: String(e && e.message || e) }));
       }
     });
+
+    // ---- asset library (spec 7.1: uploads join the BUNDLED
+    // registry shape - one source file per row, reused across every
+    // placement instance; searchable metadata lives on the row) ----
+
+    _sbDefine('listAtlasAssets', function (seriesId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      return sbClient.from('atlas_assets')
+        .select('*')
+        .eq('series_id', Number(seriesId) || 0)
+        .is('deleted_at', null)
+        .order('name', { ascending: true })
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, assets: res.data || [] });
+        });
+    });
+
+    // Upload a source file to Storage AND register it. All-or-nothing:
+    // if the row cannot be written, the uploaded file is removed
+    // again - no storage orphan survives a failed registration.
+    _sbDefine('uploadAtlasAsset', function (seriesId, fileName, mimeType, dataUrl, name, category, w, h) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      try {
+        var blob = _dataUrlToBlob(dataUrl, mimeType);
+        var leaf = _sanitizeStorageName(String(fileName || 'asset').replace(/\.[^.]+$/, '')) || 'asset';
+        var ext = String(mimeType || '').indexOf('svg') !== -1 ? 'svg' : 'png';
+        var path = 'assets/' + Date.now() + '-' + Math.random().toString(36).slice(2, 10) + '-' + leaf + '.' + ext;
+        return sbClient.storage.from('atlas-assets').upload(path, blob, {
+          contentType: String(mimeType || 'image/png').trim() || 'image/png',
+          upsert: false
+        }).then(function (res) {
+          if (res.error) throw res.error;
+          var pub = sbClient.storage.from('atlas-assets').getPublicUrl(path);
+          var url = pub && pub.data ? pub.data.publicUrl : '';
+          return sbClient.from('atlas_assets').insert({
+            series_id: Number(seriesId) || 0,
+            name: String(name || leaf),
+            category: String(category || 'uploads'),
+            w: Number(w) || 24,
+            h: Number(h) || 24,
+            source_url: url,
+            storage_path: path
+          }).select().single().then(function (ins) {
+            if (ins.error) throw ins.error;
+            return JSON.stringify({ ok: true, asset: ins.data });
+          }).catch(function (err) {
+            // Roll back the leg that landed - the file goes too.
+            return sbClient.storage.from('atlas-assets').remove([path]).then(function () {
+              return JSON.stringify({ ok: false, error: String(err && err.message || err) });
+            });
+          });
+        });
+      } catch (e) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: String(e && e.message || e) }));
+      }
+    });
