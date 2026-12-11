@@ -45,6 +45,25 @@
       return out;
     }
 
+    // control points -> smoothed OPEN path (roads, rivers). The drawn
+    // curve passes THROUGH every control point and is never closed -
+    // same pure-derivation contract as the coastline: the stored
+    // control points stay the editable source forever.
+    function atlasLineDerived(controlPoints, params) {
+      params = params || {};
+      var smoothed = atlasSmoothPath(controlPoints, {
+        segments: params.segments || 8,
+        tension: params.tension,
+        closed: false
+      });
+      var roughness = Number(params.roughness) || 0;
+      if (!roughness) return smoothed;
+      return atlasRoughenPath(smoothed, roughness, params.seed != null ? params.seed : 0, {
+        levels: params.levels != null ? params.levels : 3,
+        closed: false
+      });
+    }
+
     // ---- panes and textures ----
 
     // Stacked panes (an After Effects-style order, spec 8): water halo
@@ -217,10 +236,14 @@
     }
 
     // ---- roads (spec 6.4; A.4's cased, winding look) ----
+    //
+    // coords are the stored CONTROL points; opts.shape (derivation
+    // params) turns them into the drawn curve. Without shape the raw
+    // points are stroked (prototype compatibility).
 
     function atlasRoadGroup(map, coords, opts) {
       opts = opts || {};
-      var latlngs = coords.map(atlasToLeaflet);
+      var latlngs = (opts.shape ? atlasLineDerived(coords, opts.shape) : coords).map(atlasToLeaflet);
       var group = L.layerGroup();
       var casing = L.polyline(latlngs, {
         color: opts.casingColor || "#6b4a2f",
@@ -250,7 +273,7 @@
 
     function atlasRiverGroup(map, coords, opts) {
       opts = opts || {};
-      var latlngs = coords.map(atlasToLeaflet);
+      var latlngs = (opts.shape ? atlasLineDerived(coords, opts.shape) : coords).map(atlasToLeaflet);
       var group = L.layerGroup();
       var edge = L.polyline(latlngs, {
         color: opts.edgeColor || "#5b8494",
@@ -273,6 +296,43 @@
       var weight = opts.weight || 7;
       atlasWorldStroke_(map, edge, weight + 2);
       atlasWorldStroke_(map, fill, weight);
+      return group;
+    }
+
+    // ---- regions (plan: "Region tool - separate geometries") ----
+    //
+    // A region is a territory wash painted OVER the land with a
+    // dashed boundary - the land texture shows through, so it never
+    // hides the painting underneath. The boundary is a drawn stroke
+    // in map units (never a clip) and the ring derives from stored
+    // control points like every other shape.
+
+    function atlasRegionGroup(map, feature) {
+      feature = feature || {};
+      var style = feature.style || {};
+      var derived = atlasCoastlineDerived(feature.controlPoints, feature.shape || {});
+      var ring = derived.map(atlasToLeaflet);
+      var group = L.layerGroup();
+      L.polygon(ring, {
+        stroke: false,
+        fillColor: style.wash || "#c8a24b",
+        fillOpacity: style.washOpacity != null ? Number(style.washOpacity) : 0.14,
+        interactive: false,
+        pmIgnore: true,
+        noClip: true
+      }).addTo(group);
+      var boundary = L.polyline(ring, {
+        pane: "atlasShore",
+        color: style.boundary || "#8a6a45",
+        opacity: 0.85,
+        lineCap: "round",
+        lineJoin: "round",
+        interactive: false,
+        pmIgnore: true,
+        noClip: true
+      }).addTo(group);
+      atlasWorldStroke_(map, boundary, style.boundaryWidth || 1.3, style.boundaryDash || "9 6");
+      group.atlasDerived = derived;
       return group;
     }
 
@@ -303,6 +363,10 @@
           coast: "#8a6a45", coastWidth: 1.2,
           halo: [], haloWidths: [], haloOpacities: []
         },
+        region: {
+          wash: "#c8a24b", washOpacity: 0.14,
+          boundary: "#8a6a45", boundaryWidth: 1.3, boundaryDash: "9 6"
+        },
         river: { color: "#7fa3b2", edgeColor: "#5b8494", weight: 7 },
         road: { color: "#d9b98a", casingColor: "#6b4a2f", weight: 6 },
         assetFilter: "",
@@ -326,6 +390,10 @@
           texture: "field", textureColor: "#d3bd85",
           coast: "#6b4a2f", coastWidth: 1,
           halo: [], haloWidths: [], haloOpacities: []
+        },
+        region: {
+          wash: "#8a6a45", washOpacity: 0.12,
+          boundary: "#5f4326", boundaryWidth: 1.6, boundaryDash: "10 6"
         },
         river: { color: "#cdb588", edgeColor: "#5f4326", weight: 6 },
         road: { color: "#8a6a45", casingColor: "#5f4326", weight: 2, dashArray: "6 4" },

@@ -16,6 +16,7 @@ const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8").replace(/\r\n/g,
 const historySrc = read("scripts/atlas-history.html");
 const editorSrc = read("scripts/atlas-editor.html");
 const workspaceSrc = read("scripts/atlas-workspace.html");
+const canvasSrc = read("scripts/atlas-canvas.html");
 const crudSrc = read("scripts/supabase-atlas.html");
 const clientSrc = read("Client.html");
 const indexSrc = read("Index.html");
@@ -120,19 +121,21 @@ function sourcePins() {
     /f\.geometry\.coordinates\[atlasEditor\.drag\.index\] = \[at\.x, at\.y\]/.test(editorSrc) &&
     /function atlasEditorDrawnPoints_\(f\)[\s\S]*?atlasCoastlineDerived\(coords, g\.params \|\| \{\}\)/.test(editorSrc));
 
-  log("landmass commits store control points + derivation params, never derived geometry",
-    /function atlasEditorCommitLandmass_\(mode\)/.test(editorSrc) &&
+  log("ring and path commits store control points + derivation params, never derived geometry",
+    /function atlasEditorCommitRing_\(featureType, mode\)/.test(editorSrc) &&
+    /function atlasEditorCommitPath_\(featureType\)/.test(editorSrc) &&
     /schemaVersion: 1/.test(editorSrc) &&
     /coordinates: pts\.map\(function \(p\) \{ return \[p\.x, p\.y\]; \}\)/.test(editorSrc) &&
-    /params: params/.test(editorSrc));
+    /params: params/.test(editorSrc) &&
+    /params: \{ segments: 8, tension: 0\.5, roughness: 0, closed: false \}/.test(editorSrc));
 
   log("freehand drawing is the Pro-gap alternative (pointer trail -> simplified polygon)",
     /atlasEditor\.tool === "freehand"/.test(editorSrc) &&
     /map\.dragging\.disable\(\)/.test(editorSrc) &&
-    /atlasEditorCommitLandmass_\("freehand"\)/.test(editorSrc));
+    /atlasEditorCommitRing_\("landmass", "freehand"\)/.test(editorSrc));
 
   log("every mutation is a {before, after} history record with featureId",
-    /atlasHistoryPush_\(\{\s*label: "Draw landmass",[\s\S]*?before: null,[\s\S]*?after:/.test(editorSrc) &&
+    /atlasHistoryPush_\(\{\s*label: "Draw " \+ row\.feature_type,[\s\S]*?before: null,[\s\S]*?after:/.test(editorSrc) &&
     /label: "Delete feature",[\s\S]*?before: JSON\.parse\(JSON\.stringify\(f\)\),[\s\S]*?after: null/.test(editorSrc) &&
     /label: "Move vertex"/.test(editorSrc));
 
@@ -147,12 +150,53 @@ function sourcePins() {
     /key\.toLowerCase\(\) === "z"/.test(editorSrc) &&
     /key\.toLowerCase\(\) === "y"/.test(editorSrc));
 
+  log("length is measured along the ACTUAL derived path, never endpoint-to-endpoint",
+    /function atlasMeasureFeature_\(f\)/.test(editorSrc) &&
+    /atlasPathLength\(atlasEditorDrawnPoints_\(f\), cal\.scale\)/.test(editorSrc) &&
+    /atlasLineDerived\(coords, g\.params \|\| \{\}\)/.test(editorSrc));
+
+  log("schematic maps never invent distances (explicit only, spec 5.2)",
+    /if \(!cal\.scale\) return null;/.test(editorSrc) &&
+    /if \(f\.feature_type !== "road" && f\.feature_type !== "river"\) return null;/.test(editorSrc));
+
+  log("vertex drags re-measure before snapshotting the AFTER state",
+    /atlasEditorRefreshMeasure_\(f\);[\s\S]{0,80}var after = JSON\.parse\(JSON\.stringify\(f\)\)/.test(editorSrc) &&
+    /function atlasEditorRefreshMeasure_\(f\)[\s\S]*?f\.distance_units = atlasMeasureFeature_\(f\)/.test(editorSrc));
+
+  log("inspector edits re-measure and display live measurements",
+    /atlasEditorRefreshMeasure_\(f\);[\s\S]{0,120}saveAtlasFeature/.test(workspaceSrc) &&
+    /var measured = typeof atlasMeasureFeature_ === "function" \? atlasMeasureFeature_\(f\) : null;/.test(workspaceSrc));
+
+  log("lakes and regions are rings everywhere (derivation, hit tests, inspector)",
+    /atlasEditorIsRingType_\(f\.feature_type\)/.test(editorSrc) &&
+    /t === "region"/.test(editorSrc) &&
+    /atlasEditorIsRingType_\(f\.feature_type\)/.test(workspaceSrc) &&
+    /case "region":/.test(canvasSrc) &&
+    /atlasRegionGroup\(map/.test(canvasSrc));
+
+  log("roads and rivers paint their derived curve (control points -> smooth path)",
+    /case "road":[\s\S]*?atlasRoadGroup\(map, coords,[\s\S]*?shape: g\.params \|\| \{\}/.test(canvasSrc) &&
+    /case "river":[\s\S]*?atlasRiverGroup\(map, coords,[\s\S]*?shape: g\.params \|\| \{\}/.test(canvasSrc));
+
+  log("a double click commits through one dispatcher for every drawing tool",
+    /function atlasEditorCommitDrawing_\(\)/.test(editorSrc) &&
+    /map\.on\("dblclick", function \(\) \{[\s\S]*?atlasEditorCommitDrawing_\(\);/.test(editorSrc) &&
+    /function atlasEditorPushPoint_\(at\)/.test(editorSrc));
+
   log("the toolbar exposes the tools and history buttons the workspace needs",
     /id="atlasToolSelect"/.test(indexSrc) &&
     /id="atlasToolLandmass"/.test(indexSrc) &&
+    /id="atlasToolLake"/.test(indexSrc) &&
+    /id="atlasToolRegion"/.test(indexSrc) &&
+    /id="atlasToolRoad"/.test(indexSrc) &&
+    /id="atlasToolRiver"/.test(indexSrc) &&
     /id="atlasUndoBtn"/.test(indexSrc) &&
     /function atlasRefreshToolButtons_\(\)/.test(workspaceSrc) &&
     /function atlasRefreshHistoryButtons_\(\)/.test(workspaceSrc));
+
+  log("the tool single-key shortcuts are real (the toolbar titles advertise them)",
+    /v: "select", l: "landmass", f: "freehand"/.test(editorSrc) &&
+    /k: "lake", g: "region", d: "road", w: "river"/.test(editorSrc));
 
   log("the history and editor modules load before the workspace",
     clientSrc.indexOf("include('scripts/atlas-history')") < clientSrc.indexOf("include('scripts/atlas-editor')") &&

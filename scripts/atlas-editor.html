@@ -11,7 +11,7 @@
     // ============================================================
 
     var atlasEditor = {
-      tool: "select",            // select | landmass | freehand
+      tool: "select",            // select | landmass | freehand | lake | region | road | river
       drawing: [],               // in-progress control points (Atlas {x,y})
       selectedFeatureId: null,
       drag: null,                // { featureId, index } while dragging a handle
@@ -41,6 +41,16 @@
       if (atlasEditor.previewLayer) atlasEditor.previewLayer.clearLayers();
     }
 
+    // Click placement for every drawing tool. A double click fires
+    // two clicks at the same spot before it commits - the tolerance
+    // drops the duplicate so no tool plants a doubled control point.
+    function atlasEditorPushPoint_(at) {
+      var last = atlasEditor.drawing[atlasEditor.drawing.length - 1];
+      if (last && atlasDistance(last, at, 1) <= 2) return;
+      atlasEditor.drawing.push(at);
+      atlasEditorRenderPreview_();
+    }
+
     // ---- attach to the mounted map ----
 
     function atlasEditorAttach_(map) {
@@ -54,13 +64,14 @@
         var at = atlasFromLeaflet(ev.latlng);
         if (atlasEditor.tool === "select") {
           atlasEditorSelectAt_(at);
-        } else if (atlasEditor.tool === "landmass") {
-          atlasEditor.drawing.push(at);
-          atlasEditorRenderPreview_();
+        } else if (atlasEditor.tool !== "freehand") {
+          atlasEditorPushPoint_(at);
         }
       });
       map.on("dblclick", function () {
-        if (atlasEditor.tool === "landmass") atlasEditorCommitLandmass_("click");
+        if (atlasEditor.tool !== "select" && atlasEditor.tool !== "freehand") {
+          atlasEditorCommitDrawing_();
+        }
       });
       map.on("mousedown", function (ev) {
         var at = atlasFromLeaflet(ev.latlng);
@@ -101,11 +112,12 @@
         atlasEditor.drag = null;
         map.dragging.enable();
         if (wasFreehand) {
-          atlasEditorCommitLandmass_("freehand");
+          atlasEditorCommitRing_("landmass", "freehand");
           return;
         }
         var f = atlasEditorFeatureById_(drag.featureId);
         if (f && drag.before) {
+          atlasEditorRefreshMeasure_(f);
           var after = JSON.parse(JSON.stringify(f));
           atlasHistoryPush_({
             label: "Move vertex",
@@ -147,10 +159,17 @@
       var coords = (g.coordinates || []).map(function (p) {
         return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
       });
-      if (f.feature_type === "landmass" || f.feature_type === "lake" || f.feature_type === "field") {
+      if (atlasEditorIsRingType_(f.feature_type)) {
         return atlasCoastlineDerived(coords, g.params || {});
       }
+      if (f.feature_type === "road" || f.feature_type === "river") {
+        return atlasLineDerived(coords, g.params || {});
+      }
       return coords;
+    }
+
+    function atlasEditorIsRingType_(t) {
+      return t === "landmass" || t === "lake" || t === "region" || t === "field";
     }
 
     function atlasEditorHitTest_(at) {
@@ -262,15 +281,136 @@
       return null;
     }
 
-    // ---- drawing: landmass (click polygon + freehand) ----
+    // ---- auto length (plan: roads/paths "auto length") ----
+    //
+    // Physical length along the ACTUAL derived path - spec 5.4: the
+    // distance follows the road as drawn, never the endpoints. A
+    // schematic map has no scale (its distances are explicit, never
+    // inferred from position), so nothing is invented there.
+
+    function atlasMeasureFeature_(f) {
+      if (f.feature_type !== "road" && f.feature_type !== "river") return null;
+      var cal = atlasCalibrationOf(atlasCanvas.record);
+      if (!cal.scale) return null;
+      return atlasPathLength(atlasEditorDrawnPoints_(f), cal.scale);
+    }
+
+    // Re-measure before every save so a moved vertex or a changed
+    // derivation param always stores a length that matches the paint.
+    function atlasEditorRefreshMeasure_(f) {
+      if (f.feature_type === "road" || f.feature_type === "river") {
+        f.distance_units = atlasMeasureFeature_(f);
+      }
+      return f;
+    }
+
+    // ---- drawing: rings (landmass/lake/region) and paths (road/river) ----
+
+    function atlasEditorNextName_(featureType) {
+      var labels = { landmass: "Landmass", lake: "Lake", region: "Region", field: "Region", road: "Road", river: "River" };
+      var n = (atlasWorkspace.features || []).filter(function (f) {
+        return f.feature_type === featureType;
+      }).length + 1;
+      return (labels[featureType] || "Feature") + " " + n;
+    }
+
+    // Enter/double-click commit: routes by tool kind.
+    function atlasEditorCommitDrawing_() {
+      var tool = atlasEditor.tool;
+      if (tool === "select" || tool === "freehand") return;
+      if (tool === "road" || tool === "river") atlasEditorCommitPath_(tool);
+      else atlasEditorCommitRing_(tool, "click");
+    }
+
+    function atlasEditorCommitRing_(featureType, mode) {
+      var pts = atlasEditor.drawing.slice();
+      if (pts.length < 3) {
+        atlasEditorCancelDrawing_();
+        return;
+      }
+      atlasEditorCancelDrawing_();
+      var params = mode === "freehand"
+        ? { segments: 3, tension: 0.5, roughness: 0, closed: true }
+        : { segments: 8, tension: 0.5, roughness: 0, closed: true };
+      atlasEditorSaveNew_({
+        feature_type: featureType,
+        geometry: {
+          schemaVersion: 1,
+          type: "Polygon",
+          coordinates: pts.map(function (p) { return [p.x, p.y]; }),
+          params: params
+        }
+      });
+    }
+
+    function atlasEditorCommitPath_(featureType) {
+      var pts = atlasEditor.drawing.slice();
+      if (pts.length < 2) {
+        atlasEditorCancelDrawing_();
+        return;
+      }
+      atlasEditorCancelDrawing_();
+      atlasEditorSaveNew_({
+        feature_type: featureType,
+        geometry: {
+          schemaVersion: 1,
+          type: "LineString",
+          coordinates: pts.map(function (p) { return [p.x, p.y]; }),
+          params: { segments: 8, tension: 0.5, roughness: 0, closed: false }
+        }
+      });
+    }
+
+    // Shared commit: a fresh row (control points + derivation params
+    // only), measured, saved revision-checked, then recorded as a
+    // {before: null, after} history record.
+    function atlasEditorSaveNew_(draft) {
+      var row = {
+        map_id: atlasCanvas.record.id,
+        layer_id: atlasWorkspace.selectedLayerId || null,
+        feature_type: draft.feature_type,
+        name: atlasEditorNextName_(draft.feature_type),
+        geometry: draft.geometry,
+        style: {},
+        sort_order: (atlasWorkspace.features || []).length
+      };
+      atlasEditorRefreshMeasure_(row);
+      atlasCall_("saveAtlasFeature", [JSON.stringify(row)]).then(function (res) {
+        atlasWorkspace.features.push(res.feature);
+        atlasHistoryPush_({
+          label: "Draw " + row.feature_type,
+          featureId: res.feature.id,
+          before: null,
+          after: JSON.parse(JSON.stringify(res.feature))
+        });
+        atlasPaintFeatures_(atlasWorkspace.features);
+        atlasEditorSelectFeature_(res.feature.id);
+      }).catch(function (err) {
+        if (typeof atlasSetStatus_ === "function") {
+          atlasSetStatus_("Could not save the " + row.feature_type + ": " + ((err && err.message) || err));
+        }
+      });
+    }
 
     function atlasEditorRenderPreview_() {
       var map = atlasCanvas.map;
       if (!map || !atlasEditor.previewLayer) return;
       atlasEditor.previewLayer.clearLayers();
       if (atlasEditor.drawing.length) {
-        var latlngs = atlasEditor.drawing.map(atlasToLeaflet);
-        if (atlasEditor.drawing.length > 1) {
+        var tool = atlasEditor.tool;
+        var isLine = tool === "road" || tool === "river";
+        var pts = atlasEditor.drawing;
+        // Show the DERIVED curve (what committing will paint) as soon
+        // as it exists; freehand previews the raw trail instead - it
+        // is a trail until the mouse button comes up.
+        var derived = null;
+        if (tool !== "freehand" && pts.length >= (isLine ? 2 : 3)) {
+          derived = isLine
+            ? atlasLineDerived(pts, { segments: 8, tension: 0.5, closed: false })
+            : atlasCoastlineDerived(pts, { segments: 8, tension: 0.5, closed: true });
+        }
+        var latlngs = (derived || pts).map(atlasToLeaflet);
+        if (latlngs.length > 1) {
           var line = L.polyline(latlngs, {
             color: "#1d4ed8",
             opacity: 0.9,
@@ -280,7 +420,7 @@
           }).addTo(atlasEditor.previewLayer);
           atlasWorldStroke_(map, line, 1.4);
         }
-        atlasEditor.drawing.forEach(function (p) {
+        pts.forEach(function (p) {
           L.circleMarker(atlasToLeaflet(p), {
             radius: 3,
             color: "#1d4ed8",
@@ -292,47 +432,6 @@
           }).addTo(atlasEditor.previewLayer);
         });
       }
-    }
-
-    function atlasEditorCommitLandmass_(mode) {
-      var pts = atlasEditor.drawing.slice();
-      if (pts.length < 3) {
-        atlasEditorCancelDrawing_();
-        return;
-      }
-      atlasEditorCancelDrawing_();
-      var params = mode === "freehand"
-        ? { segments: 3, tension: 0.5, roughness: 0, closed: true }
-        : { segments: 8, tension: 0.5, roughness: 0, closed: true };
-      var row = {
-        map_id: atlasCanvas.record.id,
-        layer_id: atlasWorkspace.selectedLayerId || null,
-        feature_type: "landmass",
-        name: "Landmass " + ((atlasWorkspace.features || []).length + 1),
-        geometry: {
-          schemaVersion: 1,
-          type: "Polygon",
-          coordinates: pts.map(function (p) { return [p.x, p.y]; }),
-          params: params
-        },
-        style: {},
-        sort_order: (atlasWorkspace.features || []).length
-      };
-      atlasCall_("saveAtlasFeature", [JSON.stringify(row)]).then(function (res) {
-        atlasWorkspace.features.push(res.feature);
-        atlasHistoryPush_({
-          label: "Draw landmass",
-          featureId: res.feature.id,
-          before: null,
-          after: JSON.parse(JSON.stringify(res.feature))
-        });
-        atlasPaintFeatures_(atlasWorkspace.features);
-        atlasEditorSelectFeature_(res.feature.id);
-      }).catch(function (err) {
-        if (typeof atlasSetStatus_ === "function") {
-          atlasSetStatus_("Could not save the landmass: " + ((err && err.message) || err));
-        }
-      });
     }
 
     // ---- delete (soft, history-recorded) ----
@@ -405,7 +504,7 @@
           atlasEditorCancelDrawing_();
           atlasEditorSelectFeature_(null);
         } else if (ev.key === "Enter") {
-          if (atlasEditor.drawing.length >= 3) atlasEditorCommitLandmass_(atlasEditor.tool);
+          atlasEditorCommitDrawing_();
         } else if (ev.key === "Delete" || ev.key === "Backspace") {
           if (atlasEditor.selectedFeatureId) {
             ev.preventDefault();
@@ -418,6 +517,17 @@
         } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "y") {
           ev.preventDefault();
           atlasRedo_();
+        } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          // Single-key tool shortcuts (the letters the toolbar titles advertise).
+          var toolKeys = {
+            v: "select", l: "landmass", f: "freehand",
+            k: "lake", g: "region", d: "road", w: "river"
+          };
+          var tool = toolKeys[ev.key.toLowerCase()];
+          if (tool) {
+            ev.preventDefault();
+            atlasEditorSetTool_(tool);
+          }
         }
       });
     }

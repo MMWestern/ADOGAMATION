@@ -27,7 +27,8 @@ function log(name, ok, detail) {
 const api = new Function(
   "var L = { layerGroup: function () { return { addTo: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
-  "\nreturn { atlasCoastlineDerived, atlasPointInRing, atlasScatterInRegion," +
+  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRegionGroup, atlasPointInRing," +
+  " atlasScatterInRegion, atlasPathLength," +
   " ATLAS_ASSETS, ATLAS_TEXTURE_DEFS, ATLAS_STYLE_PRESETS, ATLAS_ASSET_PACKS," +
   " atlasAssetPackId, atlasAssetPackSummary, atlasSmoothPath, atlasRoughenPath };"
 )();
@@ -56,6 +57,48 @@ log("without roughness the pipeline is exactly the smoothed path, closed with it
 log("derived coastlines close at the start/end seam (the outline draws where it meets)",
   coast[0].x === coast[coast.length - 1].x && coast[0].y === coast[coast.length - 1].y &&
   coast.length === ctrl.length * 6 * 4 + 1);
+
+// ---- behavioral: open paths (roads, rivers) ----
+{
+  const road = [{ x: 0, y: 0 }, { x: 100, y: 30 }, { x: 220, y: 20 }, { x: 300, y: 120 }];
+  const line = api.atlasLineDerived(road, { segments: 6, tension: 0.5 });
+  log("open derivations stay open (roads/rivers gain no closing edge)",
+    !(line[0].x === line[line.length - 1].x && line[0].y === line[line.length - 1].y));
+
+  const through = road.every(function (p) {
+    return line.some(function (q) { return q.x === p.x && q.y === p.y; });
+  });
+  log("the drawn curve passes THROUGH every stored control point",
+    through && line.length > road.length);
+
+  const straight = api.atlasPathLength(road, 1);
+  const alongCurve = api.atlasPathLength(line, 1);
+  log("length follows the actual curve - measured along the path, not the endpoints",
+    alongCurve > straight && alongCurve < straight * 1.5,
+    "curve=" + alongCurve.toFixed(1) + " polyline=" + straight.toFixed(1));
+
+  log("line derivation is deterministic and never mutates the control points",
+    JSON.stringify(api.atlasLineDerived(road, { segments: 6, tension: 0.5 })) === JSON.stringify(line) &&
+    JSON.stringify(road) === JSON.stringify([{ x: 0, y: 0 }, { x: 100, y: 30 }, { x: 220, y: 20 }, { x: 300, y: 120 }]));
+}
+
+// ---- source contracts: painted curves and regions ----
+{
+  log("roads and rivers derive their curve from control points when given a shape",
+    /function atlasRoadGroup\(map, coords, opts\)[\s\S]*?opts\.shape \? atlasLineDerived\(coords, opts\.shape\) : coords/.test(renderSrc) &&
+    /function atlasRiverGroup\(map, coords, opts\)[\s\S]*?opts\.shape \? atlasLineDerived\(coords, opts\.shape\) : coords/.test(renderSrc));
+
+  log("regions paint a translucent wash under a dashed world-unit boundary",
+    /function atlasRegionGroup\(map, feature\)/.test(renderSrc) &&
+    /stroke: false/.test(renderSrc) &&
+    /fillOpacity: style\.washOpacity/.test(renderSrc) &&
+    /atlasWorldStroke_\(map, boundary, style\.boundaryWidth \|\| 1\.3, style\.boundaryDash \|\| "9 6"\)/.test(renderSrc) &&
+    /noClip: true/.test(renderSrc));
+
+  log("both style presets carry a region style (style swaps never touch geometry)",
+    !!api.ATLAS_STYLE_PRESETS.natural.region && !!api.ATLAS_STYLE_PRESETS.parchment.region &&
+    !("coordinates" in api.ATLAS_STYLE_PRESETS.natural.region));
+}
 
 console.log("\n== scatter brush (spec 7.2: persistent seed) ==");
 

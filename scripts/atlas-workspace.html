@@ -38,14 +38,21 @@
           });
         }
         if (el.atlasToolSelect) {
-          bindUiOnce(el.atlasToolSelect, "atlas-tool-select", "click", function () {
-            atlasEditorSetTool_("select");
-          });
-          bindUiOnce(el.atlasToolLandmass, "atlas-tool-landmass", "click", function () {
-            atlasEditorSetTool_("landmass");
-          });
-          bindUiOnce(el.atlasToolFreehand, "atlas-tool-freehand", "click", function () {
-            atlasEditorSetTool_("freehand");
+          var atlasToolButtons = {
+            "atlas-tool-select": el.atlasToolSelect,
+            "atlas-tool-landmass": el.atlasToolLandmass,
+            "atlas-tool-freehand": el.atlasToolFreehand,
+            "atlas-tool-lake": el.atlasToolLake,
+            "atlas-tool-region": el.atlasToolRegion,
+            "atlas-tool-road": el.atlasToolRoad,
+            "atlas-tool-river": el.atlasToolRiver
+          };
+          Object.keys(atlasToolButtons).forEach(function (key) {
+            var btn = atlasToolButtons[key];
+            if (!btn) return;
+            bindUiOnce(btn, key, "click", function () {
+              atlasEditorSetTool_(key.replace("atlas-tool-", ""));
+            });
           });
           bindUiOnce(el.atlasUndoBtn, "atlas-undo", "click", function () {
             atlasUndo_().catch(function () {});
@@ -725,9 +732,16 @@
       var seedEl = host.querySelector("#atlasFeatureSeed");
       var layerEl = host.querySelector("#atlasFeatureLayer");
       nameEl.value = String(f.name || "");
+      // Show the LIVE measurement (geometry + current calibration),
+      // falling back to the stored cache - a recalibrated map never
+      // shows a stale length.
+      var measured = typeof atlasMeasureFeature_ === "function" ? atlasMeasureFeature_(f) : null;
+      var lengthValue = measured != null ? measured : f.distance_units;
       metaEl.textContent = "Type: " + String(f.feature_type || "") +
-        (f.distance_units != null ? " \u00b7 length " + atlasFormatDistance(f.distance_units, atlasCalibrationOf(atlasCanvas.record).unit) : "");
-      var isRing = f.feature_type === "landmass" || f.feature_type === "lake" || f.feature_type === "field";
+        (lengthValue != null ? " \u00b7 length " + atlasFormatDistance(lengthValue, atlasCalibrationOf(atlasCanvas.record).unit) : "");
+      var isRing = typeof atlasEditorIsRingType_ === "function"
+        ? atlasEditorIsRingType_(f.feature_type)
+        : (f.feature_type === "landmass" || f.feature_type === "lake" || f.feature_type === "field");
       paramsRow.style.display = isRing ? "" : "none";
       var params = (f.geometry && f.geometry.params) || {};
       roughEl.value = params.roughness != null ? String(params.roughness) : "0";
@@ -754,6 +768,7 @@
           f.geometry.params.seed = Number(seedEl.value) || 0;
         }
         f.layer_id = layerEl.value ? Number(layerEl.value) : null;
+        if (typeof atlasEditorRefreshMeasure_ === "function") atlasEditorRefreshMeasure_(f);
         atlasCall_("saveAtlasFeature", [JSON.stringify(f)]).then(function (res) {
           atlasEditorReplaceLocal_(res.feature);
           atlasHistoryPush_({
@@ -786,9 +801,18 @@
     function atlasRefreshToolButtons_() {
       if (!el.atlasToolSelect) return;
       var tool = typeof atlasEditor !== "undefined" ? atlasEditor.tool : "select";
-      el.atlasToolSelect.classList.toggle("is-active", tool === "select");
-      el.atlasToolLandmass.classList.toggle("is-active", tool === "landmass");
-      el.atlasToolFreehand.classList.toggle("is-active", tool === "freehand");
+      var buttons = {
+        select: el.atlasToolSelect,
+        landmass: el.atlasToolLandmass,
+        freehand: el.atlasToolFreehand,
+        lake: el.atlasToolLake,
+        region: el.atlasToolRegion,
+        road: el.atlasToolRoad,
+        river: el.atlasToolRiver
+      };
+      Object.keys(buttons).forEach(function (name) {
+        if (buttons[name]) buttons[name].classList.toggle("is-active", tool === name);
+      });
     }
 
     function atlasRefreshHistoryButtons_() {
