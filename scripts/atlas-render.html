@@ -1,0 +1,314 @@
+    // ============================================================
+    // ATLAS RENDER - the custom cartographic styling layer.
+    //
+    // Leaflet must not dictate the appearance of maps (spec 1). This
+    // file turns engine-independent geometry + style parameters into
+    // Leaflet layers: organic coastlines (smoothed + seeded-roughened
+    // DERIVED geometry - originals stay editable), terrain textures
+    // clipped to geometry, shoreline halos, cased roads, styled
+    // labels and illustrated asset stamps. Style changes here can
+    // never change coordinates or lengths (spec 7).
+    // ============================================================
+
+    // ---- coastline pipeline (spec 6.1 / p8 diagram) ----
+    //
+    // control points -> smoothed geometry -> organic shoreline.
+    // params: { segments, tension, roughness, seed, levels }.
+    // Pure derivation: the control-point array is never mutated, so
+    // the stored feature keeps its editable source forever.
+    function atlasCoastlineDerived(controlPoints, params) {
+      params = params || {};
+      var smoothed = atlasSmoothPath(controlPoints, {
+        segments: params.segments || 8,
+        tension: params.tension,
+        closed: params.closed !== false
+      });
+      var roughness = Number(params.roughness) || 0;
+      if (!roughness) return smoothed;
+      return atlasRoughenPath(smoothed, roughness, params.seed != null ? params.seed : 0, {
+        levels: params.levels != null ? params.levels : 3,
+        closed: params.closed !== false
+      });
+    }
+
+    // ---- panes and textures ----
+
+    // Stacked panes (an After Effects-style order, spec 8): water halo
+    // under the default vector pane, shoreline over it, assets/labels
+    // in the marker pane.
+    function atlasInitPanes(map) {
+      if (!map.getPane("atlasWaterHalo")) {
+        map.createPane("atlasWaterHalo").style.zIndex = 390;
+        map.createPane("atlasShore").style.zIndex = 402;
+      }
+      return {
+        halo: map.getPane("atlasWaterHalo"),
+        vector: map.getPane("overlayPane"),
+        shore: map.getPane("atlasShore")
+      };
+    }
+
+    // Inject the seamless texture <defs> into a pane's SVG root so
+    // geometry can fill with url(#atlasTex...) instead of flat color.
+    // Content is authored in 0-1 tile space and wrapped in scale(size)
+    // because patternContentUnits='objectBoundingBox' spans the whole
+    // bounding box rather than the tile.
+    function atlasInjectTextures(map, paneName) {
+      var pane = map.getPane(paneName || "overlayPane");
+      if (!pane) return false;
+      var svgRoot = pane.querySelector("svg");
+      if (!svgRoot) return false;
+      if (svgRoot.querySelector("#atlasTextureDefs")) return true;
+      var defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+      defs.setAttribute("id", "atlasTextureDefs");
+      defs.innerHTML = Object.keys(ATLAS_TEXTURE_DEFS).map(function (k) {
+        var tex = ATLAS_TEXTURE_DEFS[k];
+        var size = Number(tex.size) || 0.1;
+        return "<pattern id='atlasTex" + k.charAt(0).toUpperCase() + k.slice(1) +
+          "' width='" + size + "' height='" + size +
+          "' patternUnits='objectBoundingBox' patternContentUnits='objectBoundingBox'>" +
+          "<g transform='scale(" + size + ")'>" + tex.content + "</g>" +
+          "</pattern>";
+      }).join("");
+      svgRoot.insertBefore(defs, svgRoot.firstChild);
+      return true;
+    }
+
+    // ---- landmass (spec 6.1 / 7.4) ----
+
+    // A landmass renders as three stacked looks:
+    //   1. shallow-water halo (wide soft strokes on the water side),
+    //   2. textured land (seamless terrain pattern clipped to the
+    //      geometry),
+    //   3. crisp shoreline stroke.
+    // Returns the layer group; feature.controlPoints stay untouched.
+    function atlasLandmassGroup(map, feature) {
+      feature = feature || {};
+      var style = feature.style || {};
+      var derived = atlasCoastlineDerived(feature.controlPoints, feature.shape || {});
+      var rings = [derived.map(atlasToLeaflet)];
+      var group = L.layerGroup();
+
+      // 1. halo: stacked translucent strokes, widest first.
+      var haloPane = "atlasWaterHalo";
+      var haloColors = style.halo || ["#bfe0e6", "#cfe9ee", "#e3f2f5"];
+      var haloWidths = style.haloWidths || [22, 13, 6];
+      var haloOpacities = style.haloOpacities || [0.35, 0.5, 0.7];
+      for (var i = 0; i < haloWidths.length; i++) {
+        L.polyline(rings[0], {
+          pane: haloPane,
+          color: haloColors[i],
+          weight: haloWidths[i],
+          opacity: haloOpacities[i],
+          lineCap: "round",
+          lineJoin: "round",
+          interactive: false,
+          pmIgnore: true
+        }).addTo(group);
+      }
+
+      // 2. textured land (pattern fill + subtle base color underlay).
+      var land = L.polygon(rings, {
+        color: style.coast || "#33505a",
+        weight: 0,
+        fillColor: style.textureColor || "#aebd8c",
+        fillOpacity: 1,
+        interactive: false,
+        pmIgnore: true
+      }).addTo(group);
+
+      // The pane's SVG (and our <defs>) may not exist until the layer
+      // is really on the map; the fill is applied via CSS style so it
+      // survives Leaflet's attribute-level style resets on zoom.
+      land.on("add", function () {
+        atlasInjectTextures(map, land.getPane());
+        var el = land.getElement && land.getElement();
+        if (el) el.style.fill = "url(#" + (style.texture || "atlasTexGrass") + ")";
+      });
+
+      // 3. crisp shoreline on top of the fill.
+      L.polyline(rings[0], {
+        pane: "atlasShore",
+        color: style.coast || "#33505a",
+        weight: style.coastWidth || 1.6,
+        opacity: 0.9,
+        lineCap: "round",
+        lineJoin: "round",
+        interactive: false,
+        pmIgnore: true
+      }).addTo(group);
+
+      group.atlasDerived = derived;
+      group.atlasLandLayer = land;
+      return group;
+    }
+
+    // ---- roads (spec 6.4; A.4's cased, winding look) ----
+
+    function atlasRoadGroup(map, coords, opts) {
+      opts = opts || {};
+      var latlngs = coords.map(atlasToLeaflet);
+      var group = L.layerGroup();
+      L.polyline(latlngs, {
+        color: opts.casingColor || "#6b4a2f",
+        weight: (opts.weight || 5) + 2.5,
+        opacity: 0.95,
+        lineCap: "round",
+        lineJoin: "round",
+        interactive: false,
+        pmIgnore: true
+      }).addTo(group);
+      L.polyline(latlngs, {
+        color: opts.color || "#d9b98a",
+        weight: opts.weight || 5,
+        opacity: 1,
+        lineCap: "round",
+        lineJoin: "round",
+        interactive: false,
+        pmIgnore: true
+      }).addTo(group);
+      return group;
+    }
+
+    // ---- labels are styled map objects (spec 7.5) ----
+
+    function atlasLabelMarker(map, opts) {
+      opts = opts || {};
+      var cls = "atlas-label atlas-label-" + (opts.size || "place");
+      var styleAttr = "transform:translate(-50%,-50%)";
+      if (opts.rotate) styleAttr += " rotate(" + Number(opts.rotate) + "deg)";
+      styleAttr += ";";
+      if (opts.color) styleAttr += "color:" + opts.color + ";";
+      if (opts.letterSpacing != null) styleAttr += "letter-spacing:" + opts.letterSpacing + "em;";
+      var icon = L.divIcon({
+        className: cls,
+        html: "<div class='atlas-label-text' style='" + styleAttr + "'>" + String(opts.text || "") + "</div>",
+        iconSize: [0, 0]
+      });
+      return L.marker(atlasToLeaflet(opts.at), {
+        icon: icon,
+        interactive: false,
+        keyboard: false
+      }).addTo(map);
+    }
+
+    // ---- asset stamps (spec 6.5) ----
+    //
+    // One source SVG reused across instances: a marker carries only
+    // asset id + placement (position, scale, rotation).
+
+    function atlasAssetMarker(map, opts) {
+      opts = opts || {};
+      var asset = ATLAS_ASSETS[opts.assetId];
+      if (!asset) return null;
+      var scale = Number(opts.scale) || 1;
+      var w = asset.w * scale;
+      var h = asset.h * scale;
+      var rotation = Number(opts.rotation) || 0;
+      // encodeURIComponent leaves apostrophes raw, which would close
+      // the src='...' attribute early - escape them too.
+      var dataUri = "data:image/svg+xml;utf8," + encodeURIComponent(asset.svg).replace(/'/g, "%27");
+      var html = "<img class='atlas-asset-img' src='" + dataUri + "' style='width:" + w + "px;height:" + h +
+        "px;" + (rotation ? "transform:rotate(" + rotation + "deg);" : "") + "' alt='' draggable='false' />";
+      var icon = L.divIcon({
+        className: "atlas-asset",
+        html: html,
+        iconSize: [w, h],
+        iconAnchor: [w / 2, h]
+      });
+      var marker = L.marker(atlasToLeaflet(opts.at), {
+        icon: icon,
+        draggable: !!opts.draggable,
+        keyboard: false
+      });
+      if (opts.addToMap !== false) marker.addTo(map);
+      return marker;
+    }
+
+    // ---- scatter brush (spec 7.2) ----
+    //
+    // Deterministic distribution inside a region: density, size and
+    // rotation variation, spacing, persistent seed. Pure function -
+    // the same seed ALWAYS produces the same arrangement.
+
+    function atlasScatterInRegion(ring, opts) {
+      opts = opts || {};
+      var seed = opts.seed != null ? opts.seed : 1;
+      var density = opts.density != null ? Number(opts.density) : 0.5;
+      var spacing = Number(opts.spacing) || 26;
+      var minScale = opts.minScale != null ? Number(opts.minScale) : 0.7;
+      var maxScale = opts.maxScale != null ? Number(opts.maxScale) : 1.3;
+      var rnd = atlasSeededRandom(seed);
+      if (!Array.isArray(ring) || ring.length < 3) return [];
+
+      var xs = ring.map(function (p) { return p.x; });
+      var ys = ring.map(function (p) { return p.y; });
+      var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+      var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
+      var area = (maxX - minX) * (maxY - minY);
+      var target = Math.floor((area / (spacing * spacing)) * density);
+
+      var placed = [];
+      var attempts = 0;
+      var maxAttempts = target * 12;
+      while (placed.length < target && attempts < maxAttempts) {
+        attempts++;
+        var cand = {
+          x: minX + rnd() * (maxX - minX),
+          y: minY + rnd() * (maxY - minY)
+        };
+        if (!atlasPointInRing(cand, ring)) continue;
+        var tooClose = placed.some(function (p) {
+          return Math.hypot(p.at.x - cand.x, p.at.y - cand.y) < spacing;
+        });
+        if (tooClose) continue;
+        placed.push({
+          at: cand,
+          scale: minScale + rnd() * (maxScale - minScale),
+          rotation: (rnd() * 2 - 1) * (opts.rotationVariation != null ? opts.rotationVariation : 6)
+        });
+      }
+      return placed;
+    }
+
+    function atlasPointInRing(point, ring) {
+      var inside = false;
+      for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        var xi = ring[i].x, yi = ring[i].y;
+        var xj = ring[j].x, yj = ring[j].y;
+        var intersect = ((yi > point.y) !== (yj > point.y)) &&
+          (point.x < (xj - xi) * (point.y - yi) / (yj - yi) + xi);
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    }
+
+    // ---- dynamic scale bar (spec 3.2) ----
+
+    function atlasScaleBar(map, calibration, containerEl) {
+      function niceDistance(px) {
+        var units = px / atlasPixelsPerUnit(map);
+        var candidates = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000];
+        for (var i = 0; i < candidates.length; i++) {
+          if (candidates[i] / calibration.scale * atlasPixelsPerUnit(map) >= 70) return candidates[i];
+        }
+        return 5000;
+      }
+      function render() {
+        if (!containerEl) return;
+        var physical = niceDistance(70);
+        var px = Math.round((physical / calibration.scale) * atlasPixelsPerUnit(map));
+        containerEl.innerHTML =
+          "<div class='atlas-scale-bar-line' style='width:" + px + "px'></div>" +
+          "<div class='atlas-scale-bar-label'>0&#160;&#160;&#160;" + atlasFormatDistance(physical, calibration.unit) + "</div>";
+      }
+      map.on("zoomend", render);
+      render();
+      return { render: render };
+    }
+
+    function atlasPixelsPerUnit(map) {
+      var a = map.latLngToContainerPoint(atlasToLeaflet({ x: 0, y: 0 }));
+      var b = map.latLngToContainerPoint(atlasToLeaflet({ x: 100, y: 0 }));
+      return Math.abs(b.x - a.x) / 100 || 1;
+    }

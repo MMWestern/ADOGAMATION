@@ -1,0 +1,133 @@
+"use strict";
+
+// Atlas render: the coastline pipeline, seeded scatter brush, asset
+// registry and textures. Style code must DERIVE from source geometry
+// (originals stay editable), scatter must be deterministic per seed,
+// and the bundled asset library must stay well-formed.
+
+const fs = require("fs");
+const path = require("path");
+
+const ROOT = path.resolve(__dirname, "..");
+const coreSrc = fs.readFileSync(path.join(ROOT, "scripts", "atlas-core.html"), "utf8").replace(/\r\n/g, "\n");
+const assetsSrc = fs.readFileSync(path.join(ROOT, "scripts", "atlas-assets.html"), "utf8").replace(/\r\n/g, "\n");
+const renderSrc = fs.readFileSync(path.join(ROOT, "scripts", "atlas-render.html"), "utf8").replace(/\r\n/g, "\n");
+
+let passed = 0;
+let failed = 0;
+
+function log(name, ok, detail) {
+  if (ok) passed++;
+  else failed++;
+  console.log((ok ? "PASS" : "FAIL") + ": " + name + (detail && !ok ? " -- " + detail : ""));
+}
+
+// Core + assets + render are self-contained; only function BODIES
+// touch L/document, so the files evaluate cleanly with a stub L.
+const api = new Function(
+  "var L = { layerGroup: function () { return { addTo: function () { return this; } }; } };\n" +
+  coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
+  "\nreturn { atlasCoastlineDerived, atlasPointInRing, atlasScatterInRegion," +
+  " ATLAS_ASSETS, ATLAS_TEXTURE_DEFS, atlasSmoothPath, atlasRoughenPath };"
+)();
+
+console.log("== coastline pipeline (p8: control points -> smooth -> organic) ==");
+
+const ctrl = [
+  { x: 100, y: 100 }, { x: 300, y: 80 }, { x: 420, y: 200 }, { x: 360, y: 340 },
+  { x: 200, y: 360 }, { x: 90, y: 260 }
+];
+const snap = JSON.stringify(ctrl);
+
+const coast = api.atlasCoastlineDerived(ctrl, { segments: 6, roughness: 4, seed: "isle", levels: 2 });
+
+log("derivation never mutates the stored control points",
+  JSON.stringify(ctrl) === snap);
+
+log("the derived shoreline is deterministic per seed",
+  JSON.stringify(api.atlasCoastlineDerived(ctrl, { segments: 6, roughness: 4, seed: "isle", levels: 2 })) === JSON.stringify(coast) &&
+  JSON.stringify(api.atlasCoastlineDerived(ctrl, { segments: 6, roughness: 4, seed: "other", levels: 2 })) !== JSON.stringify(coast));
+
+log("without roughness the pipeline is exactly the smoothed path",
+  JSON.stringify(api.atlasCoastlineDerived(ctrl, { segments: 6 })) ===
+  JSON.stringify(api.atlasSmoothPath(ctrl, { segments: 6, closed: true })));
+
+log("derived coastlines keep the ring closed (no stray ends)",
+  coast.length === ctrl.length * 6 * 4);
+
+console.log("\n== scatter brush (spec 7.2: persistent seed) ==");
+
+const region = [
+  { x: 0, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 300 }, { x: 0, y: 300 }
+];
+
+const s1 = api.atlasScatterInRegion(region, { seed: "western-wood", density: 0.5, spacing: 30 });
+const s2 = api.atlasScatterInRegion(region, { seed: "western-wood", density: 0.5, spacing: 30 });
+const s3 = api.atlasScatterInRegion(region, { seed: "eastern-pines", density: 0.5, spacing: 30 });
+
+log("the same seed reproduces the identical arrangement after reload",
+  JSON.stringify(s1) === JSON.stringify(s2));
+
+log("different seeds scatter differently",
+  JSON.stringify(s1) !== JSON.stringify(s3));
+
+log("every scattered item lands inside the region",
+  s1.length > 0 && s1.every(function (p) { return api.atlasPointInRing(p.at, region); }));
+
+log("spacing is respected (items never overlap)",
+  s1.every(function (p, i) {
+    return s1.every(function (q, j) {
+      return i === j || Math.hypot(p.at.x - q.at.x, p.at.y - q.at.y) >= 30 * 0.999;
+    });
+  }));
+
+log("size and rotation variation stay inside their envelopes",
+  s1.every(function (p) { return p.scale >= 0.7 && p.scale <= 1.3 && Math.abs(p.rotation) <= 6; }));
+
+log("point-in-ring separates inside from outside",
+  api.atlasPointInRing({ x: 200, y: 150 }, region) &&
+  !api.atlasPointInRing({ x: 500, y: 150 }, region));
+
+log("empty or degenerate regions scatter nothing",
+  api.atlasScatterInRegion([], { seed: 1 }).length === 0 &&
+  api.atlasScatterInRegion([{ x: 0, y: 0 }], { seed: 1 }).length === 0);
+
+console.log("\n== bundled asset library (spec 7.1: licence-safe, well-formed) ==");
+
+const assetIds = Object.keys(api.ATLAS_ASSETS);
+log("the starter library covers terrain, vegetation, settlements, landmarks",
+  new Set(assetIds.map(function (id) { return api.ATLAS_ASSETS[id].category; })).size >= 3 &&
+  assetIds.length >= 8);
+
+log("every asset is a complete standalone SVG with a viewBox and size",
+  assetIds.every(function (id) {
+    var a = api.ATLAS_ASSETS[id];
+    return /^<svg /.test(a.svg) && /viewBox=/.test(a.svg) && a.svg.slice(-6) === "</svg>" &&
+      a.w > 0 && a.h > 0 && a.name && a.category;
+  }));
+
+log("assets carry no external references (they must load from data URIs)",
+  assetIds.every(function (id) {
+    return !/href=|url\(|http/.test(api.ATLAS_ASSETS[id].svg.replace(/xmlns='[^']*'/, ""));
+  }));
+
+console.log("\n== terrain textures (spec 7.3) ==");
+
+const texIds = Object.keys(api.ATLAS_TEXTURE_DEFS);
+log("the texture set covers grass, forest, sand, water, mountain",
+  ["grass", "forest", "sand", "water", "mountain"].every(function (k) {
+    return texIds.indexOf(k) !== -1;
+  }));
+
+log("every texture is authored in 0-1 tile space with a positive tile size",
+  texIds.every(function (k) {
+    var t = api.ATLAS_TEXTURE_DEFS[k];
+    return Number(t.size) > 0 && t.content.length > 0 && !/<pattern/.test(t.content);
+  }));
+
+log("textures are data, not markup fragments (the injector builds patterns)",
+  texIds.every(function (k) { return typeof api.ATLAS_TEXTURE_DEFS[k].content === "string"; }));
+
+console.log("");
+console.log(passed + " passed, " + failed + " failed");
+if (failed) process.exit(1);

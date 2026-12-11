@@ -27,7 +27,8 @@ const api = new Function(
   "\nreturn { atlasToLeafletArray, atlasFromLeafletArray, atlasToLeaflet, atlasFromLeaflet," +
   " atlasNormalizeUnit, atlasConvertDistance, atlasFormatDistance," +
   " atlasValidateCalibration, atlasCalibrationFromDimensions, atlasCalibrationFromLine," +
-  " atlasCalibrationSchematic, atlasDistance, atlasPathLength };"
+  " atlasCalibrationSchematic, atlasDistance, atlasPathLength," +
+  " atlasSeededRandom, atlasSmoothPath, atlasRoughenPath };"
 )();
 
 function throws(fn) {
@@ -125,6 +126,66 @@ log("invalid scales are rejected, never treated as 1",
   throws(function () { api.atlasDistance({ x: 0, y: 0 }, { x: 1, y: 0 }, 0); }) &&
   throws(function () { api.atlasDistance({ x: 0, y: 0 }, { x: 1, y: 0 }, -2); }) &&
   throws(function () { api.atlasPathLength([{ x: 0, y: 0 }, { x: 1, y: 0 }], NaN); }));
+
+console.log("\n== path geometry (spec 6.1: smooth/roughen without destroying originals) ==");
+
+const anchor = { x: 420.5, y: 183.7 };
+
+log("seeded random is deterministic for number and string seeds",
+  api.atlasSeededRandom(48291)() === api.atlasSeededRandom(48291)() &&
+  api.atlasSeededRandom("temperate_forest")() === api.atlasSeededRandom("temperate_forest")() &&
+  api.atlasSeededRandom(1)() !== api.atlasSeededRandom(2)());
+
+log("seeded random stays in [0, 1)",
+  (function () {
+    var rnd = api.atlasSeededRandom("forest");
+    for (var i = 0; i < 200; i++) { var v = rnd(); if (!(v >= 0 && v < 1)) return false; }
+    return true;
+  })());
+
+const ctrl = [{ x: 0, y: 0 }, { x: 10, y: 5 }, { x: 20, y: 0 }, { x: 10, y: -5 }];
+const ctrlSnapshot = JSON.stringify(ctrl);
+
+const smooth = api.atlasSmoothPath(ctrl, { segments: 6, closed: true });
+log("smoothing is pure derivation - the control points are never mutated",
+  JSON.stringify(ctrl) === ctrlSnapshot);
+
+log("the smoothed path passes THROUGH every control point (Catmull-Rom)",
+  ctrl.every(function (c) {
+    return smooth.some(function (p) { return Math.abs(p.x - c.x) < 1e-9 && Math.abs(p.y - c.y) < 1e-9; });
+  }));
+
+log("smoothing densifies between control points",
+  smooth.length === ctrl.length * 6);
+
+const rough = api.atlasRoughenPath(ctrl, 4, "coast-1", { levels: 3, closed: true });
+log("roughening is pure derivation too - originals survive untouched",
+  JSON.stringify(ctrl) === ctrlSnapshot);
+
+log("roughening is deterministic per seed and free between seeds",
+  JSON.stringify(api.atlasRoughenPath(ctrl, 4, "coast-1", { levels: 3, closed: true })) === JSON.stringify(rough) &&
+  JSON.stringify(api.atlasRoughenPath(ctrl, 4, "coast-2", { levels: 3, closed: true })) !== JSON.stringify(rough));
+
+log("roughened detail stays inside the source bounding box + amplitude envelope",
+  (function () {
+    var minX = Math.min.apply(null, ctrl.map(function (p) { return p.x; }));
+    var maxX = Math.max.apply(null, ctrl.map(function (p) { return p.x; }));
+    var minY = Math.min.apply(null, ctrl.map(function (p) { return p.y; }));
+    var maxY = Math.max.apply(null, ctrl.map(function (p) { return p.y; }));
+    var pad = 4 * 2;
+    return rough.every(function (p) {
+      return p.x >= minX - pad && p.x <= maxX + pad && p.y >= minY - pad && p.y <= maxY + pad;
+    });
+  })());
+
+log("roughening inserts one midpoint per segment per level (derivation is structural)",
+  api.atlasRoughenPath(ctrl, 4, "coast-1", { levels: 3, closed: true }).length === ctrl.length * 8 &&
+  api.atlasRoughenPath(ctrl, 4, "coast-1", { levels: 1, closed: true }).length === ctrl.length * 2);
+
+log("zero amplitude or tiny paths return their own copy unchanged",
+  JSON.stringify(api.atlasRoughenPath(ctrl, 0, 1, { levels: 3 })) === JSON.stringify(ctrl) &&
+  api.atlasRoughenPath(ctrl, 0, 1, {})[0] !== ctrl[0] &&
+  api.atlasRoughenPath([{ x: 1, y: 1 }], 5, 1, {}).length === 1);
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");

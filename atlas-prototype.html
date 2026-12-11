@@ -29,7 +29,9 @@
     .atlas-proto-cal strong { color: #e8e8ec; }
     .atlas-proto-readout { margin-left: auto; color: #9aa3b2; }
     .atlas-proto-readout strong { color: #7ec8a9; font-variant-numeric: tabular-nums; }
-    #atlasProtoMap { flex: 1 1 auto; background: #9db8c4; }
+    .atlas-proto-stage { flex: 1 1 auto; position: relative; overflow: hidden; }
+    /* A.4's muted blue-green sea. */
+    #atlasProtoMap { position: absolute; inset: 0; background: #7fa3b2; }
     .atlas-proto-status {
       flex: 0 0 auto;
       padding: 6px 16px;
@@ -38,10 +40,74 @@
       color: #9aa3b2;
       font-size: 12px;
     }
-    /* Placeholder flat fills - the illustrated styling is the gate work
-       (spec 7 forbids flat fills as the FINAL look). */
-    .atlas-proto-land { fill: #b9c89f; stroke: #6b7b57; stroke-width: 1.5; }
-    .atlas-proto-road { color: #b0653a; }
+
+    /* ---- styled map labels (spec 7.5: labels are map objects) ----
+       Production CSS moves into Styles.html with the Phase 1 tab. */
+    .atlas-label { pointer-events: none; }
+    .atlas-label .atlas-label-text {
+      white-space: nowrap;
+      font-family: Georgia, "Times New Roman", serif;
+    }
+    .atlas-label-region .atlas-label-text {
+      font-size: 21px;
+      letter-spacing: 0.42em;
+      color: #41502f;
+      text-shadow: 0 1px 2px rgba(255, 255, 255, 0.55), 0 0 8px rgba(255, 255, 255, 0.35);
+      font-variant: small-caps;
+    }
+    .atlas-label-ocean .atlas-label-text {
+      font-size: 18px;
+      letter-spacing: 0.34em;
+      color: #f2f7f8;
+      text-shadow: 0 1px 3px rgba(30, 60, 75, 0.55);
+      font-variant: small-caps;
+    }
+    .atlas-label-place .atlas-label-text {
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      color: #2e2a20;
+      text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85), 0 0 5px rgba(255, 255, 255, 0.65);
+    }
+    .atlas-label-landmark .atlas-label-text {
+      font-size: 11px;
+      font-style: italic;
+      letter-spacing: 0.05em;
+      color: #4a3b2f;
+      text-shadow: 0 1px 2px rgba(255, 255, 255, 0.85);
+    }
+
+    /* ---- asset stamps ---- */
+    .atlas-asset { pointer-events: none; }
+    .atlas-asset-img {
+      display: block;
+      filter: drop-shadow(0 2px 2px rgba(40, 50, 35, 0.28));
+      user-select: none;
+    }
+
+    /* ---- dynamic scale bar (the p4 mockup's) ---- */
+    .atlas-scale-bar {
+      position: absolute;
+      left: 18px;
+      bottom: 18px;
+      z-index: 1000;
+      color: #1d2430;
+      pointer-events: none;
+    }
+    .atlas-scale-bar-line {
+      height: 7px;
+      border: 1.5px solid #1d2430;
+      border-top: 0;
+      background: rgba(255, 255, 255, 0.22);
+    }
+    .atlas-scale-bar-label {
+      margin-top: 3px;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      font-weight: 600;
+      color: #12222c;
+      text-shadow: 0 1px 1px rgba(255, 255, 255, 0.4);
+    }
   </style>
 </head>
 <body>
@@ -50,9 +116,12 @@
     <div class="atlas-proto-cal">Calibration: <strong>1,000 map units = 500 mi</strong> &rarr; scale <strong id="atlasProtoScale">0.5</strong> mi/unit</div>
     <div class="atlas-proto-readout">Last measured: <strong id="atlasProtoMeasure">-</strong></div>
   </div>
-  <div id="atlasProtoMap"></div>
+  <div class="atlas-proto-stage">
+    <div id="atlasProtoMap"></div>
+    <div id="atlasProtoScaleBar" class="atlas-scale-bar"></div>
+  </div>
   <div class="atlas-proto-status" id="atlasProtoStatus">
-    Draw a road or shape with the toolbar; lengths are measured in map units and scaled to miles.
+    The Northern Territories - editable geometry, seeded scatter, derived coastlines. Draw with the toolbar; lengths measure against the 0.5 mi/unit calibration.
   </div>
 
   <script src="vendor/leaflet-1.9.4/leaflet.js"></script>
@@ -64,15 +133,23 @@
     <?!= include('scripts/atlas-engine'); ?>
   </script>
   <script>
+    <?!= include('scripts/atlas-assets'); ?>
+  </script>
+  <script>
+    <?!= include('scripts/atlas-render'); ?>
+  </script>
+  <script>
     // ---- prototype wiring (demo UI; production UI lands in the tab) ----
     var CAL = atlasCalibrationFromDimensions(1000, 500, "mi");
     document.getElementById("atlasProtoScale").textContent = String(CAL.scale);
 
     var map = atlasCreateMap("atlasProtoMap", 1200, 800);
+    atlasInitPanes(map);
     var statusEl = document.getElementById("atlasProtoStatus");
     var measureEl = document.getElementById("atlasProtoMeasure");
 
-    // Geoman Free toolbar: polygon + polyline + markers, with editing.
+    // Geoman Free toolbar (prototype experimentation; the production
+    // tool manager lands with the map editor).
     map.pm.addControls({
       position: "topleft",
       drawMarker: false,
@@ -85,26 +162,97 @@
       removalMode: true
     });
 
-    // Seed geometry in ATLAS coordinates (engine-independent data).
-    var seedLand = [[
-      { x: 120, y: 90 }, { x: 420, y: 70 }, { x: 640, y: 150 },
-      { x: 860, y: 130 }, { x: 1030, y: 300 }, { x: 980, y: 540 },
-      { x: 760, y: 680 }, { x: 480, y: 720 }, { x: 260, y: 620 },
-      { x: 140, y: 420 }
-    ]];
-    var seedRoad = [
-      { x: 250, y: 220 }, { x: 480, y: 280 }, { x: 700, y: 250 },
-      { x: 900, y: 380 }
+    // ---- the demo region (engine-independent ATLAS coordinates) ----
+
+    // Organic island: editable control points + stored smoothing/
+    // roughness params. The renderer derives everything else.
+    var ISLAND = {
+      controlPoints: [
+        { x: 140, y: 120 }, { x: 300, y: 78 }, { x: 480, y: 108 }, { x: 620, y: 66 },
+        { x: 760, y: 118 }, { x: 900, y: 88 }, { x: 1060, y: 180 }, { x: 1124, y: 320 },
+        { x: 1058, y: 462 }, { x: 1112, y: 560 }, { x: 978, y: 652 }, { x: 818, y: 622 },
+        { x: 700, y: 692 }, { x: 540, y: 702 }, { x: 380, y: 650 }, { x: 258, y: 558 },
+        { x: 178, y: 430 }, { x: 118, y: 280 }
+      ],
+      shape: { segments: 10, tension: 1, roughness: 5, seed: "northern-territories", levels: 3 },
+      style: { texture: "atlasTexGrass", coast: "#33505a", textureColor: "#aebd8c" }
+    };
+    atlasLandmassGroup(map, ISLAND).addTo(map);
+
+    // Forests: seeded scatter in wood PATCHES (same seed = identical
+    // after reload), sized to sit around the settlements, not on them.
+    function diskRing(cx, cy, r) {
+      var ring = [];
+      for (var i = 0; i < 12; i++) {
+        var a = (i / 12) * Math.PI * 2;
+        ring.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r * 0.82 });
+      }
+      return ring;
+    }
+    function plantWood(ring, seed, assetId, spacing) {
+      atlasScatterInRegion(ring, { seed: seed, density: 0.6, spacing: spacing || 30, minScale: 0.4, maxScale: 0.68 })
+        .forEach(function (p) {
+          atlasAssetMarker(map, { assetId: assetId, at: p.at, scale: p.scale, rotation: p.rotation });
+        });
+    }
+    plantWood(diskRing(330, 480, 95), "northwest-wood", "tree_broadleaf");
+    plantWood(diskRing(225, 385, 68), "west-hangers", "tree_broadleaf");
+    plantWood(diskRing(520, 480, 82), "midland-oaks", "tree_broadleaf");
+    plantWood(diskRing(882, 472, 92), "northeast-pines", "tree_conifer");
+    plantWood(diskRing(1002, 385, 66), "east-pines", "tree_conifer");
+    plantWood(diskRing(772, 232, 58), "south-copse", "tree_broadleaf");
+
+    // Northern ridge and hills (placement is author-controlled here;
+    // scatter brushes handle repetition, stamps handle landmarks).
+    atlasAssetMarker(map, { assetId: "mountain_snow", at: { x: 382, y: 566 }, scale: 1.05 });
+    atlasAssetMarker(map, { assetId: "mountain_rock", at: { x: 522, y: 606 }, scale: 1.15 });
+    atlasAssetMarker(map, { assetId: "mountain_snow", at: { x: 664, y: 572 }, scale: 0.95 });
+    atlasAssetMarker(map, { assetId: "hill_green", at: { x: 852, y: 522 }, scale: 1 });
+    atlasAssetMarker(map, { assetId: "hill_green", at: { x: 258, y: 560 }, scale: 0.9 });
+
+    // Lake: closed water shape over the land (the lake tool cuts holes
+    // later; the visual is the same family as the sea).
+    var LAKE = [
+      { x: 580, y: 180 }, { x: 662, y: 158 }, { x: 722, y: 202 },
+      { x: 702, y: 262 }, { x: 622, y: 272 }, { x: 570, y: 232 }
     ];
+    atlasLandmassGroup(map, {
+      controlPoints: LAKE,
+      shape: { segments: 8, roughness: 3, seed: "still-water", levels: 3 },
+      style: { texture: "atlasTexWater", textureColor: "#7fa3b2", coast: "#33505a",
+        halo: ["#bfe0e6", "#d4e8ee"], haloWidths: [14, 7], haloOpacities: [0.5, 0.7] }
+    }).addTo(map);
 
-    var land = atlasPolygonFromCoords(seedLand).addTo(map);
-    land.getElement && (land.getElement().className.baseVal = "atlas-proto-land");
-    land.setStyle({ className: "atlas-proto-land" });
+    // The Southern Road: waypoints smoothed into a winding line -
+    // measured along its own geometry (spec 5.4).
+    var ROAD_WAYPOINTS = [
+      { x: 302, y: 262 }, { x: 420, y: 322 }, { x: 560, y: 332 }, { x: 700, y: 302 },
+      { x: 822, y: 362 }, { x: 942, y: 302 }
+    ];
+    var ROAD = atlasRoughenPath(
+      atlasSmoothPath(ROAD_WAYPOINTS, { segments: 7, closed: false }),
+      1.6, "southern-road", { levels: 2, closed: false }
+    );
+    var roadGroup = atlasRoadGroup(map, ROAD, { weight: 6 });
+    roadGroup.addTo(map);
 
-    var road = atlasPolylineFromCoords(seedRoad).addTo(map);
-    road.setStyle({ color: "#b0653a", weight: 4, opacity: 0.95 });
+    // Settlements (one source asset, many instances) + labels.
+    atlasAssetMarker(map, { assetId: "town_cluster", at: { x: 302, y: 262 }, scale: 1 });
+    atlasAssetMarker(map, { assetId: "village_huts", at: { x: 560, y: 332 }, scale: 1 });
+    atlasAssetMarker(map, { assetId: "town_cluster", at: { x: 942, y: 302 }, scale: 0.9 });
+    atlasAssetMarker(map, { assetId: "castle", at: { x: 682, y: 452 }, scale: 0.85 });
 
-    // Measurement readout - works on the seed road AND anything drawn.
+    atlasLabelMarker(map, { at: { x: 302, y: 218 }, text: "Highhaven", size: "place" });
+    atlasLabelMarker(map, { at: { x: 560, y: 290 }, text: "Westbridge", size: "place" });
+    atlasLabelMarker(map, { at: { x: 942, y: 258 }, text: "Southport", size: "place" });
+    atlasLabelMarker(map, { at: { x: 682, y: 412 }, text: "Greycloak Keep", size: "landmark" });
+
+    atlasLabelMarker(map, { at: { x: 600, y: 742 }, text: "Northern Territories", size: "region" });
+    atlasLabelMarker(map, { at: { x: 120, y: 70 }, text: "The Pale Sea", size: "ocean", rotate: -18 });
+
+    // Dynamic scale bar + live measurement.
+    atlasScaleBar(map, CAL, document.getElementById("atlasProtoScaleBar"));
+
     function measureLayer(layer) {
       var coords;
       if (layer instanceof L.Polygon) coords = atlasCoordsFromPolygon(layer);
@@ -115,7 +263,12 @@
       measureEl.textContent = atlasFormatDistance(physical, CAL.unit) +
         " (" + Math.round(units) + " map units)";
     }
-    measureLayer(road);
+    (function () {
+      // Measure the seeded road through its real layers.
+      var units = atlasPathLength(ROAD, 1);
+      measureEl.textContent = atlasFormatDistance(units * CAL.scale, CAL.unit) +
+        " (" + Math.round(units) + " map units)";
+    })();
 
     map.on("pm:create", function (e) {
       measureLayer(e.layer);
@@ -126,11 +279,6 @@
       layers.forEach(measureLayer);
       statusEl.textContent = "Edit saved - lengths follow the geometry, not the endpoints.";
     });
-
-    // Coordinate adapter sanity: log where the road sits in Atlas space.
-    console.log("[atlas-proto] road endpoints (Atlas coords):",
-      JSON.stringify(seedRoad[0]), "->", JSON.stringify(seedRoad[seedRoad.length - 1]));
-    console.log("[atlas-proto] CRS.Simple is [y, x]: adapter put x=250 at lat", seedRoad[0].y);
   </script>
 </body>
 </html>

@@ -138,3 +138,101 @@
       }
       return total;
     }
+
+    // ---- path geometry (spec 6.1: smooth and roughen without ever
+    // destroying the original control points - derived geometry only) ----
+
+    // Deterministic PRNG (mulberry32). Seeds are numbers or strings
+    // ("temperate_forest"); the same seed ALWAYS yields the same
+    // arrangement (spec 7.2 persistent random seed).
+    function atlasSeededRandom(seed) {
+      var s = typeof seed === "number" ? seed >>> 0 : 0;
+      if (typeof seed === "string") {
+        s = 0;
+        for (var i = 0; i < seed.length; i++) {
+          s = (Math.imul(s, 31) + seed.charCodeAt(i)) >>> 0;
+        }
+      }
+      return function () {
+        s = (s + 0x6D2B79F5) >>> 0;
+        var t = s;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    // Catmull-Rom sampling THROUGH the control points: the returned
+    // path passes through every control point, with smooth curves in
+    // between. Pure derivation - inputs are never mutated.
+    // opts: { segments (per span, default 8), closed, tension (default 1) }
+    function atlasSmoothPath(points, opts) {
+      opts = opts || {};
+      var pts = Array.isArray(points) ? points : [];
+      var segs = Math.max(1, Math.floor(opts.segments || 8));
+      var closed = !!opts.closed;
+      var tension = opts.tension != null ? Number(opts.tension) : 1;
+      if (pts.length < 2) return pts.map(function (p) { return { x: p.x, y: p.y }; });
+
+      var out = [];
+      var n = pts.length;
+      for (var i = 0; i < n; i++) {
+        var p1 = pts[i];
+        if (!closed && i === n - 1) { out.push({ x: p1.x, y: p1.y }); break; }
+        var p0 = pts[(i - 1 + n) % n];
+        var p2 = pts[(i + 1) % n];
+        var p3 = pts[(i + 2) % n];
+        if (!closed && i === 0) p0 = pts[0];
+        if (!closed && i === n - 2) p3 = pts[n - 1];
+        for (var sIdx = 0; sIdx < segs; sIdx++) {
+          var t = sIdx / segs;
+          var t2 = t * t;
+          var t3 = t2 * t;
+          out.push({
+            x: 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * tension * t +
+              (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+              (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
+            y: 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * tension * t +
+              (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
+              (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3)
+          });
+        }
+      }
+      return out;
+    }
+
+    // Seeded fractal roughening (midpoint displacement): the organic
+    // coastline detail. Deterministic per seed, amplitude decays per
+    // level. Pure derivation - inputs are never mutated.
+    function atlasRoughenPath(points, amplitude, seed, opts) {
+      opts = opts || {};
+      var pts = (Array.isArray(points) ? points : []).map(function (p) { return { x: p.x, y: p.y }; });
+      var levels = Math.max(0, Math.floor(opts.levels != null ? opts.levels : 3));
+      var closed = !!opts.closed;
+      var amp = Number(amplitude) || 0;
+      if (pts.length < 2 || amp === 0) return pts;
+
+      var rnd = atlasSeededRandom(seed);
+      for (var lvl = 0; lvl < levels; lvl++) {
+        var next = [];
+        var m = pts.length;
+        var segCount = closed ? m : m - 1;
+        for (var i = 0; i < segCount; i++) {
+          var a = pts[i];
+          var b = pts[(i + 1) % m];
+          next.push(a);
+          var midX = (a.x + b.x) / 2;
+          var midY = (a.y + b.y) / 2;
+          // Displace along the segment normal by signed seeded noise.
+          var dx = b.x - a.x;
+          var dy = b.y - a.y;
+          var len = Math.hypot(dx, dy) || 1;
+          var offset = (rnd() * 2 - 1) * amp;
+          next.push({ x: midX + (-dy / len) * offset, y: midY + (dx / len) * offset });
+        }
+        if (!closed) next.push(pts[m - 1]);
+        pts = next;
+        amp = amp * 0.55;
+      }
+      return pts;
+    }
