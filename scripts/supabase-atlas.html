@@ -1,0 +1,361 @@
+    // --- Atlas Service Layer ---
+    // CRUD for the Atlas data model (atlas_maps / atlas_layers /
+    // atlas_features). Registered through _sbDefine() to follow the
+    // existing supabaseRunner pattern.
+    //
+    // Data-security house rules (spec A.16 + app-wide):
+    // - Deletes are SOFT (deleted_at) and restorable - delete cascades
+    //   to the map's layers/features all-or-nothing and restore brings
+    //   the whole map back.
+    // - Every save carries an optimistic-concurrency revision check
+    //   (spec A.16): a stale write fails with conflict:true instead of
+    //   silently overwriting a newer revision.
+    // - Codex rows are never written here. atlas_features only
+    //   REFERENCE codex_entities (the FK is ON DELETE SET NULL).
+
+    _sbDefine('listAtlasMaps', function (seriesId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      return sbClient.from('atlas_maps')
+        .select('*')
+        .eq('series_id', Number(seriesId) || 0)
+        .is('deleted_at', null)
+        .order('updated_at', { ascending: false })
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, maps: res.data || [] });
+        });
+    });
+
+    _sbDefine('getAtlasMap', function (mapId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      return sbClient.from('atlas_maps')
+        .select('*')
+        .eq('id', mapId)
+        .is('deleted_at', null)
+        .single()
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, map: res.data });
+        });
+    });
+
+    // Insert or revision-checked update. Returns { ok, map } or
+    // { ok: false, conflict: true } when the caller's revision is stale.
+    _sbDefine('saveAtlasMap', function (mapJson) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var m;
+      try { m = JSON.parse(mapJson); } catch (e) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "Invalid map JSON" }));
+      }
+      if (!m.series_id) return Promise.resolve(JSON.stringify({ ok: false, error: "series_id is required" }));
+      if (!m.name || !String(m.name).trim()) return Promise.resolve(JSON.stringify({ ok: false, error: "Map name is required" }));
+      if (m.units_per_map_unit != null && !(Number(m.units_per_map_unit) > 0)) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "Calibration must be positive" }));
+      }
+      if (!m.id) {
+        return sbClient.from('atlas_maps')
+          .insert({
+            series_id: m.series_id,
+            owner_location_id: m.owner_location_id || null,
+            name: String(m.name).trim(),
+            map_type: m.map_type || 'region',
+            units: m.units || 'mi',
+            map_width: m.map_width != null ? m.map_width : 1200,
+            map_height: m.map_height != null ? m.map_height : 800,
+            units_per_map_unit: m.units_per_map_unit != null ? m.units_per_map_unit : null,
+            calibration_note: m.calibration_note || null,
+            background_image_url: m.background_image_url || null,
+            style_preset: m.style_preset || 'natural',
+            zoom_min: m.zoom_min != null ? m.zoom_min : -2,
+            zoom_max: m.zoom_max != null ? m.zoom_max : 4
+          })
+          .select()
+          .single()
+          .then(function (res) {
+            if (res.error) throw res.error;
+            return JSON.stringify({ ok: true, map: res.data });
+          });
+      }
+      return sbClient.from('atlas_maps')
+        .update({
+          owner_location_id: m.owner_location_id || null,
+          name: String(m.name).trim(),
+          map_type: m.map_type || 'region',
+          units: m.units || 'mi',
+          map_width: m.map_width != null ? m.map_width : 1200,
+          map_height: m.map_height != null ? m.map_height : 800,
+          units_per_map_unit: m.units_per_map_unit != null ? m.units_per_map_unit : null,
+          calibration_note: m.calibration_note || null,
+          background_image_url: m.background_image_url || null,
+          style_preset: m.style_preset || 'natural',
+          zoom_min: m.zoom_min != null ? m.zoom_min : -2,
+          zoom_max: m.zoom_max != null ? m.zoom_max : 4,
+          updated_at: new Date().toISOString(),
+          revision: (Number(m.revision) || 1) + 1
+        })
+        .eq('id', m.id)
+        .eq('revision', Number(m.revision) || 1)
+        .select()
+        .then(function (res) {
+          if (res.error) throw res.error;
+          if (!res.data || !res.data.length) return JSON.stringify({ ok: false, conflict: true });
+          return JSON.stringify({ ok: true, map: res.data[0] });
+        });
+    });
+
+    // Soft delete: the map AND its layers/features together. If any leg
+    // fails the whole delete is rolled back (all-or-nothing).
+    _sbDefine('deleteAtlasMap', function (mapId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var now = new Date().toISOString();
+      var stamp = { deleted_at: now, updated_at: now };
+      var legs = [
+        ['atlas_features', sbClient.from('atlas_features').update(stamp).eq('map_id', mapId).is('deleted_at', null)],
+        ['atlas_layers', sbClient.from('atlas_layers').update(stamp).eq('map_id', mapId).is('deleted_at', null)],
+        ['atlas_maps', sbClient.from('atlas_maps').update(stamp).eq('id', mapId).is('deleted_at', null)]
+      ];
+      var done = [];
+      var chain = Promise.resolve();
+      legs.forEach(function (leg) {
+        chain = chain.then(function () {
+          return leg[1].then(function (res) {
+            if (res.error) throw res.error;
+            done.push(leg[0]);
+          });
+        });
+      });
+      return chain.then(function () {
+        return JSON.stringify({ ok: true, deleted: done });
+      }).catch(function (err) {
+        // Roll back the legs that landed so nothing is half-deleted.
+        var rollback = done.map(function (table) {
+          return sbClient.from(table).update({ deleted_at: null }).eq('map_id', mapId);
+        });
+        rollback.push(sbClient.from('atlas_maps').update({ deleted_at: null }).eq('id', mapId));
+        return Promise.all(rollback).then(function () {
+          return JSON.stringify({ ok: false, error: String(err && err.message || err) });
+        });
+      });
+    });
+
+    _sbDefine('restoreAtlasMap', function (mapId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var now = new Date().toISOString();
+      return sbClient.from('atlas_features').update({ deleted_at: null, updated_at: now }).eq('map_id', mapId)
+        .then(function (r1) {
+          if (r1.error) throw r1.error;
+          return sbClient.from('atlas_layers').update({ deleted_at: null, updated_at: now }).eq('map_id', mapId);
+        })
+        .then(function (r2) {
+          if (r2.error) throw r2.error;
+          return sbClient.from('atlas_maps').update({ deleted_at: null, updated_at: now }).eq('id', mapId).select().single();
+        })
+        .then(function (r3) {
+          if (r3.error) throw r3.error;
+          return JSON.stringify({ ok: true, map: r3.data });
+        });
+    });
+
+    // ---- layers ----
+
+    _sbDefine('listAtlasLayers', function (mapId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      return sbClient.from('atlas_layers')
+        .select('*')
+        .eq('map_id', Number(mapId) || 0)
+        .is('deleted_at', null)
+        .order('position', { ascending: true })
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, layers: res.data || [] });
+        });
+    });
+
+    _sbDefine('saveAtlasLayer', function (layerJson) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var l;
+      try { l = JSON.parse(layerJson); } catch (e) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "Invalid layer JSON" }));
+      }
+      if (!l.map_id) return Promise.resolve(JSON.stringify({ ok: false, error: "map_id is required" }));
+      if (!l.id) {
+        return sbClient.from('atlas_layers')
+          .insert({
+            map_id: l.map_id,
+            name: l.name || 'Layer',
+            layer_type: l.layer_type || 'artwork',
+            position: l.position != null ? l.position : 0,
+            visible: l.visible !== false,
+            locked: !!l.locked,
+            opacity: l.opacity != null ? l.opacity : 1,
+            zoom_min: l.zoom_min != null ? l.zoom_min : null,
+            zoom_max: l.zoom_max != null ? l.zoom_max : null
+          })
+          .select()
+          .single()
+          .then(function (res) {
+            if (res.error) throw res.error;
+            return JSON.stringify({ ok: true, layer: res.data });
+          });
+      }
+      return sbClient.from('atlas_layers')
+        .update({
+          name: l.name || 'Layer',
+          layer_type: l.layer_type || 'artwork',
+          position: l.position != null ? l.position : 0,
+          visible: l.visible !== false,
+          locked: !!l.locked,
+          opacity: l.opacity != null ? l.opacity : 1,
+          zoom_min: l.zoom_min != null ? l.zoom_min : null,
+          zoom_max: l.zoom_max != null ? l.zoom_max : null,
+          updated_at: new Date().toISOString(),
+          revision: (Number(l.revision) || 1) + 1
+        })
+        .eq('id', l.id)
+        .eq('revision', Number(l.revision) || 1)
+        .select()
+        .then(function (res) {
+          if (res.error) throw res.error;
+          if (!res.data || !res.data.length) return JSON.stringify({ ok: false, conflict: true });
+          return JSON.stringify({ ok: true, layer: res.data[0] });
+        });
+    });
+
+    _sbDefine('deleteAtlasLayer', function (layerId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var now = new Date().toISOString();
+      return sbClient.from('atlas_layers')
+        .update({ deleted_at: now, updated_at: now })
+        .eq('id', layerId)
+        .is('deleted_at', null)
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true });
+        });
+    });
+
+    // ---- features ----
+
+    _sbDefine('listAtlasFeatures', function (mapId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      return sbClient.from('atlas_features')
+        .select('*')
+        .eq('map_id', Number(mapId) || 0)
+        .is('deleted_at', null)
+        .order('sort_order', { ascending: true })
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, features: res.data || [] });
+        });
+    });
+
+    _sbDefine('saveAtlasFeature', function (featureJson) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var f;
+      try { f = JSON.parse(featureJson); } catch (e) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "Invalid feature JSON" }));
+      }
+      if (!f.map_id) return Promise.resolve(JSON.stringify({ ok: false, error: "map_id is required" }));
+      if (!f.feature_type) return Promise.resolve(JSON.stringify({ ok: false, error: "feature_type is required" }));
+      if (!f.geometry || typeof f.geometry !== 'object') {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "geometry is required" }));
+      }
+      if (!f.id) {
+        return sbClient.from('atlas_features')
+          .insert({
+            map_id: f.map_id,
+            layer_id: f.layer_id || null,
+            feature_type: f.feature_type,
+            name: f.name || null,
+            geometry: f.geometry,
+            style: f.style || {},
+            label: f.label || null,
+            codex_entity_id: f.codex_entity_id || null,
+            parent_feature_id: f.parent_feature_id || null,
+            distance_units: f.distance_units != null ? f.distance_units : null,
+            distance_override: f.distance_override != null ? f.distance_override : null,
+            sort_order: f.sort_order != null ? f.sort_order : 0
+          })
+          .select()
+          .single()
+          .then(function (res) {
+            if (res.error) throw res.error;
+            return JSON.stringify({ ok: true, feature: res.data });
+          });
+      }
+      return sbClient.from('atlas_features')
+        .update({
+          layer_id: f.layer_id || null,
+          feature_type: f.feature_type,
+          name: f.name || null,
+          geometry: f.geometry,
+          style: f.style || {},
+          label: f.label || null,
+          codex_entity_id: f.codex_entity_id || null,
+          parent_feature_id: f.parent_feature_id || null,
+          distance_units: f.distance_units != null ? f.distance_units : null,
+          distance_override: f.distance_override != null ? f.distance_override : null,
+          sort_order: f.sort_order != null ? f.sort_order : 0,
+          updated_at: new Date().toISOString(),
+          revision: (Number(f.revision) || 1) + 1
+        })
+        .eq('id', f.id)
+        .eq('revision', Number(f.revision) || 1)
+        .select()
+        .then(function (res) {
+          if (res.error) throw res.error;
+          if (!res.data || !res.data.length) return JSON.stringify({ ok: false, conflict: true });
+          return JSON.stringify({ ok: true, feature: res.data[0] });
+        });
+    });
+
+    // Batch insert for scatter brushes / bulk stamping (new rows only;
+    // edits go through saveAtlasFeature so every edit keeps its
+    // revision check).
+    _sbDefine('saveAtlasFeaturesBulk', function (featuresJson) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var fs;
+      try { fs = JSON.parse(featuresJson); } catch (e) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "Invalid features JSON" }));
+      }
+      if (!Array.isArray(fs) || !fs.length) return Promise.resolve(JSON.stringify({ ok: true, features: [] }));
+      var rows = fs.filter(function (f) {
+        return f && f.map_id && f.feature_type && f.geometry && !f.id;
+      }).map(function (f) {
+        return {
+          map_id: f.map_id,
+          layer_id: f.layer_id || null,
+          feature_type: f.feature_type,
+          name: f.name || null,
+          geometry: f.geometry,
+          style: f.style || {},
+          label: f.label || null,
+          codex_entity_id: f.codex_entity_id || null,
+          parent_feature_id: f.parent_feature_id || null,
+          distance_units: f.distance_units != null ? f.distance_units : null,
+          distance_override: f.distance_override != null ? f.distance_override : null,
+          sort_order: f.sort_order != null ? f.sort_order : 0
+        };
+      });
+      if (!rows.length) return Promise.resolve(JSON.stringify({ ok: true, features: [] }));
+      return sbClient.from('atlas_features')
+        .insert(rows)
+        .select()
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, features: res.data || [] });
+        });
+    });
+
+    _sbDefine('deleteAtlasFeature', function (featureId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var now = new Date().toISOString();
+      return sbClient.from('atlas_features')
+        .update({ deleted_at: now, updated_at: now })
+        .eq('id', featureId)
+        .is('deleted_at', null)
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true });
+        });
+    });

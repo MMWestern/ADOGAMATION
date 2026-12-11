@@ -18,9 +18,48 @@
     function initAtlasTab() {
       if (!atlasWorkspace.initialized) {
         atlasWorkspace.initialized = true;
+        atlasRegisterSaveChannel_();
       }
       renderAtlasWorkspace();
       loadAtlasDataForSelectedProject();
+    }
+
+    // ---- autosave (saveManager "atlas" area) ----
+    // Debounced map saves with the optimistic-concurrency revision
+    // check in supabase-atlas: a stale write surfaces as a conflict
+    // instead of overwriting a newer revision (spec A.16).
+    function atlasRegisterSaveChannel_() {
+      if (typeof saveManager === "undefined" || saveManager._registered["atlas"]) return;
+      saveManager.register("atlas", {
+        saveFn: function (payload) {
+          return new Promise(function (resolve, reject) {
+            supabaseRunner
+              .withSuccessHandler(function (json) {
+                var res = {};
+                try { res = JSON.parse(json || "{}"); } catch (e) {}
+                if (res.ok === false) {
+                  reject(new Error(res.conflict ? "Map changed elsewhere (revision conflict)" : (res.error || "Atlas save failed")));
+                  return;
+                }
+                if (res.map) atlasWorkspace.maps = atlasWorkspace.maps.map(function (m) {
+                  return m.id === res.map.id ? res.map : m;
+                });
+                resolve(res);
+              })
+              .withFailureHandler(reject)
+              .saveAtlasMap(JSON.stringify(payload));
+          });
+        },
+        onError: function (error) {
+          console.error("Atlas autosave failed:", error);
+        }
+      });
+    }
+
+    // The editor schedules debounced saves through here (Phase 1c+).
+    function atlasScheduleMapSave_(mapRecord) {
+      if (!mapRecord || !mapRecord.id) return false;
+      return saveManager.schedule("atlas", mapRecord);
     }
 
     function loadAtlasDataForSelectedProject() {

@@ -1,0 +1,131 @@
+"use strict";
+
+// Atlas data layer: schema, CRUD and the autosave channel. The pins
+// guard the data-security house rules (spec A.16 + app-wide): deletes
+// are soft and all-or-nothing, every save is revision-checked, Codex
+// rows are only ever REFERENCED (never removed through Atlas), and
+// the migrations stay purely additive.
+
+const fs = require("fs");
+const path = require("path");
+
+const ROOT = path.resolve(__dirname, "..");
+const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8").replace(/\r\n/g, "\n");
+
+const schemaSql = read("migrations/20261211_create_atlas_tables.sql");
+const rlsSql = read("migrations/20261211_enable_atlas_rls.sql");
+const crudSrc = read("scripts/supabase-atlas.html");
+const saveMgrSrc = read("scripts/save-manager.html");
+const workspaceSrc = read("scripts/atlas-workspace.html");
+const indexSrc = read("Index.html");
+const clientSrc = read("Client.html");
+
+let passed = 0;
+let failed = 0;
+
+function log(name, ok, detail) {
+  if (ok) passed++;
+  else failed++;
+  console.log((ok ? "PASS" : "FAIL") + ": " + name + (detail && !ok ? " -- " + detail : ""));
+}
+
+// ---- schema ----
+
+log("atlas_maps carries ownership, calibration, style and safety columns",
+  /CREATE TABLE IF NOT EXISTS atlas_maps/.test(schemaSql) &&
+  /series_id BIGINT NOT NULL REFERENCES series\(id\)/.test(schemaSql) &&
+  /owner_location_id BIGINT REFERENCES codex_entities\(id\) ON DELETE SET NULL/.test(schemaSql) &&
+  /units_per_map_unit NUMERIC/.test(schemaSql) &&
+  /style_preset TEXT NOT NULL DEFAULT 'natural'/.test(schemaSql) &&
+  /deleted_at TIMESTAMPTZ/.test(schemaSql) &&
+  /revision INT NOT NULL DEFAULT 1/.test(schemaSql));
+
+log("atlas_layers is the AE-style display stack (type/order/visibility/lock/opacity/zoom-range)",
+  /CREATE TABLE IF NOT EXISTS atlas_layers/.test(schemaSql) &&
+  /layer_type TEXT NOT NULL DEFAULT 'artwork'/.test(schemaSql) &&
+  /position INT NOT NULL DEFAULT 0/.test(schemaSql) &&
+  /visible BOOLEAN NOT NULL DEFAULT TRUE/.test(schemaSql) &&
+  /locked BOOLEAN NOT NULL DEFAULT FALSE/.test(schemaSql) &&
+  /opacity NUMERIC NOT NULL DEFAULT 1/.test(schemaSql) &&
+  /zoom_min NUMERIC/.test(schemaSql) &&
+  /zoom_max NUMERIC/.test(schemaSql));
+
+log("atlas_features stores engine-independent geometry (JSONB) with style kept separate",
+  /CREATE TABLE IF NOT EXISTS atlas_features/.test(schemaSql) &&
+  /geometry JSONB NOT NULL/.test(schemaSql) &&
+  /style JSONB NOT NULL DEFAULT '\{\}'/.test(schemaSql) &&
+  /distance_units NUMERIC/.test(schemaSql) &&
+  /distance_override NUMERIC/.test(schemaSql));
+
+log("features only REFERENCE Codex (ON DELETE SET NULL - never cascade, never copy)",
+  /codex_entity_id BIGINT REFERENCES codex_entities\(id\) ON DELETE SET NULL/.test(schemaSql) &&
+  !/REFERENCES codex_entities\(id\) ON DELETE CASCADE/.test(schemaSql));
+
+// The G4 sweep rules, re-run on the Atlas files specifically.
+{
+  const lossy = /\b(DELETE\s+FROM|TRUNCATE|DROP\s+TABLE|DROP\s+COLUMN)\b/i;
+  const rewrites = /\b(UPDATE\s+[a-z_]+|DELETE\s+FROM|TRUNCATE|DROP\s+(TABLE|COLUMN)|ALTER\s+TABLE[^\n]*\bDROP\s+COLUMN)\b/i;
+  log("the Atlas migrations are purely additive (202612* rules)",
+    !lossy.test(schemaSql) && !rewrites.test(schemaSql) &&
+    !lossy.test(rlsSql) && !rewrites.test(rlsSql));
+}
+
+log("RLS is enabled with the standard authenticated policy on all three tables",
+  (rlsSql.match(/ENABLE ROW LEVEL SECURITY/g) || []).length === 3 &&
+  (rlsSql.match(/CREATE POLICY "Authenticated full access"/g) || []).length === 3 &&
+  /auth\.uid\(\) IS NOT NULL/.test(rlsSql));
+
+// ---- CRUD (scripts/supabase-atlas.html) ----
+
+const crudNames = ["listAtlasMaps", "getAtlasMap", "saveAtlasMap", "deleteAtlasMap", "restoreAtlasMap",
+  "listAtlasLayers", "saveAtlasLayer", "deleteAtlasLayer",
+  "listAtlasFeatures", "saveAtlasFeature", "saveAtlasFeaturesBulk", "deleteAtlasFeature"];
+log("every Atlas CRUD endpoint is registered",
+  crudNames.every(function (n) { return crudSrc.indexOf("_sbDefine('" + n + "'") !== -1; }),
+  crudNames.filter(function (n) { return crudSrc.indexOf("_sbDefine('" + n + "'") === -1; }).join(", "));
+
+log("map and feature lists are series/map scoped and exclude soft-deleted rows",
+  /\.eq\('series_id', Number\(seriesId\) \|\| 0\)/.test(crudSrc) &&
+  /\.eq\('map_id', Number\(mapId\) \|\| 0\)/.test(crudSrc) &&
+  (crudSrc.match(/\.is\('deleted_at', null\)/g) || []).length >= 6);
+
+log("every save is revision-checked (stale writes fail as conflicts)",
+  (crudSrc.match(/\.eq\('revision', Number\([a-z]+\.revision\) \|\| 1\)/g) || []).length === 3 &&
+  (crudSrc.match(/return JSON\.stringify\(\{ ok: false, conflict: true \}\)/g) || []).length === 3);
+
+log("deletes are soft everywhere - no hard deletes in the service layer",
+  !/\.delete\(\)/.test(crudSrc) &&
+  /\.update\(\{ deleted_at: now, updated_at: now \}\)/.test(crudSrc));
+
+log("deleting a map takes layers and features together and rolls back on failure",
+  /_sbDefine\('deleteAtlasMap'[\s\S]*?\['atlas_features'[\s\S]*?\['atlas_layers'[\s\S]*?\['atlas_maps'/.test(crudSrc) &&
+  /Roll back the legs that landed/.test(crudSrc) &&
+  /_sbDefine\('restoreAtlasMap'[\s\S]*?deleted_at: null/.test(crudSrc));
+
+log("map saves reject non-positive calibration (spec: reject invalid calibration)",
+  /Calibration must be positive/.test(crudSrc) &&
+  /units_per_map_unit != null && !\(Number\(m\.units_per_map_unit\) > 0\)/.test(crudSrc));
+
+// ---- autosave channel (save-manager + workspace) ----
+
+log("the saveManager has an atlas area in all its config lists",
+  (saveMgrSrc.match(/atlas: \{ debounceMs: 1000, enabled: true \}/g) || []).length === 1 &&
+  /atlas: \{\s*debounceMs: p\.atlasDebounceMs/.test(saveMgrSrc) &&
+  /atlasDebounceMs: c\.areas\.atlas\.debounceMs/.test(saveMgrSrc) &&
+  (saveMgrSrc.match(/"writingCodex", "atlas"\]/g) || []).length === 2);
+
+log("the auto-save settings modal exposes the Atlas area",
+  /id="smEnableAtlas"/.test(indexSrc) &&
+  /id="smDebounceAtlas"/.test(indexSrc));
+
+log("the workspace registers the atlas channel and schedules debounced saves",
+  /saveManager\.register\("atlas", \{/.test(workspaceSrc) &&
+  /function atlasScheduleMapSave_\(mapRecord\)/.test(workspaceSrc) &&
+  /saveManager\.schedule\("atlas", mapRecord\)/.test(workspaceSrc));
+
+log("the supabase-atlas service is included exactly once",
+  (clientSrc.match(/include\('scripts\/supabase-atlas'\)/g) || []).length === 1);
+
+console.log("");
+console.log(passed + " passed, " + failed + " failed");
+if (failed) process.exit(1);
