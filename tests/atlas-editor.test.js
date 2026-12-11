@@ -1,0 +1,168 @@
+"use strict";
+
+// Atlas editor: tools, selection, vertex editing and the undo/redo
+// record stack. Pins guard the Phase 2 editing contract: every
+// mutation is a reversible {before, after} history record with a
+// revision-checked save, selection hits the STORED geometry (the
+// painted world stays non-interactive), and edits change control
+// points only - the derived coastline is never the source of truth.
+
+const fs = require("fs");
+const path = require("path");
+
+const ROOT = path.resolve(__dirname, "..");
+const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8").replace(/\r\n/g, "\n");
+
+const historySrc = read("scripts/atlas-history.html");
+const editorSrc = read("scripts/atlas-editor.html");
+const workspaceSrc = read("scripts/atlas-workspace.html");
+const crudSrc = read("scripts/supabase-atlas.html");
+const clientSrc = read("Client.html");
+const indexSrc = read("Index.html");
+
+let passed = 0;
+let failed = 0;
+
+function log(name, ok, detail) {
+  if (ok) passed++;
+  else failed++;
+  console.log((ok ? "PASS" : "FAIL") + ": " + name + (detail && !ok ? " -- " + detail : ""));
+}
+
+// ---- behavioral: the history stack (pure module, stubbed replay) ----
+
+function loadHistory(applyImpl) {
+  const state = { buttonsRefreshed: 0 };
+  const load = new Function(
+    "atlasHistoryApply_", "atlasRefreshHistoryButtons_",
+    historySrc + "\nreturn { atlasHistory: atlasHistory, atlasHistoryPush_: atlasHistoryPush_," +
+      " atlasUndo_: atlasUndo_, atlasRedo_: atlasRedo_ };"
+  );
+  const api = load(applyImpl, function () { state.buttonsRefreshed++; });
+  return { api, state };
+}
+
+async function behavioralPins() {
+  {
+    const applied = [];
+    const env = loadHistory(function (target, id) {
+      applied.push({ target: target, id: id });
+      return Promise.resolve();
+    });
+    env.api.atlasHistoryPush_({ label: "a", featureId: 1, before: null, after: { v: 1 } });
+    env.api.atlasHistoryPush_({ label: "b", featureId: 2, before: { v: 2 }, after: null });
+    log("push keeps a record stack and clears redo (SCE shape)",
+      env.api.atlasHistory.undo.length === 2 &&
+      env.api.atlasHistory.redo.length === 0 &&
+      env.state.buttonsRefreshed === 2);
+
+    await env.api.atlasUndo_();
+    log("undo applies the record's BEFORE state and parks it for redo",
+      applied.length === 1 && applied[0].target && applied[0].target.v === 2 && applied[0].id === 2 &&
+      env.api.atlasHistory.undo.length === 1 && env.api.atlasHistory.redo.length === 1);
+
+    await env.api.atlasRedo_();
+    log("redo applies the record's AFTER state and parks it back for undo",
+      applied.length === 2 && applied[1].target === null && applied[1].id === 2 &&
+      env.api.atlasHistory.undo.length === 2 && env.api.atlasHistory.redo.length === 0);
+  }
+
+  {
+    const env = loadHistory(function () { return Promise.resolve(); });
+    for (let i = 0; i < 60; i++) {
+      env.api.atlasHistoryPush_({ label: "op" + i, featureId: i, before: null, after: { v: i } });
+    }
+    log("the stack is capped at 50 records (oldest dropped first)",
+      env.api.atlasHistory.undo.length === 50 &&
+      env.api.atlasHistory.undo[0].featureId === 10);
+  }
+
+  {
+    let failNext = true;
+    const env = loadHistory(function () {
+      if (failNext) { failNext = false; return Promise.reject(new Error("save failed")); }
+      return Promise.resolve();
+    });
+    env.api.atlasHistoryPush_({ label: "x", featureId: 7, before: { v: 1 }, after: { v: 2 } });
+    await env.api.atlasUndo_().catch(function () {});
+    log("a failed replay puts the record back - history never swallows work",
+      env.api.atlasHistory.undo.length === 1 &&
+      env.api.atlasHistory.undo[0].featureId === 7 &&
+      env.api.atlasHistory.busy === false);
+  }
+
+  {
+    let release = null;
+    const env = loadHistory(function () {
+      return new Promise(function (r) { release = r; });
+    });
+    env.api.atlasHistoryPush_({ label: "x", featureId: 1, before: null, after: {} });
+    env.api.atlasHistoryPush_({ label: "y", featureId: 2, before: null, after: {} });
+    const first = env.api.atlasUndo_();
+    const second = env.api.atlasUndo_();
+    if (release) release();
+    const results = await Promise.all([first, second]);
+    log("replay is single-flight (a second undo is ignored while one runs)",
+      results[0] === true && results[1] === false &&
+      env.api.atlasHistory.undo.length === 1);
+  }
+}
+
+function sourcePins() {
+  log("selection hit-tests the stored geometry (the painted world stays non-interactive)",
+    /function atlasEditorHitTest_\(at\)/.test(editorSrc) &&
+    /atlasPointInRing\(at, pts\)/.test(editorSrc) &&
+    /function atlasEditorDistanceToPath_\(at, pts\)/.test(editorSrc) &&
+    !/interactive: true/.test(editorSrc));
+
+  log("vertex handles edit the stored CONTROL points (originals preserved, spec p8)",
+    /function atlasEditorHandleAt_\(at\)/.test(editorSrc) &&
+    /f\.geometry\.coordinates\[atlasEditor\.drag\.index\] = \[at\.x, at\.y\]/.test(editorSrc) &&
+    /function atlasEditorDrawnPoints_\(f\)[\s\S]*?atlasCoastlineDerived\(coords, g\.params \|\| \{\}\)/.test(editorSrc));
+
+  log("landmass commits store control points + derivation params, never derived geometry",
+    /function atlasEditorCommitLandmass_\(mode\)/.test(editorSrc) &&
+    /schemaVersion: 1/.test(editorSrc) &&
+    /coordinates: pts\.map\(function \(p\) \{ return \[p\.x, p\.y\]; \}\)/.test(editorSrc) &&
+    /params: params/.test(editorSrc));
+
+  log("freehand drawing is the Pro-gap alternative (pointer trail -> simplified polygon)",
+    /atlasEditor\.tool === "freehand"/.test(editorSrc) &&
+    /map\.dragging\.disable\(\)/.test(editorSrc) &&
+    /atlasEditorCommitLandmass_\("freehand"\)/.test(editorSrc));
+
+  log("every mutation is a {before, after} history record with featureId",
+    /atlasHistoryPush_\(\{\s*label: "Draw landmass",[\s\S]*?before: null,[\s\S]*?after:/.test(editorSrc) &&
+    /label: "Delete feature",[\s\S]*?before: JSON\.parse\(JSON\.stringify\(f\)\),[\s\S]*?after: null/.test(editorSrc) &&
+    /label: "Move vertex"/.test(editorSrc));
+
+  log("undo of a delete restores the same row (restorable, no re-insert drift)",
+    /atlasCall_\("restoreAtlasFeature", \[featureId\]\)/.test(editorSrc) &&
+    /_sbDefine\('restoreAtlasFeature'/.test(crudSrc));
+
+  log("the editor keyboard covers cancel/commit/delete/undo/redo",
+    /key === "Escape"/.test(editorSrc) &&
+    /key === "Enter"/.test(editorSrc) &&
+    /key === "Delete" \|\| ev\.key === "Backspace"/.test(editorSrc) &&
+    /key\.toLowerCase\(\) === "z"/.test(editorSrc) &&
+    /key\.toLowerCase\(\) === "y"/.test(editorSrc));
+
+  log("the toolbar exposes the tools and history buttons the workspace needs",
+    /id="atlasToolSelect"/.test(indexSrc) &&
+    /id="atlasToolLandmass"/.test(indexSrc) &&
+    /id="atlasUndoBtn"/.test(indexSrc) &&
+    /function atlasRefreshToolButtons_\(\)/.test(workspaceSrc) &&
+    /function atlasRefreshHistoryButtons_\(\)/.test(workspaceSrc));
+
+  log("the history and editor modules load before the workspace",
+    clientSrc.indexOf("include('scripts/atlas-history')") < clientSrc.indexOf("include('scripts/atlas-editor')") &&
+    clientSrc.indexOf("include('scripts/atlas-editor')") < clientSrc.indexOf("include('scripts/atlas-workspace')"));
+}
+
+(async function () {
+  await behavioralPins();
+  sourcePins();
+  console.log("");
+  console.log(passed + " passed, " + failed + " failed");
+  if (failed) process.exit(1);
+})();

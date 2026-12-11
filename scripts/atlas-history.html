@@ -1,0 +1,57 @@
+    // ============================================================
+    // ATLAS HISTORY - the undo/redo record stack (the SCE shape:
+    // {undo, redo}, cap 50, single-flight replay).
+    //
+    // Records are plain state snapshots, never closures:
+    //   { label, before, after } where before/after is a feature row
+    //   snapshot or null (null = the feature does not exist).
+    // Undo applies `before`, redo applies `after` - so an operation
+    // is always reversible in both directions (spec A.16: edits are
+    // reversible; nothing is silently lost).
+    // ============================================================
+
+    var atlasHistory = {
+      undo: [],
+      redo: [],
+      busy: false,
+      cap: 50
+    };
+
+    function atlasHistoryPush_(record) {
+      atlasHistory.undo.push(record);
+      atlasHistory.redo = [];
+      if (atlasHistory.undo.length > atlasHistory.cap) atlasHistory.undo.shift();
+      if (typeof atlasRefreshHistoryButtons_ === "function") atlasRefreshHistoryButtons_();
+    }
+
+    function atlasHistoryRun_(stackName) {
+      if (atlasHistory.busy) return Promise.resolve(false);
+      var from = stackName === "redo" ? atlasHistory.redo : atlasHistory.undo;
+      var to = stackName === "redo" ? atlasHistory.undo : atlasHistory.redo;
+      if (!from.length) return Promise.resolve(false);
+      var record = from.pop();
+      var target = stackName === "redo" ? record.after : record.before;
+      atlasHistory.busy = true;
+      return atlasHistoryApply_(target, record.featureId)
+        .then(function () {
+          to.push(record);
+          atlasHistory.busy = false;
+          if (typeof atlasRefreshHistoryButtons_ === "function") atlasRefreshHistoryButtons_();
+          return true;
+        })
+        .catch(function (err) {
+          atlasHistory.busy = false;
+          // Put the record back so history never silently swallows it.
+          from.push(record);
+          if (typeof atlasRefreshHistoryButtons_ === "function") atlasRefreshHistoryButtons_();
+          throw err;
+        });
+    }
+
+    function atlasUndo_() {
+      return atlasHistoryRun_("undo");
+    }
+
+    function atlasRedo_() {
+      return atlasHistoryRun_("redo");
+    }

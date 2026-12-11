@@ -391,6 +391,20 @@
         });
     });
 
+    // Undo of a feature delete: bring the row back (restorable).
+    _sbDefine('restoreAtlasFeature', function (featureId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      return sbClient.from('atlas_features')
+        .update({ deleted_at: null, updated_at: new Date().toISOString() })
+        .eq('id', featureId)
+        .select()
+        .single()
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, feature: res.data });
+        });
+    });
+
     // ---- background images (spec 14.6: the atlas-assets bucket,
     // backgrounds/ prefix; v1 keeps the app's public-URL model) ----
 
