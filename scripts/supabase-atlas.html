@@ -240,13 +240,28 @@
     _sbDefine('deleteAtlasLayer', function (layerId) {
       if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
       var now = new Date().toISOString();
-      return sbClient.from('atlas_layers')
-        .update({ deleted_at: now, updated_at: now })
-        .eq('id', layerId)
-        .is('deleted_at', null)
+      var stamp = { deleted_at: now, updated_at: now };
+      // All-or-nothing: a layer's features go with it, and a failed leg
+      // rolls back so nothing is half-deleted (restorable wholesale).
+      var done = [];
+      return sbClient.from('atlas_features').update(stamp).eq('layer_id', layerId).is('deleted_at', null)
+        .then(function (res) {
+          if (res.error) throw res.error;
+          done.push('atlas_features');
+          return sbClient.from('atlas_layers').update(stamp).eq('id', layerId).is('deleted_at', null);
+        })
         .then(function (res) {
           if (res.error) throw res.error;
           return JSON.stringify({ ok: true });
+        })
+        .catch(function (err) {
+          var rollback = done.map(function (table) {
+            return sbClient.from(table).update({ deleted_at: null }).eq('layer_id', layerId);
+          });
+          rollback.push(sbClient.from('atlas_layers').update({ deleted_at: null }).eq('id', layerId));
+          return Promise.all(rollback).then(function () {
+            return JSON.stringify({ ok: false, error: String(err && err.message || err) });
+          });
         });
     });
 
@@ -374,4 +389,26 @@
           if (res.error) throw res.error;
           return JSON.stringify({ ok: true });
         });
+    });
+
+    // ---- background images (spec 14.6: the atlas-assets bucket,
+    // backgrounds/ prefix; v1 keeps the app's public-URL model) ----
+
+    _sbDefine('uploadAtlasBackground', function (fileName, mimeType, dataUrl) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      try {
+        var blob = _dataUrlToBlob(dataUrl, mimeType);
+        var leaf = _sanitizeStorageName(String(fileName || 'background').replace(/\.[^.]+$/, '')) || 'background';
+        var path = 'backgrounds/' + Date.now() + '-' + Math.random().toString(36).slice(2, 10) + '-' + leaf + '.png';
+        return sbClient.storage.from('atlas-assets').upload(path, blob, {
+          contentType: String(mimeType || 'image/png').trim() || 'image/png',
+          upsert: false
+        }).then(function (res) {
+          if (res.error) throw res.error;
+          var pub = sbClient.storage.from('atlas-assets').getPublicUrl(path);
+          return JSON.stringify({ ok: true, url: pub && pub.data ? pub.data.publicUrl : '', path: path });
+        });
+      } catch (e) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: String(e && e.message || e) }));
+      }
     });

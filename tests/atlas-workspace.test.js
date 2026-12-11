@@ -102,7 +102,7 @@ log("focus mode KEEPS the Maps and Properties sections (never hides the workspac
 // ---- Phase 1c: the workspace works on real map records ----
 
 log("the canvas mounts real map records on the Phase 0 painting engine",
-  /function atlasMountMap_\(record, features\)/.test(canvasSrc) &&
+  /function atlasMountMap_\(record, features, layers\)/.test(canvasSrc) &&
   /atlasCreateMap\("atlasMapCanvas"/.test(canvasSrc) &&
   /atlasStampLayer\(map\)/.test(canvasSrc) &&
   /atlasScaleBar\(map, atlasCalibrationOf\(record\)/.test(canvasSrc));
@@ -112,11 +112,11 @@ log("stored features paint through the render stack (landmass/road/river/asset/l
   /case "landmass":/.test(canvasSrc) &&
   /atlasRoadGroup\(map, coords/.test(canvasSrc) &&
   /atlasRiverGroup\(map, coords/.test(canvasSrc) &&
-  /paintLayer\.render\(\{ stamps: stamps, labels: labels/.test(canvasSrc));
+  /entry\.stampLayer\.render\(\{\s*stamps: entry\.stamps,\s*labels: entry\.labels/.test(canvasSrc));
 
 log("style presets change only the look - geometry is repainted untouched",
   /function atlasApplyStylePreset_\(presetName\)/.test(canvasSrc) &&
-  /atlasMountMap_\(atlasCanvas\.record, atlasCanvas\.features\)/.test(canvasSrc) &&
+  /atlasMountMap_\(atlasCanvas\.record, atlasCanvas\.features, atlasWorkspace\.layers\)/.test(canvasSrc) &&
   /ATLAS_STYLE_PRESETS\[atlasCanvas\.presetName\]/.test(canvasSrc));
 
 log("map CRUD is wired end to end (create/rename/duplicate/archive/restore)",
@@ -147,6 +147,44 @@ log("the vendored Leaflet and atlas modules load before the workspace",
   /include\('scripts\/atlas-canvas'\)/.test(clientSrc) &&
   clientSrc.indexOf("include('scripts/atlas-canvas')") < clientSrc.indexOf("include('scripts/atlas-workspace')") &&
   /vendor\/leaflet-1\.9\.4\/leaflet\.css/.test(indexSrc));
+
+// ---- Phase 1d: layer stack + background import ----
+
+log("the explorer hosts the AE-style layer stack (spec p11)",
+  /id="atlasLayerList"/.test(indexSrc) &&
+  /id="atlasLayerNew"/.test(indexSrc) &&
+  /atlasLayerList: document\.getElementById\("atlasLayerList"\)/.test(elCacheSrc) &&
+  /function renderAtlasLayerList\(\)/.test(workspaceSrc));
+
+log("layers manage name/type/order/visibility/lock - display only, never the data",
+  /function atlasLayerMove_\(layerId, dir\)/.test(workspaceSrc) &&
+  /function atlasLayerToggleVisible_\(layerId\)/.test(workspaceSrc) &&
+  /function atlasLayerToggleLocked_\(layerId\)/.test(workspaceSrc) &&
+  /value="landmass">Landmass/.test(workspaceSrc) &&
+  /function atlasRefreshLayerVisibility_\(\)[\s\S]*?entry\.visible = entry\.layer \? entry\.layer\.visible !== false : true/.test(canvasSrc) &&
+  (function () {
+    const m = canvasSrc.match(/function atlasRefreshLayerVisibility_\(\) \{[\s\S]*?\n    \}/);
+    return !!m && !/(delete|\.remove\()/.test(m[0]);
+  })());
+
+log("layer zoom-ranges and opacity apply as display toggles on the painters",
+  /function atlasApplyLayerZoomRanges_\(\)/.test(canvasSrc) &&
+  /zoom_min == null \|\| z >= Number\(l\.zoom_min\)/.test(canvasSrc) &&
+  /function atlasSetGroupOpacity_\(group, opacity\)/.test(canvasSrc) &&
+  /id="atlasLayerZoomMin"/.test(workspaceSrc) &&
+  /id="atlasLayerOpacity"/.test(workspaceSrc) &&
+  /opacity: opacity/.test(canvasSrc));
+
+log("deleting a layer goes through the cascading soft delete (restorable)",
+  /function atlasLayerDelete_\(layerId\)/.test(workspaceSrc) &&
+  /atlasCall_\("deleteAtlasLayer", \[l\.id\]\)/.test(workspaceSrc));
+
+log("the background image is an underlay aligned to the coordinate bounds",
+  /function atlasSetBackground_\(url\)/.test(canvasSrc) &&
+  /L\.imageOverlay\(record\.background_image_url,/.test(canvasSrc) &&
+  /\[\[0, 0\], \[Number\(record\.map_height\) \|\| 800, Number\(record\.map_width\) \|\| 1200\]\]/.test(canvasSrc) &&
+  /atlasCall_\("uploadAtlasBackground"/.test(workspaceSrc) &&
+  /id="atlasBgFile"/.test(workspaceSrc));
 
 log("atlas focus collapses the SAME shell columns as the writing focus (full-screen map)",
   /body\.writing-focus-mode \.sidebar,\s*body\.writing-focus-mode \.details \{\s*display: none;/.test(stylesSrc) &&

@@ -12,6 +12,9 @@
       archivedMaps: [],
       activeMapId: null,
       activeMap: null,
+      layers: [],
+      features: [],
+      selectedLayerId: null,
       loading: false,
       creating: false,
       status: "",
@@ -27,6 +30,11 @@
         if (el.atlasMapNew) {
           bindUiOnce(el.atlasMapNew, "atlas-map-new", "click", function () {
             atlasBeginCreateMap_();
+          });
+        }
+        if (el.atlasLayerNew) {
+          bindUiOnce(el.atlasLayerNew, "atlas-layer-new", "click", function () {
+            atlasLayerCreate_();
           });
         }
       }
@@ -103,7 +111,9 @@
         if (atlasWorkspace.activeMapId !== id) return;
         atlasWorkspace.features = results[0].features || [];
         atlasWorkspace.layers = results[1].layers || [];
-        atlasMountMap_(record, atlasWorkspace.features);
+        atlasWorkspace.selectedLayerId = null;
+        atlasMountMap_(record, atlasWorkspace.features, atlasWorkspace.layers);
+        renderAtlasLayerList();
       });
     }
 
@@ -280,6 +290,7 @@
 
     function renderAtlasWorkspace() {
       renderAtlasMapList();
+      renderAtlasLayerList();
       renderAtlasInspector();
     }
 
@@ -336,6 +347,149 @@
       });
     }
 
+    // ---- layer stack (spec p11: name/type/order/visibility/lock;
+    // layers hide display ONLY - hidden layers stay in the data) ----
+
+    function renderAtlasLayerList() {
+      if (!el.atlasLayerList) return;
+      if (el.atlasLayerNew) el.atlasLayerNew.disabled = !atlasWorkspace.activeMap;
+      if (!atlasWorkspace.activeMap) {
+        el.atlasLayerList.innerHTML = '<div class="atlas-empty-state tiny muted">Select a map to manage its layers.</div>';
+        return;
+      }
+      if (!atlasWorkspace.layers.length) {
+        el.atlasLayerList.innerHTML = '<div class="atlas-empty-state tiny muted">No layers yet. Features land on the layer you select.</div>';
+        return;
+      }
+      el.atlasLayerList.innerHTML = atlasWorkspace.layers.map(function (l) {
+        var cls = "atlas-layer-row" + (l.id === atlasWorkspace.selectedLayerId ? " is-active" : "");
+        return '<div class="' + cls + '" data-atlas-layer-id="' + Number(l.id) + '">' +
+          '<span class="atlas-layer-name"></span>' +
+          '<span class="atlas-layer-actions">' +
+          '<button type="button" class="atlas-layer-btn" data-layer-act="up" title="Move up">&#9650;</button>' +
+          '<button type="button" class="atlas-layer-btn" data-layer-act="down" title="Move down">&#9660;</button>' +
+          '<button type="button" class="atlas-layer-btn" data-layer-act="eye" title="Show / hide"></button>' +
+          '<button type="button" class="atlas-layer-btn" data-layer-act="lock" title="Lock / unlock"></button>' +
+          '</span></div>';
+      }).join("");
+
+      Array.prototype.forEach.call(el.atlasLayerList.querySelectorAll(".atlas-layer-row"), function (row, i) {
+        var l = atlasWorkspace.layers[i];
+        row.querySelector(".atlas-layer-name").textContent = String(l.name || "Layer");
+        var eye = row.querySelector('[data-layer-act="eye"]');
+        eye.textContent = l.visible !== false ? "\u25C9" : "\u25CB";
+        var lock = row.querySelector('[data-layer-act="lock"]');
+        lock.textContent = l.locked ? "L" : "l";
+        if (l.locked) lock.classList.add("is-on");
+        row.addEventListener("click", function (ev) {
+          var act = ev.target && ev.target.getAttribute && ev.target.getAttribute("data-layer-act");
+          if (act === "up") return atlasLayerMove_(l.id, -1);
+          if (act === "down") return atlasLayerMove_(l.id, 1);
+          if (act === "eye") return atlasLayerToggleVisible_(l.id);
+          if (act === "lock") return atlasLayerToggleLocked_(l.id);
+          selectAtlasLayer(l.id);
+        });
+      });
+    }
+
+    function selectAtlasLayer(layerId) {
+      atlasWorkspace.selectedLayerId = Number(layerId) || null;
+      renderAtlasLayerList();
+      renderAtlasInspector();
+    }
+
+    function atlasLayerFor_(layerId) {
+      return atlasWorkspace.layers.filter(function (l) { return l.id === Number(layerId); })[0];
+    }
+
+    // Save a layer row (revision-checked) and refresh the painters'
+    // visibility/zoom-range/opacity in place - geometry untouched.
+    function atlasLayerSave_(layer) {
+      return atlasCall_("saveAtlasLayer", [JSON.stringify(layer)]).then(function (res) {
+        if (res.layer) {
+          atlasWorkspace.layers = atlasWorkspace.layers.map(function (l) {
+            return l.id === res.layer.id ? res.layer : l;
+          });
+          var entry = atlasCanvas.layersById[res.layer.id];
+          if (entry) entry.layer = res.layer;
+        }
+        if (typeof atlasRefreshLayerVisibility_ === "function") atlasRefreshLayerVisibility_();
+        renderAtlasLayerList();
+        return res;
+      });
+    }
+
+    function atlasLayerCreate_() {
+      if (!atlasWorkspace.activeMap) return;
+      atlasCall_("saveAtlasLayer", [JSON.stringify({
+        map_id: atlasWorkspace.activeMap.id,
+        name: "Layer " + (atlasWorkspace.layers.length + 1),
+        layer_type: "artwork",
+        position: atlasWorkspace.layers.length
+      })]).then(function (res) {
+        atlasWorkspace.layers.push(res.layer);
+        atlasWorkspace.selectedLayerId = res.layer.id;
+        atlasMountMap_(atlasWorkspace.activeMap, atlasWorkspace.features, atlasWorkspace.layers);
+        renderAtlasWorkspace();
+      }).catch(function (err) {
+        atlasWorkspace.status = "Could not create layer: " + ((err && err.message) || err);
+        renderAtlasWorkspace();
+      });
+    }
+
+    function atlasLayerMove_(layerId, dir) {
+      var idx = atlasWorkspace.layers.findIndex(function (l) { return l.id === Number(layerId); });
+      var swapIdx = idx + dir;
+      if (idx < 0 || swapIdx < 0 || swapIdx >= atlasWorkspace.layers.length) return;
+      var a = atlasWorkspace.layers[idx];
+      var b = atlasWorkspace.layers[swapIdx];
+      var posA = a.position;
+      a.position = b.position;
+      b.position = posA;
+      atlasWorkspace.layers.sort(function (x, y) { return x.position - y.position; });
+      renderAtlasLayerList();
+      atlasLayerSave_(a).then(function () { return atlasLayerSave_(b); }).catch(function () {
+        loadAtlasDataForSelectedProject();
+      });
+    }
+
+    function atlasLayerToggleVisible_(layerId) {
+      var l = atlasLayerFor_(layerId);
+      if (!l) return;
+      l.visible = l.visible === false;
+      atlasLayerSave_(l).catch(function () {
+        l.visible = l.visible === false;
+        renderAtlasLayerList();
+      });
+    }
+
+    function atlasLayerToggleLocked_(layerId) {
+      var l = atlasLayerFor_(layerId);
+      if (!l) return;
+      l.locked = !l.locked;
+      atlasLayerSave_(l).catch(function () {
+        l.locked = !l.locked;
+        renderAtlasLayerList();
+      });
+    }
+
+    function atlasLayerDelete_(layerId) {
+      var l = atlasLayerFor_(layerId);
+      if (!l) return;
+      if (typeof confirm === "function" &&
+          !confirm("Delete layer '" + (l.name || "Layer") + "' and its features? Both are archived and can be restored.")) {
+        return;
+      }
+      atlasCall_("deleteAtlasLayer", [l.id]).then(function () {
+        if (atlasWorkspace.selectedLayerId === l.id) atlasWorkspace.selectedLayerId = null;
+        atlasWorkspace.status = "Layer archived with its features.";
+        return selectAtlasMap(atlasWorkspace.activeMapId);
+      }).catch(function (err) {
+        atlasWorkspace.status = "Could not delete layer: " + ((err && err.message) || err);
+        renderAtlasWorkspace();
+      });
+    }
+
     function renderAtlasInspector() {
       if (!el.atlasInspectorBody) return;
       if (atlasWorkspace.creating) {
@@ -388,7 +542,9 @@
         '</div>' +
         '<div class="tiny muted" id="atlasCalReadout"></div>' +
         '<div class="atlas-form-actions" id="atlasFormActions"></div>' +
-        '<div class="tiny atlas-form-status" id="atlasFormStatus"></div>';
+        '<div class="tiny atlas-form-status" id="atlasFormStatus"></div>' +
+        '<div id="atlasBackgroundSection"></div>' +
+        '<div id="atlasLayerSection"></div>';
 
       var nameEl = body.querySelector("#atlasMapName");
       var typeEl = body.querySelector("#atlasMapType");
@@ -510,6 +666,106 @@
       archiveBtn.textContent = "Archive map";
       archiveBtn.addEventListener("click", atlasArchiveMap_);
       actions.appendChild(archiveBtn);
+
+      renderAtlasBackgroundSection_();
+      renderAtlasLayerSection_();
+    }
+
+    // ---- background image (spec 14.6): an underlay aligned to the
+    // map's coordinate bounds; stored as a public URL on the record.
+    function renderAtlasBackgroundSection_() {
+      var host = el.atlasInspectorBody.querySelector("#atlasBackgroundSection");
+      var record = atlasWorkspace.activeMap;
+      if (!host || !record) return;
+      host.innerHTML =
+        '<div class="atlas-form-title">Background image</div>' +
+        '<div class="tiny muted">An underlay aligned to the map\u2019s coordinate bounds.</div>' +
+        '<div class="atlas-form-actions">' +
+        '<input id="atlasBgFile" type="file" accept="image/*" style="display:none" />' +
+        '<button type="button" id="atlasBgUpload">Upload image</button>' +
+        '<button type="button" id="atlasBgClear" class="atlas-danger-btn">Remove</button>' +
+        '</div><div class="tiny atlas-form-status" id="atlasBgStatus"></div>';
+      var fileEl = host.querySelector("#atlasBgFile");
+      var statusEl = host.querySelector("#atlasBgStatus");
+      statusEl.textContent = record.background_image_url ? "A background image is set." : "";
+      host.querySelector("#atlasBgUpload").addEventListener("click", function () { fileEl.click(); });
+      host.querySelector("#atlasBgClear").addEventListener("click", function () {
+        atlasSetBackground_(null);
+        statusEl.textContent = "Background removed.";
+      });
+      fileEl.addEventListener("change", function () {
+        var file = fileEl.files && fileEl.files[0];
+        if (!file) return;
+        statusEl.textContent = "Uploading\u2026";
+        var reader = new FileReader();
+        reader.onload = function () {
+          atlasCall_("uploadAtlasBackground", [file.name, file.type || "image/png", String(reader.result)])
+            .then(function (res) {
+              atlasSetBackground_(res.url);
+              statusEl.textContent = "Background set.";
+            })
+            .catch(function (err) {
+              statusEl.textContent = "Upload failed: " + ((err && err.message) || err) +
+                " (is the atlas-assets bucket created and public?)";
+            });
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    // ---- selected layer properties (spec p11) ----
+    function renderAtlasLayerSection_() {
+      var host = el.atlasInspectorBody.querySelector("#atlasLayerSection");
+      if (!host) return;
+      var l = atlasLayerFor_(atlasWorkspace.selectedLayerId);
+      if (!l) {
+        host.innerHTML = '<div class="atlas-form-title">Layer</div>' +
+          '<div class="tiny muted">Select a layer in the stack to edit it. ' +
+          'New features land on the selected layer.</div>';
+        return;
+      }
+      host.innerHTML =
+        '<div class="atlas-form-title">Selected layer</div>' +
+        '<label class="atlas-form-field"><span>Name</span><input id="atlasLayerName" type="text" /></label>' +
+        '<label class="atlas-form-field"><span>Type</span><select id="atlasLayerType">' +
+        '<option value="artwork">Artwork</option><option value="landmass">Landmass</option>' +
+        '<option value="region">Region</option><option value="water">Water</option>' +
+        '<option value="road">Roads</option><option value="asset">Assets</option>' +
+        '<option value="label">Labels</option><option value="route">Routes</option></select></label>' +
+        '<label class="atlas-form-field"><span>Opacity</span><input id="atlasLayerOpacity" type="range" min="0" max="1" step="0.05" /></label>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Zoom min</span><input id="atlasLayerZoomMin" type="number" step="0.25" /></label>' +
+        '<label class="atlas-form-field"><span>Zoom max</span><input id="atlasLayerZoomMax" type="number" step="0.25" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-actions">' +
+        '<button type="button" id="atlasLayerDelete" class="atlas-danger-btn">Delete layer</button>' +
+        '</div>';
+      var nameEl = host.querySelector("#atlasLayerName");
+      var typeEl = host.querySelector("#atlasLayerType");
+      var opacityEl = host.querySelector("#atlasLayerOpacity");
+      var zoomMinEl = host.querySelector("#atlasLayerZoomMin");
+      var zoomMaxEl = host.querySelector("#atlasLayerZoomMax");
+      nameEl.value = String(l.name || "");
+      typeEl.value = String(l.layer_type || "artwork");
+      opacityEl.value = String(l.opacity != null ? l.opacity : 1);
+      zoomMinEl.value = l.zoom_min != null ? String(l.zoom_min) : "";
+      zoomMaxEl.value = l.zoom_max != null ? String(l.zoom_max) : "";
+      function saveLayerFields() {
+        l.name = nameEl.value.trim() || l.name;
+        l.layer_type = typeEl.value;
+        l.opacity = Number(opacityEl.value);
+        l.zoom_min = zoomMinEl.value === "" ? null : Number(zoomMinEl.value);
+        l.zoom_max = zoomMaxEl.value === "" ? null : Number(zoomMaxEl.value);
+        atlasLayerSave_(l).then(function () {
+          if (typeof atlasApplyLayerZoomRanges_ === "function") atlasApplyLayerZoomRanges_();
+        });
+      }
+      [nameEl, typeEl, opacityEl, zoomMinEl, zoomMaxEl].forEach(function (elm) {
+        elm.addEventListener("change", saveLayerFields);
+      });
+      host.querySelector("#atlasLayerDelete").addEventListener("click", function () {
+        atlasLayerDelete_(l.id);
+      });
     }
 
     // Focus mode (canvas full width): the map container resizes, so

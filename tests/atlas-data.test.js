@@ -79,7 +79,8 @@ log("RLS is enabled with the standard authenticated policy on all three tables",
 
 const crudNames = ["listAtlasMaps", "listArchivedAtlasMaps", "getAtlasMap", "saveAtlasMap", "deleteAtlasMap", "restoreAtlasMap",
   "listAtlasLayers", "saveAtlasLayer", "deleteAtlasLayer",
-  "listAtlasFeatures", "saveAtlasFeature", "saveAtlasFeaturesBulk", "deleteAtlasFeature"];
+  "listAtlasFeatures", "saveAtlasFeature", "saveAtlasFeaturesBulk", "deleteAtlasFeature",
+  "uploadAtlasBackground"];
 log("every Atlas CRUD endpoint is registered",
   crudNames.every(function (n) { return crudSrc.indexOf("_sbDefine('" + n + "'") !== -1; }),
   crudNames.filter(function (n) { return crudSrc.indexOf("_sbDefine('" + n + "'") === -1; }).join(", "));
@@ -111,6 +112,16 @@ log("the calibration method is persisted (spec 5.2 dimensions/line/schematic)",
     read("migrations/20261211_add_atlas_maps_calibration_method.sql")) &&
   /calibration_method: m\.calibration_method \|\| 'schematic'/.test(crudSrc) &&
   (crudSrc.match(/calibration_method: m\.calibration_method \|\| 'schematic'/g) || []).length === 2);
+
+log("deleting a layer takes its features together and rolls back on failure",
+  /_sbDefine\('deleteAtlasLayer'[\s\S]*?from\('atlas_features'\)[\s\S]*?from\('atlas_layers'\)/.test(crudSrc) &&
+  /rollback\.push\(sbClient\.from\('atlas_layers'\)/.test(crudSrc));
+
+log("background images land in the atlas-assets bucket under backgrounds/ (spec 14.6)",
+  /_sbDefine\('uploadAtlasBackground'/.test(crudSrc) &&
+  /storage\.from\('atlas-assets'\)\.upload\(path/.test(crudSrc) &&
+  /'backgrounds\/' \+ Date\.now\(\)/.test(crudSrc) &&
+  /getPublicUrl\(path\)/.test(crudSrc));
 
 // ---- autosave channel (save-manager + workspace) ----
 
