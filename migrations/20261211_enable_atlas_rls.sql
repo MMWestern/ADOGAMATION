@@ -20,3 +20,7 @@ CREATE POLICY "Authenticated full access" ON atlas_layers
 
 CREATE POLICY "Authenticated full access" ON atlas_features
   FOR ALL USING (auth.uid() IS NOT NULL) WITH CHECK (auth.uid() IS NOT NULL);
+
+-- Tell PostgREST to drop its schema cache so policies apply without a
+-- stale schema behind them.
+NOTIFY pgrst, 'reload schema';

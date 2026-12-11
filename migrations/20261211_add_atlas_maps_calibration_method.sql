@@ -8,3 +8,7 @@
 -- safe default for existing rows (schematic = unscaled).
 
 ALTER TABLE atlas_maps ADD COLUMN IF NOT EXISTS calibration_method TEXT NOT NULL DEFAULT 'schematic';
+
+-- Tell PostgREST to drop its schema cache so the column is visible
+-- to clients immediately after applying this file.
+NOTIFY pgrst, 'reload schema';

@@ -89,3 +89,7 @@ CREATE TABLE IF NOT EXISTS atlas_features (
 CREATE INDEX IF NOT EXISTS idx_atlas_features_map ON atlas_features(map_id);
 CREATE INDEX IF NOT EXISTS idx_atlas_features_layer ON atlas_features(layer_id);
 CREATE INDEX IF NOT EXISTS idx_atlas_features_codex ON atlas_features(codex_entity_id);
+
+-- Tell PostgREST to drop its schema cache so the tables are visible
+-- to clients immediately after applying this file.
+NOTIFY pgrst, 'reload schema';
