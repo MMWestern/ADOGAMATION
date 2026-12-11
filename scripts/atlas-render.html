@@ -155,6 +155,7 @@
         opacity: 0.95,
         lineCap: "round",
         lineJoin: "round",
+        dashArray: opts.dashArray || null,
         interactive: false,
         pmIgnore: true
       }).addTo(group);
@@ -164,11 +165,98 @@
         opacity: 1,
         lineCap: "round",
         lineJoin: "round",
+        dashArray: opts.dashArray || null,
         interactive: false,
         pmIgnore: true
       }).addTo(group);
       return group;
     }
+
+    // ---- rivers (spec 6.3: editable curved water paths) ----
+
+    function atlasRiverGroup(map, coords, opts) {
+      opts = opts || {};
+      var latlngs = coords.map(atlasToLeaflet);
+      var group = L.layerGroup();
+      L.polyline(latlngs, {
+        color: opts.edgeColor || "#5b8494",
+        weight: (opts.weight || 7) + 2,
+        opacity: 0.8,
+        lineCap: "round",
+        lineJoin: "round",
+        interactive: false,
+        pmIgnore: true
+      }).addTo(group);
+      L.polyline(latlngs, {
+        color: opts.color || "#7fa3b2",
+        weight: opts.weight || 7,
+        opacity: 1,
+        lineCap: "round",
+        lineJoin: "round",
+        interactive: false,
+        pmIgnore: true
+      }).addTo(group);
+      return group;
+    }
+
+    // ---- visual style presets (spec 7.6) ----
+    //
+    // A preset is PURE STYLE: colours, textures, stroke weights,
+    // filters. It carries NO coordinates and NO lengths - switching
+    // presets must never move a feature or change a measured
+    // distance. Natural and parchment first (spec: prioritise those);
+    // political and blueprint follow later.
+    var ATLAS_STYLE_PRESETS = {
+      natural: {
+        label: "Natural atlas",
+        sea: "#7fa3b2",
+        land: {
+          texture: "atlasTexGrass", textureColor: "#aebd8c",
+          coast: "#33505a", coastWidth: 1.6,
+          halo: ["#bfe0e6", "#cfe9ee", "#e3f2f5"],
+          haloWidths: [22, 13, 6], haloOpacities: [0.35, 0.5, 0.7]
+        },
+        lake: {
+          texture: "atlasTexWater", textureColor: "#7fa3b2",
+          coast: "#33505a", coastWidth: 1.6,
+          halo: ["#bfe0e6", "#d4e8ee"], haloWidths: [14, 7], haloOpacities: [0.5, 0.7]
+        },
+        field: {
+          texture: "atlasTexField", textureColor: "#d3bd85",
+          coast: "#8a6a45", coastWidth: 1.2,
+          halo: [], haloWidths: [], haloOpacities: []
+        },
+        river: { color: "#7fa3b2", edgeColor: "#5b8494", weight: 7 },
+        road: { color: "#d9b98a", casingColor: "#6b4a2f", weight: 6 },
+        assetFilter: "",
+        styleClass: "atlas-style-natural",
+        labelTone: { region: "#41502f", ocean: "#f2f7f8", place: "#2e2a20", landmark: "#4a3b2f" }
+      },
+      parchment: {
+        label: "Parchment",
+        sea: "#d9c79e",
+        land: {
+          texture: "atlasTexPaper", textureColor: "#e6d6ab",
+          coast: "#5f4326", coastWidth: 2.2,
+          halo: ["#b59a6b", "#cdb588"], haloWidths: [12, 6], haloOpacities: [0.65, 0.8]
+        },
+        lake: {
+          texture: "atlasTexPaperWater", textureColor: "#d9c79e",
+          coast: "#5f4326", coastWidth: 1.8,
+          halo: ["#b59a6b"], haloWidths: [8], haloOpacities: [0.7]
+        },
+        field: {
+          texture: "atlasTexField", textureColor: "#d3bd85",
+          coast: "#6b4a2f", coastWidth: 1,
+          halo: [], haloWidths: [], haloOpacities: []
+        },
+        river: { color: "#cdb588", edgeColor: "#5f4326", weight: 6 },
+        road: { color: "#8a6a45", casingColor: "#5f4326", weight: 2, dashArray: "6 4" },
+        assetFilter: "sepia(0.5) saturate(0.75) contrast(0.95)",
+        styleClass: "atlas-style-parchment",
+        labelTone: { region: "#3d2c1a", ocean: "#4a3520", place: "#2b1f12", landmark: "#4a3520" }
+      }
+    };
 
     // ---- labels are styled map objects (spec 7.5) ----
 
@@ -185,11 +273,13 @@
         html: "<div class='atlas-label-text' style='" + styleAttr + "'>" + String(opts.text || "") + "</div>",
         iconSize: [0, 0]
       });
-      return L.marker(atlasToLeaflet(opts.at), {
+      var marker = L.marker(atlasToLeaflet(opts.at), {
         icon: icon,
         interactive: false,
         keyboard: false
-      }).addTo(map);
+      });
+      if (opts.addToMap !== false) marker.addTo(map);
+      return marker;
     }
 
     // ---- asset stamps (spec 6.5) ----
@@ -209,7 +299,8 @@
       // the src='...' attribute early - escape them too.
       var dataUri = "data:image/svg+xml;utf8," + encodeURIComponent(asset.svg).replace(/'/g, "%27");
       var html = "<img class='atlas-asset-img' src='" + dataUri + "' style='width:" + w + "px;height:" + h +
-        "px;" + (rotation ? "transform:rotate(" + rotation + "deg);" : "") + "' alt='' draggable='false' />";
+        "px;" + (rotation ? "transform:rotate(" + rotation + "deg);" : "") +
+        (opts.filter ? "filter:" + opts.filter + ";" : "") + "' alt='' draggable='false' />";
       var icon = L.divIcon({
         className: "atlas-asset",
         html: html,

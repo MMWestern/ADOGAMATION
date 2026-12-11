@@ -28,7 +28,7 @@ const api = new Function(
   "var L = { layerGroup: function () { return { addTo: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
   "\nreturn { atlasCoastlineDerived, atlasPointInRing, atlasScatterInRegion," +
-  " ATLAS_ASSETS, ATLAS_TEXTURE_DEFS, atlasSmoothPath, atlasRoughenPath };"
+  " ATLAS_ASSETS, ATLAS_TEXTURE_DEFS, ATLAS_STYLE_PRESETS, atlasSmoothPath, atlasRoughenPath };"
 )();
 
 console.log("== coastline pipeline (p8: control points -> smooth -> organic) ==");
@@ -127,6 +127,39 @@ log("every texture is authored in 0-1 tile space with a positive tile size",
 
 log("textures are data, not markup fragments (the injector builds patterns)",
   texIds.every(function (k) { return typeof api.ATLAS_TEXTURE_DEFS[k].content === "string"; }));
+
+console.log("\n== visual style presets (spec 7.6) ==");
+
+const presets = api.ATLAS_STYLE_PRESETS;
+log("natural and parchment presets exist (spec: prioritise these two)",
+  presets.natural && presets.parchment);
+
+log("every preset carries the full style surface (sea/land/lake/field/river/road/labels)",
+  ["natural", "parchment"].every(function (k) {
+    var p = presets[k];
+    return p.sea && p.land && p.lake && p.field && p.river && p.road &&
+      p.labelTone && typeof p.assetFilter === "string" && p.styleClass;
+  }));
+
+log("every preset texture reference resolves to a real texture",
+  ["natural", "parchment"].every(function (k) {
+    var p = presets[k];
+    return [p.land, p.lake, p.field].every(function (s) {
+      var name = s.texture.replace("atlasTex", "").toLowerCase();
+      return Object.keys(api.ATLAS_TEXTURE_DEFS).some(function (key) {
+        return key.toLowerCase() === name;
+      });
+    });
+  }));
+
+// THE spec 7/7.6 rule: changing style must never change coordinates,
+// road lengths or Codex relationships. Presets are PURE STYLE - if a
+// coordinate ever sneaks into one, this pin fails.
+log("style presets are pure style - they carry NO coordinates or lengths",
+  ["natural", "parchment"].every(function (k) {
+    var str = JSON.stringify(presets[k]);
+    return !/"x"\s*:|"y"\s*:|coordinates|controlPoints|distance|codex/i.test(str);
+  }));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
