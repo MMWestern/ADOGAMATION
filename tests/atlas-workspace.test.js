@@ -90,12 +90,13 @@ log("ATLAS has a focus mode like the WRITING tab (canvas full width)",
   /"Exit Focus" : "Focus"/.test(bindEventsSrc) &&
   /function atlasOnFocusModeChanged/.test(workspaceSrc));
 
-log("focus mode hides the side panes, goes one column, and resets on leaving the tab",
+log("focus mode collapses the shell columns to full screen and resets on leaving the tab",
   /body\.atlas-focus-mode \.sidebar,/.test(stylesSrc) &&
   /body\.atlas-focus-mode \.layout \{\s*grid-template-columns: 1fr;/.test(stylesSrc) &&
-  /body\.atlas-focus-mode \.atlas-explorer,/.test(stylesSrc) &&
-  /body\.atlas-focus-mode \.atlas-workspace \{\s*grid-template-columns: 1fr;/.test(stylesSrc) &&
   /if \(safeTab !== "atlas"\) \{\s*document\.body\.classList\.remove\("atlas-focus-mode"\);/.test(clientSrc));
+
+log("focus mode KEEPS the Maps and Properties sections (never hides the workspace panes)",
+  !/body\.atlas-focus-mode \.atlas-(explorer|inspector|workspace)/.test(stylesSrc));
 
 log("atlas focus collapses the SAME shell columns as the writing focus (full-screen map)",
   /body\.writing-focus-mode \.sidebar,\s*body\.writing-focus-mode \.details \{\s*display: none;/.test(stylesSrc) &&
