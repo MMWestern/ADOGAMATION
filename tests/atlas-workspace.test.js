@@ -83,6 +83,18 @@ log("the shell wires ATLAS without touching any other tab's panel rules",
   /el\.writingInspectorPanel\.hidden = \(safeTab !== "workspace"\)/.test(clientSrc) &&
   /el\.codexTreePanel\.hidden = \(safeTab !== "codex"\)/.test(clientSrc));
 
+log("ATLAS has a focus mode like the WRITING tab (canvas full width)",
+  /id="atlasCanvasToolbar"[\s\S]*?id="atlasWorkspaceFocusButton"/.test(indexSrc) &&
+  /bindUiOnce\(el\.atlasWorkspaceFocusButton, "atlas-focus-toggle"/.test(bindEventsSrc) &&
+  /document\.body\.classList\.toggle\("atlas-focus-mode", next\)/.test(bindEventsSrc) &&
+  /"Exit Focus" : "Focus"/.test(bindEventsSrc) &&
+  /function atlasOnFocusModeChanged/.test(workspaceSrc));
+
+log("focus mode hides the side panes, goes one column, and resets on leaving the tab",
+  /body\.atlas-focus-mode \.atlas-explorer,/.test(stylesSrc) &&
+  /body\.atlas-focus-mode \.atlas-workspace \{\s*grid-template-columns: 1fr;/.test(stylesSrc) &&
+  /if \(safeTab !== "atlas"\) \{\s*document\.body\.classList\.remove\("atlas-focus-mode"\);/.test(clientSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
