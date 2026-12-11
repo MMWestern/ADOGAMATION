@@ -72,12 +72,15 @@
         // transition actually finishes instead of snapping early.
         proto._animateZoom = function (center, zoom, startAnim, noUpdate) {
           if (!this._mapPane) return;
+          this._animateToCenter = center;
+          this._animateToZoom = zoom;
+          // Reveal-proofing: the animation is about to SHOW whatever it
+          // zooms out to - make sure that world is drawn first.
+          atlasEnsureZoomExtent_(this, center, zoom);
           if (startAnim) {
             this._animatingZoom = true;
             L.DomUtil.addClass(this._mapPane, "leaflet-zoom-anim");
           }
-          this._animateToCenter = center;
-          this._animateToZoom = zoom;
           this.fire("zoomanim", { center: center, zoom: zoom, noUpdate: noUpdate });
           this._tempFireZoomEvent = this._tempFireZoomEvent || (this._zoom !== this._animateToZoom);
           this._move(this._animateToCenter, this._animateToZoom, undefined, true);
@@ -112,10 +115,45 @@
           if (this._animatingZoom) this._atlasStopZoomAnim_();
           return stockResetView.call(this, center, zoom, noMoveStart);
         };
+
+        // Draw every renderer's canvas with a real margin (the drawn
+        // extent = view x (1 + 2*padding); content outside it does not
+        // exist until the next re-projection). Covers small gestures
+        // outright; the keeper below handles the rest.
+        L.Renderer.prototype.options.padding = ATLAS_RENDER_PADDING;
       }
 
       // Promote the element pan/drag transforms (see the CSS note).
       map._mapPane.style.willChange = "transform";
+
+      // Drawn-extent keeper: 'move' fires on EVERY drag mousemove and
+      // every inertia/pan animation frame (Map.Drag._onDrag) - keep
+      // the drawn extent ahead of what they can reveal.
+      map.on("move", function () {
+        if (map._atlasExtentQueued) return;
+        map._atlasExtentQueued = true;
+        requestAnimationFrame(function () {
+          map._atlasExtentQueued = false;
+          if (!map._loaded) return;
+          var size = map.getSize();
+          var vMin = map.containerPointToLayerPoint([0, 0]);
+          var vMax = { x: vMin.x + size.x, y: vMin.y + size.y };
+          var ka = ATLAS_EXTENT_KEEP_AHEAD * size.x;
+          var kh = ATLAS_EXTENT_KEEP_AHEAD * size.y;
+          var short = false;
+          atlasEachRenderer_(map, function (r) {
+            if (!atlasExtentCovers_(r,
+              { x: vMin.x - ka, y: vMin.y - kh },
+              { x: vMax.x + ka, y: vMax.y + kh })) short = true;
+          });
+          if (!short) return;
+          var ra = ATLAS_EXTENT_REFILL * size.x;
+          var rh = ATLAS_EXTENT_REFILL * size.y;
+          atlasEnsureExtent_(map,
+            { x: vMin.x - ra, y: vMin.y - rh },
+            { x: vMax.x + ra, y: vMax.y + rh });
+        });
+      });
     }
 
     // Compositor promotion: pan and zoom are pure transforms of the map
@@ -130,6 +168,89 @@
         "/* Atlas live interaction (atlasEnableLiveInteraction_): */\n" +
         ".leaflet-map-pane, .leaflet-zoom-animated { will-change: transform; }";
       document.head.appendChild(style);
+    }
+
+    // ---- drawn extent: revealed content must already exist ----
+    //
+    // Leaflet's SVG renderer draws only the current view expanded by
+    // options.padding and CLIPS everything else (the <svg> viewBox is
+    // exactly that rect). Panning or zooming out therefore reveals
+    // world that was never drawn - it stays blank until the full
+    // re-projection at moveend/zoomend ("content appears when I
+    // release the mouse or the zoom ends"). The keeper extends and
+    // re-centers the drawn extent BEFORE a gesture can reveal undrawn
+    // world: on pan (the move hook above) and on every zoom target,
+    // chained retargets included.
+    var ATLAS_RENDER_PADDING = 0.25;     // base drawn margin, each side
+    var ATLAS_EXTENT_KEEP_AHEAD = 0.1;   // act this far before the edge
+    var ATLAS_EXTENT_REFILL = 0.45;      // runway per recenter (pan)
+    var ATLAS_EXTENT_ZOOM_MARGIN = 0.3;  // runway around a zoom target
+    var ATLAS_EXTENT_MAX_PADDING = 1.5;  // raster-canvas safety cap
+
+    function atlasEachRenderer_(map, fn) {
+      var seen = [];
+      function visit(r) {
+        if (r && r._bounds && seen.indexOf(r) === -1) {
+          seen.push(r);
+          fn(r);
+        }
+      }
+      visit(map.options.renderer);
+      visit(map._renderer);
+      var perPane = map._paneRenderers || {};
+      Object.keys(perPane).forEach(function (k) { visit(perPane[k]); });
+    }
+
+    function atlasExtentCovers_(renderer, rMin, rMax) {
+      var b = renderer._bounds;
+      return b.min.x <= rMin.x && b.min.y <= rMin.y &&
+        b.max.x >= rMax.x && b.max.y >= rMax.y;
+    }
+
+    // Require the drawn extent to cover [rMin, rMax] (layer points);
+    // extend every renderer that falls short. During a pan the
+    // projection is unchanged (viewport-only change, no visual step);
+    // during a zoom the caller's zoomanim re-aims the transform right
+    // after, against the projection state _update just recorded.
+    function atlasEnsureExtent_(map, rMin, rMax) {
+      var size = map.getSize();
+      var vMin = map.containerPointToLayerPoint([0, 0]);
+      var vMax = { x: vMin.x + size.x, y: vMin.y + size.y };
+      var px = Math.max(vMin.x - rMin.x, rMax.x - vMax.x, 0) / size.x;
+      var py = Math.max(vMin.y - rMin.y, rMax.y - vMax.y, 0) / size.y;
+      var padding = Math.min(ATLAS_EXTENT_MAX_PADDING,
+        Math.max(ATLAS_RENDER_PADDING, px, py));
+      var changed = false;
+      atlasEachRenderer_(map, function (r) {
+        if (atlasExtentCovers_(r, rMin, rMax)) return;
+        r.options.padding = padding;
+        var wasAnimating = map._animatingZoom;
+        map._animatingZoom = false;  // suspend the renderer's update guard
+        r._update();
+        map._animatingZoom = wasAnimating;
+        changed = true;
+      });
+      // Co-located painted art (stamps/labels) re-anchors to the
+      // projection state the renderers just recorded.
+      if (changed) map.fire("atlasreproject");
+    }
+
+    // Cover the view a zoom target will show - expressed in the layer
+    // points the content is currently projected in (project(l, zoom) =
+    // k * project(l, current) for CRS.Simple scales, so a target-zoom
+    // pixel P sits at P/k - pixelOrigin today).
+    function atlasEnsureZoomExtent_(map, center, zoom) {
+      var size = map.getSize();
+      var k = map.getZoomScale(zoom);
+      if (!(k > 0)) return;
+      var c = map.project(center, zoom);
+      var origin = map.getPixelOrigin();
+      var m = ATLAS_EXTENT_ZOOM_MARGIN;
+      atlasEnsureExtent_(map,
+        { x: (c.x - size.x / 2) / k - origin.x - m * size.x,
+          y: (c.y - size.y / 2) / k - origin.y - m * size.y },
+        { x: (c.x + size.x / 2) / k - origin.x + m * size.x,
+          y: (c.y + size.y / 2) / k - origin.y + m * size.y });
     }
 
     // Leaflet geometry -> engine-independent Atlas coordinate arrays.

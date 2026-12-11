@@ -61,6 +61,7 @@ function makeEnv() {
 
   const L = {
     Map: function () {},
+    Renderer: { prototype: { options: {} } },
     DomUtil: {
       addClass: function (el, name) {
         state.classes.push(["add", name]);
@@ -78,6 +79,7 @@ function makeEnv() {
   L.Map.prototype = {
     _zoom: 0,
     _animatingZoom: false,
+    on: function (type) { state.events.push("on:" + type); },
     fire: function (type) { state.events.push(type); },
     _move: function (center, zoom) {
       this._zoom = zoom;
@@ -90,13 +92,22 @@ function makeEnv() {
 
   const load = new Function(
     "L", "document", "setTimeout", "clearTimeout",
-    engineSrc + "\nreturn { atlasEnableLiveInteraction_: atlasEnableLiveInteraction_ };"
+    engineSrc + "\nreturn { atlasEnableLiveInteraction_: atlasEnableLiveInteraction_," +
+      " atlasEnsureExtent_: atlasEnsureExtent_, atlasEnsureZoomExtent_: atlasEnsureZoomExtent_ };"
   );
   const api = load(L, documentStub, fakeSetTimeout, fakeClearTimeout);
 
   function makeMap() {
     const map = Object.create(L.Map.prototype);
     map._mapPane = { style: {}, _classes: {} };
+    // Extent-keeper geometry (trivial view; real maps always have it).
+    map.options = {};
+    map._loaded = true;
+    map.getSize = function () { return { x: 1000, y: 800 }; };
+    map.containerPointToLayerPoint = function () { return { x: 0, y: 0 }; };
+    map.getZoomScale = function () { return 1; };
+    map.project = function () { return { x: 500, y: 400 }; };
+    map.getPixelOrigin = function () { return { x: 0, y: 0 }; };
     return map;
   }
 
@@ -215,6 +226,81 @@ log("the live-interaction shim wraps the vendored Leaflet 1.9.4 internals explic
 // 8. Every map the engine creates gets the shim (no map left frozen).
 log("atlasCreateMap installs live interaction on every map it creates",
   /function atlasCreateMap[\s\S]*?atlasEnableLiveInteraction_\(map\);[\s\S]*?return map;/.test(engineSrc));
+
+// ---- drawn extent: revealed content must already exist ----
+// Leaflet's SVG canvas covers the view + padding and CLIPS everything
+// else - panning/zooming out revealed undrawn (blank) world until the
+// gesture ended. The keeper must extend the extent BEFORE the reveal.
+
+function makeExtentEnv(bounds) {
+  const env = makeEnv();
+  const map = env.makeMap();
+  map.options = {};
+  map.getSize = function () { return { x: 1000, y: 800 }; };
+  map.containerPointToLayerPoint = function () { return { x: 0, y: 0 }; };
+  map.getZoomScale = function () { return 0.5; };       // one level out
+  map.project = function () { return { x: 500, y: 400 }; };
+  map.getPixelOrigin = function () { return { x: 0, y: 0 }; };
+  const renderer = {
+    options: { padding: 0.25 },
+    _bounds: { min: { x: bounds.minX, y: bounds.minY }, max: { x: bounds.maxX, y: bounds.maxY } },
+    _updateCalls: 0,
+    _sawAnimating: null,
+    _update: function () {
+      this._updateCalls++;
+      this._sawAnimating = map._animatingZoom;
+      const p = this.options.padding;
+      this._bounds = {
+        min: { x: -p * 1000, y: -p * 800 },
+        max: { x: 1000 + p * 1000, y: 800 + p * 800 }
+      };
+    }
+  };
+  map._paneRenderers = { atlasShore: renderer };
+  return { env: env, map: map, renderer: renderer };
+}
+
+{
+  const t = makeExtentEnv({ minX: 0, minY: 0, maxX: 1000, maxY: 800 });
+  t.map._animatingZoom = true;
+  t.env.api.atlasEnsureZoomExtent_(t.map, { lat: 1 }, 0.5);
+  log("a zoom-out target's revealed world is drawn BEFORE the animation shows it",
+    t.renderer._updateCalls === 1 &&
+    t.renderer.options.padding > 1 &&
+    t.env.state.events.indexOf("atlasreproject") !== -1,
+    "calls=" + t.renderer._updateCalls + " padding=" + t.renderer.options.padding);
+  log("the forced update suspends the zoom-animation guard and restores it",
+    t.renderer._sawAnimating === false && t.map._animatingZoom === true,
+    "saw=" + t.renderer._sawAnimating + " now=" + t.map._animatingZoom);
+}
+
+{
+  const t = makeExtentEnv({ minX: -600, minY: -500, maxX: 1600, maxY: 1300 });
+  t.env.api.atlasEnsureExtent_(t.map, { x: -100, y: -100 }, { x: 900, y: 700 });
+  log("no redraw churn when the drawn extent already covers the reveal",
+    t.renderer._updateCalls === 0 &&
+    t.env.state.events.indexOf("atlasreproject") === -1);
+}
+
+log("pans get the same coverage via the per-mousemove move hook",
+  /map\.on\("move", function \(\)/.test(engineSrc) &&
+  /ATLAS_EXTENT_KEEP_AHEAD/.test(engineSrc) &&
+  /ATLAS_EXTENT_REFILL/.test(engineSrc));
+
+log("every zoom target is extent-checked inside _animateZoom (retargets included)",
+  /atlasEnsureZoomExtent_\(this, center, zoom\);/.test(engineSrc) &&
+  /ATLAS_EXTENT_ZOOM_MARGIN/.test(engineSrc));
+
+log("all renderers draw with a real margin (view x (1 + 2*padding))",
+  /L\.Renderer\.prototype\.options\.padding = ATLAS_RENDER_PADDING/.test(engineSrc) &&
+  /ATLAS_RENDER_PADDING = 0\.25/.test(engineSrc));
+
+log("extent growth is capped (the raster canvas may never run away)",
+  /ATLAS_EXTENT_MAX_PADDING = 1\.5/.test(engineSrc) &&
+  /Math\.min\(ATLAS_EXTENT_MAX_PADDING,/.test(engineSrc));
+
+log("forced re-projections re-anchor the co-located painted art (stamps/labels)",
+  /map\.fire\("atlasreproject"\)/.test(engineSrc));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
