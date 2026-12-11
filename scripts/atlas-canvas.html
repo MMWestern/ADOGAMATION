@@ -1,0 +1,177 @@
+    // ============================================================
+    // ATLAS CANVAS - mounts a stored map record on the painting
+    // engine proven in Phase 0 (atlas-core/engine/render/assets).
+    //
+    // Geometry comes from atlas_features rows (engine-independent
+    // {schemaVersion, type, coordinates} in Atlas {x,y}); style comes
+    // from the map's style preset plus per-feature style overrides.
+    // Style changes never change coordinates or distances.
+    // ============================================================
+
+    var atlasCanvas = {
+      map: null,
+      record: null,
+      paintLayer: null,
+      vectorGroup: null,
+      features: [],
+      presetName: "natural"
+    };
+
+    function atlasCalibrationOf(record) {
+      var scale = record && record.units_per_map_unit != null ? Number(record.units_per_map_unit) : null;
+      if (record && record.calibration_method === "schematic") return { method: "schematic", scale: null, unit: record.units || "mi" };
+      if (scale != null && isFinite(scale) && scale > 0) {
+        return {
+          method: record.calibration_method === "line" ? "line" : "dimensions",
+          scale: scale,
+          unit: record.units || "mi"
+        };
+      }
+      return { method: "schematic", scale: null, unit: (record && record.units) || "mi" };
+    }
+
+    function atlasMountMap_(record, features) {
+      atlasUnmountMap_();
+      if (!record || !el.atlasMapStage) return;
+      var presetName = ATLAS_STYLE_PRESETS[record.style_preset] ? record.style_preset : "natural";
+      var preset = ATLAS_STYLE_PRESETS[presetName];
+      atlasCanvas.record = record;
+      atlasCanvas.presetName = presetName;
+      atlasCanvas.features = features || [];
+
+      el.atlasMapStage.className = "atlas-map-stage " + preset.styleClass;
+      el.atlasMapStage.innerHTML =
+        '<div id="atlasMapCanvas" class="atlas-map-canvas"></div>' +
+        '<div id="atlasScaleBar" class="atlas-scale-bar"></div>';
+
+      var map = atlasCreateMap("atlasMapCanvas",
+        Number(record.map_width) || 1200,
+        Number(record.map_height) || 800,
+        {
+          minZoom: record.zoom_min != null ? Number(record.zoom_min) : -2,
+          maxZoom: record.zoom_max != null ? Number(record.zoom_max) : 4
+        });
+      atlasInitPanes(map);
+      map.getContainer().style.background = preset.sea;
+      atlasCanvas.map = map;
+      atlasWorkspace.map = map; // focus-mode reflow hook
+
+      atlasCanvas.paintLayer = atlasStampLayer(map);
+      atlasCanvas.vectorGroup = L.layerGroup().addTo(map);
+      atlasPaintFeatures_(atlasCanvas.features);
+
+      var scaleBarEl = document.getElementById("atlasScaleBar");
+      if (scaleBarEl) atlasScaleBar(map, atlasCalibrationOf(record), scaleBarEl);
+    }
+
+    function atlasUnmountMap_() {
+      if (atlasCanvas.map) {
+        try { atlasCanvas.map.remove(); } catch (e) {}
+      }
+      atlasCanvas.map = null;
+      atlasCanvas.record = null;
+      atlasCanvas.paintLayer = null;
+      atlasCanvas.vectorGroup = null;
+      atlasCanvas.features = [];
+      atlasWorkspace.map = null;
+      if (el.atlasMapStage) {
+        el.atlasMapStage.className = "atlas-map-stage";
+        el.atlasMapStage.innerHTML =
+          '<div class="atlas-empty-state">' +
+          '<div class="atlas-empty-title">The map canvas</div>' +
+          '<div class="tiny muted">Create or select a map to paint it here. The map stays ' +
+          'visible while editing (spec p4).</div>' +
+          '</div>';
+      }
+    }
+
+    // Paint stored features through the Phase 0 render stack. Feature
+    // rows: geometry {schemaVersion, type, coordinates, params} plus
+    // style/label JSONB; preset style is the base, feature.style
+    // overrides it (style only - coordinates are never restyled away).
+    function atlasPaintFeatures_(features) {
+      var map = atlasCanvas.map;
+      if (!map || !atlasCanvas.paintLayer) return;
+      var preset = ATLAS_STYLE_PRESETS[atlasCanvas.presetName] || ATLAS_STYLE_PRESETS.natural;
+      if (atlasCanvas.vectorGroup) atlasCanvas.vectorGroup.clearLayers();
+      var stamps = [];
+      var labels = [];
+
+      (features || []).forEach(function (f) {
+        var g = f.geometry || {};
+        var coords = (g.coordinates || []).map(function (p) {
+          return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
+        });
+        var style = f.style || {};
+        switch (f.feature_type) {
+          case "landmass":
+            atlasCanvas.vectorGroup.addLayer(atlasLandmassGroup(map, {
+              controlPoints: coords,
+              shape: g.params || {},
+              style: Object.assign({}, preset.land, style)
+            }));
+            break;
+          case "lake":
+            atlasCanvas.vectorGroup.addLayer(atlasLandmassGroup(map, {
+              controlPoints: coords,
+              shape: g.params || {},
+              style: Object.assign({}, preset.lake, style)
+            }));
+            break;
+          case "field":
+            atlasCanvas.vectorGroup.addLayer(atlasLandmassGroup(map, {
+              controlPoints: coords,
+              shape: g.params || {},
+              style: Object.assign({}, preset.field, style)
+            }));
+            break;
+          case "road":
+            atlasCanvas.vectorGroup.addLayer(atlasRoadGroup(map, coords,
+              Object.assign({}, preset.road, style)));
+            break;
+          case "river":
+            atlasCanvas.vectorGroup.addLayer(atlasRiverGroup(map, coords,
+              Object.assign({}, preset.river, style)));
+            break;
+          case "asset":
+            stamps.push({
+              assetId: g.assetId || style.assetId,
+              at: coords[0] || { x: 0, y: 0 },
+              scale: g.scale != null ? Number(g.scale) : 1,
+              rotation: g.rotation != null ? Number(g.rotation) : 0
+            });
+            break;
+          case "label":
+            labels.push({
+              at: coords[0] || { x: 0, y: 0 },
+              text: (f.label && f.label.text) || f.name || "",
+              size: (f.label && f.label.size) || "place",
+              rotate: (f.label && f.label.rotate) || 0,
+              color: (f.label && f.label.color) || ""
+            });
+            break;
+        }
+      });
+
+      var tone = preset.labelTone || {};
+      labels = labels.map(function (l) {
+        return l.color ? l : Object.assign({}, l, { color: tone[l.size] || "" });
+      });
+      atlasCanvas.paintLayer.render({ stamps: stamps, labels: labels, filter: preset.assetFilter || "" });
+    }
+
+    // Style preset switch (proves style/geometry separation: only the
+    // look changes, never coordinates, distances or Codex links).
+    function atlasApplyStylePreset_(presetName) {
+      if (!atlasCanvas.record) return;
+      atlasCanvas.record.style_preset = ATLAS_STYLE_PRESETS[presetName] ? presetName : "natural";
+      atlasMountMap_(atlasCanvas.record, atlasCanvas.features);
+    }
+
+    // Live calibration -> on-map scale bar + readout (spec: scale is
+    // independent of pixels/zoom).
+    function atlasRefreshScale_() {
+      if (!atlasCanvas.map || !atlasCanvas.record) return;
+      var scaleBarEl = document.getElementById("atlasScaleBar");
+      if (scaleBarEl) atlasScaleBar(atlasCanvas.map, atlasCalibrationOf(atlasCanvas.record), scaleBarEl);
+    }

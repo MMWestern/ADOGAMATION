@@ -26,6 +26,20 @@
         });
     });
 
+    // Soft-deleted maps only - the restore list (restorable deletes).
+    _sbDefine('listArchivedAtlasMaps', function (seriesId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      return sbClient.from('atlas_maps')
+        .select('*')
+        .eq('series_id', Number(seriesId) || 0)
+        .not('deleted_at', 'is', null)
+        .order('updated_at', { ascending: false })
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, maps: res.data || [] });
+        });
+    });
+
     _sbDefine('getAtlasMap', function (mapId) {
       if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
       return sbClient.from('atlas_maps')
@@ -63,6 +77,7 @@
             map_width: m.map_width != null ? m.map_width : 1200,
             map_height: m.map_height != null ? m.map_height : 800,
             units_per_map_unit: m.units_per_map_unit != null ? m.units_per_map_unit : null,
+            calibration_method: m.calibration_method || 'schematic',
             calibration_note: m.calibration_note || null,
             background_image_url: m.background_image_url || null,
             style_preset: m.style_preset || 'natural',
@@ -85,6 +100,7 @@
           map_width: m.map_width != null ? m.map_width : 1200,
           map_height: m.map_height != null ? m.map_height : 800,
           units_per_map_unit: m.units_per_map_unit != null ? m.units_per_map_unit : null,
+          calibration_method: m.calibration_method || 'schematic',
           calibration_note: m.calibration_note || null,
           background_image_url: m.background_image_url || null,
           style_preset: m.style_preset || 'natural',

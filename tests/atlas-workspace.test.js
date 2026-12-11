@@ -21,6 +21,7 @@ const bindEventsSrc = read("scripts/bind-events.html");
 const appStateSrc = read("scripts/app-state.html");
 const stylesSrc = read("Styles.html");
 const workspaceSrc = read("scripts/atlas-workspace.html");
+const canvasSrc = read("scripts/atlas-canvas.html");
 
 let passed = 0;
 let failed = 0;
@@ -97,6 +98,55 @@ log("focus mode collapses the shell columns to full screen and resets on leaving
 
 log("focus mode KEEPS the Maps and Properties sections (never hides the workspace panes)",
   !/body\.atlas-focus-mode \.atlas-(explorer|inspector|workspace)/.test(stylesSrc));
+
+// ---- Phase 1c: the workspace works on real map records ----
+
+log("the canvas mounts real map records on the Phase 0 painting engine",
+  /function atlasMountMap_\(record, features\)/.test(canvasSrc) &&
+  /atlasCreateMap\("atlasMapCanvas"/.test(canvasSrc) &&
+  /atlasStampLayer\(map\)/.test(canvasSrc) &&
+  /atlasScaleBar\(map, atlasCalibrationOf\(record\)/.test(canvasSrc));
+
+log("stored features paint through the render stack (landmass/road/river/asset/label)",
+  /function atlasPaintFeatures_\(features\)/.test(canvasSrc) &&
+  /case "landmass":/.test(canvasSrc) &&
+  /atlasRoadGroup\(map, coords/.test(canvasSrc) &&
+  /atlasRiverGroup\(map, coords/.test(canvasSrc) &&
+  /paintLayer\.render\(\{ stamps: stamps, labels: labels/.test(canvasSrc));
+
+log("style presets change only the look - geometry is repainted untouched",
+  /function atlasApplyStylePreset_\(presetName\)/.test(canvasSrc) &&
+  /atlasMountMap_\(atlasCanvas\.record, atlasCanvas\.features\)/.test(canvasSrc) &&
+  /ATLAS_STYLE_PRESETS\[atlasCanvas\.presetName\]/.test(canvasSrc));
+
+log("map CRUD is wired end to end (create/rename/duplicate/archive/restore)",
+  /function atlasCreateMapFromForm_\(\)/.test(workspaceSrc) &&
+  /function atlasDuplicateMap_\(\)/.test(workspaceSrc) &&
+  /function atlasArchiveMap_\(\)/.test(workspaceSrc) &&
+  /function atlasRestoreMap_\(mapId\)/.test(workspaceSrc) &&
+  /atlasCall_\("deleteAtlasMap", \[rec\.id\]\)/.test(workspaceSrc) &&
+  /atlasCall_\("restoreAtlasMap", \[mapId\]\)/.test(workspaceSrc));
+
+log("duplicate copies the layer stack and features (a copy is never an empty orphan)",
+  /function atlasDuplicateMap_\(\)[\s\S]*?saveAtlasLayer[\s\S]*?saveAtlasFeaturesBulk/.test(workspaceSrc));
+
+log("calibration runs through atlas-core (rejects non-positive values, spec 5.2)",
+  /atlasCalibrationFromDimensions\(/.test(workspaceSrc) &&
+  /atlasCalibrationSchematic\(/.test(workspaceSrc) &&
+  /atlasRefreshScale_\(\)/.test(workspaceSrc) &&
+  /atlasFormatDistance\(cal\.scale, cal\.unit\)/.test(workspaceSrc));
+
+log("map settings edits autosave debounced through the atlas channel",
+  /function fieldChanged\(\)[\s\S]*?atlasScheduleMapSave_\(record\)/.test(workspaceSrc));
+
+log("the vendored Leaflet and atlas modules load before the workspace",
+  /vendor\/leaflet-1\.9\.4\/leaflet\.js/.test(indexSrc) &&
+  indexSrc.indexOf('vendor/leaflet-1.9.4/leaflet.js') < indexSrc.indexOf("include('Client')") &&
+  !/<script src=[^>]*>[^]*?include\('scripts\/atlas-/.test(clientSrc) &&
+  /include\('scripts\/atlas-core'\)/.test(clientSrc) &&
+  /include\('scripts\/atlas-canvas'\)/.test(clientSrc) &&
+  clientSrc.indexOf("include('scripts/atlas-canvas')") < clientSrc.indexOf("include('scripts/atlas-workspace')") &&
+  /vendor\/leaflet-1\.9\.4\/leaflet\.css/.test(indexSrc));
 
 log("atlas focus collapses the SAME shell columns as the writing focus (full-screen map)",
   /body\.writing-focus-mode \.sidebar,\s*body\.writing-focus-mode \.details \{\s*display: none;/.test(stylesSrc) &&

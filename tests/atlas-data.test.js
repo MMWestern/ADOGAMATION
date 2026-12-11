@@ -77,7 +77,7 @@ log("RLS is enabled with the standard authenticated policy on all three tables",
 
 // ---- CRUD (scripts/supabase-atlas.html) ----
 
-const crudNames = ["listAtlasMaps", "getAtlasMap", "saveAtlasMap", "deleteAtlasMap", "restoreAtlasMap",
+const crudNames = ["listAtlasMaps", "listArchivedAtlasMaps", "getAtlasMap", "saveAtlasMap", "deleteAtlasMap", "restoreAtlasMap",
   "listAtlasLayers", "saveAtlasLayer", "deleteAtlasLayer",
   "listAtlasFeatures", "saveAtlasFeature", "saveAtlasFeaturesBulk", "deleteAtlasFeature"];
 log("every Atlas CRUD endpoint is registered",
@@ -105,6 +105,12 @@ log("deleting a map takes layers and features together and rolls back on failure
 log("map saves reject non-positive calibration (spec: reject invalid calibration)",
   /Calibration must be positive/.test(crudSrc) &&
   /units_per_map_unit != null && !\(Number\(m\.units_per_map_unit\) > 0\)/.test(crudSrc));
+
+log("the calibration method is persisted (spec 5.2 dimensions/line/schematic)",
+  /ADD COLUMN IF NOT EXISTS calibration_method TEXT NOT NULL DEFAULT 'schematic'/.test(
+    read("migrations/20261211_add_atlas_maps_calibration_method.sql")) &&
+  /calibration_method: m\.calibration_method \|\| 'schematic'/.test(crudSrc) &&
+  (crudSrc.match(/calibration_method: m\.calibration_method \|\| 'schematic'/g) || []).length === 2);
 
 // ---- autosave channel (save-manager + workspace) ----
 

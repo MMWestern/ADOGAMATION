@@ -1,15 +1,20 @@
     // ============================================================
     // ATLAS WORKSPACE - the three-pane tab shell (spec p4):
     //   Map explorer | map canvas | Properties/Journey inspector.
-    // The map stays visible while editing. Phase 1 slice 1a wires
-    // the shell; map records, the canvas and the inspector bind to
-    // real data in the following slices (schema + CRUD first).
+    // The map stays visible while editing. Maps are real records
+    // (atlas_maps / atlas_layers / atlas_features via
+    // scripts/supabase-atlas.html) with debounced autosave through the
+    // saveManager "atlas" channel and revision-checked writes.
     // ============================================================
 
     var atlasWorkspace = {
       maps: [],
+      archivedMaps: [],
       activeMapId: null,
+      activeMap: null,
       loading: false,
+      creating: false,
+      status: "",
       initialized: false
     };
 
@@ -19,9 +24,223 @@
       if (!atlasWorkspace.initialized) {
         atlasWorkspace.initialized = true;
         atlasRegisterSaveChannel_();
+        if (el.atlasMapNew) {
+          bindUiOnce(el.atlasMapNew, "atlas-map-new", "click", function () {
+            atlasBeginCreateMap_();
+          });
+        }
       }
       renderAtlasWorkspace();
+      if (atlasCanvas.map) {
+        // The tab was hidden; Leaflet needs a reflow to paint again.
+        setTimeout(function () {
+          if (atlasCanvas.map) atlasCanvas.map.invalidateSize();
+        }, 0);
+      }
       loadAtlasDataForSelectedProject();
+    }
+
+    // ---- data loading ----
+
+    function atlasCall_(method, args) {
+      return new Promise(function (resolve, reject) {
+        supabaseRunner
+          .withSuccessHandler(function (json) {
+            var res = {};
+            try { res = JSON.parse(json || "{}"); } catch (e) {}
+            if (res.ok === false) reject(new Error(res.error || method + " failed"));
+            else resolve(res);
+          })
+          .withFailureHandler(reject)[method].apply(null, args || []);
+      });
+    }
+
+    function loadAtlasDataForSelectedProject() {
+      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+      var seriesId = Number((project && project.series_id) || 0);
+      atlasWorkspace.loading = true;
+      renderAtlasWorkspace();
+      return Promise.all([
+        atlasCall_("listAtlasMaps", [seriesId]).catch(function () { return { maps: [] }; }),
+        atlasCall_("listArchivedAtlasMaps", [seriesId]).catch(function () { return { maps: [] }; })
+      ]).then(function (results) {
+        atlasWorkspace.maps = results[0].maps || [];
+        atlasWorkspace.archivedMaps = results[1].maps || [];
+        atlasWorkspace.loading = false;
+        var stillThere = atlasWorkspace.maps.some(function (m) {
+          return m.id === atlasWorkspace.activeMapId;
+        });
+        if (atlasWorkspace.activeMapId && !stillThere) {
+          atlasWorkspace.activeMapId = null;
+          atlasWorkspace.activeMap = null;
+          atlasUnmountMap_();
+        }
+        renderAtlasWorkspace();
+        return atlasWorkspace.maps;
+      }).catch(function (err) {
+        atlasWorkspace.loading = false;
+        atlasWorkspace.status = "Could not load maps: " + (err && err.message || err);
+        renderAtlasWorkspace();
+        return [];
+      });
+    }
+
+    // ---- map selection ----
+
+    function selectAtlasMap(mapId) {
+      var id = Number(mapId) || null;
+      var record = atlasWorkspace.maps.filter(function (m) { return m.id === id; })[0];
+      if (!record) return;
+      atlasWorkspace.activeMapId = id;
+      atlasWorkspace.activeMap = record;
+      atlasWorkspace.creating = false;
+      atlasWorkspace.status = "";
+      renderAtlasWorkspace();
+      Promise.all([
+        atlasCall_("listAtlasFeatures", [id]).catch(function () { return { features: [] }; }),
+        atlasCall_("listAtlasLayers", [id]).catch(function () { return { layers: [] }; })
+      ]).then(function (results) {
+        if (atlasWorkspace.activeMapId !== id) return;
+        atlasWorkspace.features = results[0].features || [];
+        atlasWorkspace.layers = results[1].layers || [];
+        atlasMountMap_(record, atlasWorkspace.features);
+      });
+    }
+
+    // ---- map CRUD (create / rename via form / duplicate / archive / restore) ----
+
+    function atlasBeginCreateMap_() {
+      atlasWorkspace.creating = true;
+      atlasWorkspace.status = "";
+      renderAtlasWorkspace();
+      var nameEl = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasMapName");
+      if (nameEl) nameEl.focus();
+    }
+
+    function atlasCreateMapFromForm_() {
+      var body = el.atlasInspectorBody;
+      if (!body) return;
+      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+      var seriesId = Number((project && project.series_id) || 0);
+      var record = {
+        series_id: seriesId,
+        name: body.querySelector("#atlasMapName").value.trim() || "Untitled map",
+        map_type: body.querySelector("#atlasMapType").value,
+        units: body.querySelector("#atlasMapUnits").value,
+        map_width: Number(body.querySelector("#atlasMapWidth").value) || 1200,
+        map_height: Number(body.querySelector("#atlasMapHeight").value) || 800,
+        style_preset: body.querySelector("#atlasMapStyle").value
+      };
+      atlasCall_("saveAtlasMap", [JSON.stringify(record)]).then(function (res) {
+        atlasWorkspace.creating = false;
+        atlasWorkspace.status = "Map created.";
+        return loadAtlasDataForSelectedProject().then(function () {
+          selectAtlasMap(res.map.id);
+        });
+      }).catch(function (err) {
+        atlasWorkspace.status = "Could not create map: " + (err && err.message || err);
+        renderAtlasWorkspace();
+      });
+    }
+
+    function atlasDuplicateMap_() {
+      var src = atlasWorkspace.activeMap;
+      if (!src) return;
+      var copy = {
+        series_id: src.series_id,
+        name: String(src.name || "Untitled map") + " (copy)",
+        map_type: src.map_type,
+        units: src.units,
+        map_width: src.map_width,
+        map_height: src.map_height,
+        units_per_map_unit: src.units_per_map_unit,
+        calibration_method: src.calibration_method,
+        calibration_note: src.calibration_note,
+        style_preset: src.style_preset,
+        zoom_min: src.zoom_min,
+        zoom_max: src.zoom_max
+      };
+      var srcId = src.id;
+      atlasCall_("saveAtlasMap", [JSON.stringify(copy)]).then(function (res) {
+        var newId = res.map.id;
+        return Promise.all([
+          atlasCall_("listAtlasFeatures", [srcId]).catch(function () { return { features: [] }; }),
+          atlasCall_("listAtlasLayers", [srcId]).catch(function () { return { layers: [] }; })
+        ]).then(function (results) {
+          var layers = results[1].layers || [];
+          var features = results[0].features || [];
+          // Re-create the layer stack, then the features under it.
+          var layerMap = {};
+          var chain = Promise.resolve();
+          layers.forEach(function (l) {
+            chain = chain.then(function () {
+              return atlasCall_("saveAtlasLayer", [JSON.stringify({
+                map_id: newId,
+                name: l.name,
+                layer_type: l.layer_type,
+                position: l.position,
+                visible: l.visible,
+                locked: l.locked,
+                opacity: l.opacity,
+                zoom_min: l.zoom_min,
+                zoom_max: l.zoom_max
+              })]).then(function (r) { layerMap[l.id] = r.layer.id; });
+            });
+          });
+          return chain.then(function () {
+            if (!features.length) return null;
+            return atlasCall_("saveAtlasFeaturesBulk", [JSON.stringify(features.map(function (f) {
+              return {
+                map_id: newId,
+                layer_id: f.layer_id ? (layerMap[f.layer_id] || null) : null,
+                feature_type: f.feature_type,
+                name: f.name,
+                geometry: f.geometry,
+                style: f.style,
+                label: f.label,
+                codex_entity_id: f.codex_entity_id,
+                parent_feature_id: f.parent_feature_id,
+                distance_units: f.distance_units,
+                distance_override: f.distance_override,
+                sort_order: f.sort_order
+              };
+            }))]);
+          });
+        }).then(function () {
+          atlasWorkspace.status = "Map duplicated.";
+          return loadAtlasDataForSelectedProject().then(function () {
+            selectAtlasMap(newId);
+          });
+        });
+      }).catch(function (err) {
+        atlasWorkspace.status = "Could not duplicate map: " + (err && err.message || err);
+        renderAtlasWorkspace();
+      });
+    }
+
+    function atlasArchiveMap_() {
+      var rec = atlasWorkspace.activeMap;
+      if (!rec) return;
+      atlasCall_("deleteAtlasMap", [rec.id]).then(function () {
+        atlasWorkspace.activeMapId = null;
+        atlasWorkspace.activeMap = null;
+        atlasUnmountMap_();
+        atlasWorkspace.status = "Map archived - it can be restored below.";
+        return loadAtlasDataForSelectedProject();
+      }).catch(function (err) {
+        atlasWorkspace.status = "Could not archive map: " + (err && err.message || err);
+        renderAtlasWorkspace();
+      });
+    }
+
+    function atlasRestoreMap_(mapId) {
+      atlasCall_("restoreAtlasMap", [mapId]).then(function () {
+        atlasWorkspace.status = "Map restored.";
+        return loadAtlasDataForSelectedProject();
+      }).catch(function (err) {
+        atlasWorkspace.status = "Could not restore map: " + (err && err.message || err);
+        renderAtlasWorkspace();
+      });
     }
 
     // ---- autosave (saveManager "atlas" area) ----
@@ -32,51 +251,32 @@
       if (typeof saveManager === "undefined" || saveManager._registered["atlas"]) return;
       saveManager.register("atlas", {
         saveFn: function (payload) {
-          return new Promise(function (resolve, reject) {
-            supabaseRunner
-              .withSuccessHandler(function (json) {
-                var res = {};
-                try { res = JSON.parse(json || "{}"); } catch (e) {}
-                if (res.ok === false) {
-                  reject(new Error(res.conflict ? "Map changed elsewhere (revision conflict)" : (res.error || "Atlas save failed")));
-                  return;
-                }
-                if (res.map) atlasWorkspace.maps = atlasWorkspace.maps.map(function (m) {
-                  return m.id === res.map.id ? res.map : m;
-                });
-                resolve(res);
-              })
-              .withFailureHandler(reject)
-              .saveAtlasMap(JSON.stringify(payload));
+          return atlasCall_("saveAtlasMap", [JSON.stringify(payload)]).then(function (res) {
+            if (res.map) {
+              atlasWorkspace.maps = atlasWorkspace.maps.map(function (m) {
+                return m.id === res.map.id ? res.map : m;
+              });
+              if (atlasWorkspace.activeMapId === res.map.id) atlasWorkspace.activeMap = res.map;
+            }
+            return res;
           });
         },
         onError: function (error) {
-          console.error("Atlas autosave failed:", error);
+          atlasWorkspace.status = String((error && error.message) || error).indexOf("conflict") !== -1
+            ? "This map changed elsewhere - reload before editing further."
+            : "Autosave failed: " + ((error && error.message) || error);
+          renderAtlasInspector();
         }
       });
     }
 
-    // The editor schedules debounced saves through here (Phase 1c+).
+    // The editor and the settings form schedule debounced saves here.
     function atlasScheduleMapSave_(mapRecord) {
       if (!mapRecord || !mapRecord.id) return false;
       return saveManager.schedule("atlas", mapRecord);
     }
 
-    function loadAtlasDataForSelectedProject() {
-      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
-      var seriesId = Number((project && project.series_id) || 0);
-      atlasWorkspace.loading = true;
-      renderAtlasWorkspace();
-      // Slice 1b: atlas_maps for the series arrive here (supabase-atlas).
-      atlasWorkspace.maps = [];
-      atlasWorkspace.loading = false;
-      if (atlasWorkspace.activeMapId &&
-          !atlasWorkspace.maps.some(function (m) { return m.id === atlasWorkspace.activeMapId; })) {
-        atlasWorkspace.activeMapId = null;
-      }
-      renderAtlasWorkspace();
-      return Promise.resolve(atlasWorkspace.maps);
-    }
+    // ---- rendering ----
 
     function renderAtlasWorkspace() {
       renderAtlasMapList();
@@ -85,28 +285,38 @@
 
     function renderAtlasMapList() {
       if (!el.atlasMapList) return;
+      if (el.atlasMapNew) el.atlasMapNew.disabled = false;
       if (atlasWorkspace.loading) {
         el.atlasMapList.innerHTML = '<div class="atlas-empty-state">Loading maps&hellip;</div>';
         return;
       }
-      if (!atlasWorkspace.maps.length) {
-        el.atlasMapList.innerHTML =
-          '<div class="atlas-empty-state">' +
+      var html = "";
+      if (!atlasWorkspace.maps.length && !atlasWorkspace.creating) {
+        html += '<div class="atlas-empty-state">' +
           '<div class="atlas-empty-title">No maps yet</div>' +
-          '<div class="tiny muted">Maps for this series appear here. ' +
-          'Create the first one once map storage lands in this build.</div>' +
+          '<div class="tiny muted">Create the first map for this series with the + button.</div>' +
           '</div>';
-        return;
       }
-      el.atlasMapList.innerHTML = atlasWorkspace.maps.map(function (m) {
+      html += atlasWorkspace.maps.map(function (m) {
         var cls = "atlas-map-item" + (m.id === atlasWorkspace.activeMapId ? " is-active" : "");
         return '<button type="button" class="' + cls + '" data-atlas-map-id="' + Number(m.id) + '">' +
           '<span class="atlas-map-name"></span>' +
           '<span class="tiny muted atlas-map-type"></span>' +
           '</button>';
       }).join("");
+      if (atlasWorkspace.archivedMaps.length) {
+        html += '<div class="atlas-archived-title tiny muted">Archived</div>';
+        html += atlasWorkspace.archivedMaps.map(function (m) {
+          return '<div class="atlas-map-item atlas-map-archived">' +
+            '<span class="atlas-map-name"></span>' +
+            '<button type="button" class="atlas-restore-btn" data-atlas-restore-id="' + Number(m.id) + '">Restore</button>' +
+            '</div>';
+        }).join("");
+      }
+      el.atlasMapList.innerHTML = html;
+
       // Names set via textContent (never HTML) - house XSS rule.
-      Array.prototype.forEach.call(el.atlasMapList.querySelectorAll(".atlas-map-item"), function (btn, i) {
+      Array.prototype.forEach.call(el.atlasMapList.querySelectorAll(".atlas-map-item[data-atlas-map-id]"), function (btn, i) {
         var m = atlasWorkspace.maps[i];
         btn.querySelector(".atlas-map-name").textContent = String(m.name || "Untitled map");
         btn.querySelector(".atlas-map-type").textContent = String(m.map_type || "");
@@ -114,29 +324,200 @@
           selectAtlasMap(m.id);
         });
       });
+      Array.prototype.forEach.call(el.atlasMapList.querySelectorAll(".atlas-map-archived"), function (row, i) {
+        var m = atlasWorkspace.archivedMaps[i];
+        row.querySelector(".atlas-map-name").textContent = String(m.name || "Untitled map");
+      });
+      Array.prototype.forEach.call(el.atlasMapList.querySelectorAll(".atlas-restore-btn"), function (btn, i) {
+        var m = atlasWorkspace.archivedMaps[i];
+        bindUiOnce(btn, "atlas-map-restore", "click", function () {
+          atlasRestoreMap_(m.id);
+        });
+      });
     }
 
     function renderAtlasInspector() {
       if (!el.atlasInspectorBody) return;
-      el.atlasInspectorBody.innerHTML =
-        '<div class="atlas-empty-state">' +
-        '<div class="atlas-empty-title">Nothing selected</div>' +
-        '<div class="tiny muted">Properties for the selected map or feature appear here, ' +
-        'alongside the Journey inspector.</div>' +
-        '</div>';
+      if (atlasWorkspace.creating) {
+        renderAtlasMapForm_(null, true);
+        return;
+      }
+      if (!atlasWorkspace.activeMap) {
+        el.atlasInspectorBody.innerHTML =
+          '<div class="atlas-empty-state">' +
+          '<div class="atlas-empty-title">Nothing selected</div>' +
+          '<div class="tiny muted">Properties for the selected map appear here, alongside the ' +
+          'Journey inspector.</div>' +
+          '</div>';
+        return;
+      }
+      renderAtlasMapForm_(atlasWorkspace.activeMap, false);
     }
 
-    function selectAtlasMap(mapId) {
-      atlasWorkspace.activeMapId = Number(mapId) || null;
-      renderAtlasWorkspace();
+    // The map settings form (create + edit share it). Static structure
+    // via innerHTML; values are assigned through the DOM afterwards.
+    function renderAtlasMapForm_(record, isCreate) {
+      var body = el.atlasInspectorBody;
+      body.innerHTML =
+        '<div class="atlas-form-title">' + (isCreate ? "New map" : "Map settings") + '</div>' +
+        '<label class="atlas-form-field"><span>Name</span><input id="atlasMapName" type="text" /></label>' +
+        '<label class="atlas-form-field"><span>Map type</span><select id="atlasMapType">' +
+        '<option value="region">Region</option><option value="continent">Continent</option>' +
+        '<option value="world">World</option><option value="local">Local</option>' +
+        '<option value="star_system">Star system</option><option value="ship_deck">Ship / station deck</option>' +
+        '<option value="schematic">Schematic</option></select></label>' +
+        '<label class="atlas-form-field"><span>Units</span><select id="atlasMapUnits">' +
+        '<option value="mi">Miles</option><option value="km">Kilometres</option>' +
+        '<option value="m">Metres</option><option value="ly">Light-years</option></select></label>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Width (map units)</span><input id="atlasMapWidth" type="number" min="1" step="1" /></label>' +
+        '<label class="atlas-form-field"><span>Height (map units)</span><input id="atlasMapHeight" type="number" min="1" step="1" /></label>' +
+        '</div>' +
+        '<label class="atlas-form-field"><span>Style preset</span><select id="atlasMapStyle">' +
+        '<option value="natural">Natural atlas</option><option value="parchment">Parchment</option></select></label>' +
+        '<div class="atlas-form-title">Calibration</div>' +
+        '<label class="atlas-form-field"><span>Method</span><select id="atlasCalMethod">' +
+        '<option value="dimensions">Map dimensions</option>' +
+        '<option value="line">Measured line</option>' +
+        '<option value="schematic">Schematic (unscaled)</option></select></label>' +
+        '<div class="atlas-form-row" id="atlasCalDimsRow">' +
+        '<label class="atlas-form-field"><span>Physical width</span><input id="atlasCalWidth" type="number" min="0" step="any" /></label>' +
+        '<label class="atlas-form-field"><span>Unit</span><select id="atlasCalUnit">' +
+        '<option value="mi">mi</option><option value="km">km</option>' +
+        '<option value="m">m</option><option value="ly">ly</option></select></label>' +
+        '</div>' +
+        '<div class="tiny muted" id="atlasCalReadout"></div>' +
+        '<div class="atlas-form-actions" id="atlasFormActions"></div>' +
+        '<div class="tiny atlas-form-status" id="atlasFormStatus"></div>';
+
+      var nameEl = body.querySelector("#atlasMapName");
+      var typeEl = body.querySelector("#atlasMapType");
+      var unitsEl = body.querySelector("#atlasMapUnits");
+      var widthEl = body.querySelector("#atlasMapWidth");
+      var heightEl = body.querySelector("#atlasMapHeight");
+      var styleEl = body.querySelector("#atlasMapStyle");
+      var calMethodEl = body.querySelector("#atlasCalMethod");
+      var calWidthEl = body.querySelector("#atlasCalWidth");
+      var calUnitEl = body.querySelector("#atlasCalUnit");
+      var calRow = body.querySelector("#atlasCalDimsRow");
+      var calReadout = body.querySelector("#atlasCalReadout");
+      var actions = body.querySelector("#atlasFormActions");
+      var statusEl = body.querySelector("#atlasFormStatus");
+
+      nameEl.value = record ? String(record.name || "") : "";
+      typeEl.value = record ? String(record.map_type || "region") : "region";
+      unitsEl.value = record ? String(record.units || "mi") : "mi";
+      widthEl.value = record ? String(record.map_width || 1200) : "1200";
+      heightEl.value = record ? String(record.map_height || 800) : "800";
+      styleEl.value = record ? String(record.style_preset || "natural") : "natural";
+      calMethodEl.value = record && record.calibration_method ? String(record.calibration_method) : "schematic";
+      calWidthEl.value = "";
+      calUnitEl.value = record ? String(record.units || "mi") : "mi";
+      statusEl.textContent = atlasWorkspace.status || "";
+
+      function refreshCalRow() {
+        calRow.style.display = calMethodEl.value === "schematic" ? "none" : "";
+        var cal = record ? atlasCalibrationOf(record) : { method: "schematic", scale: null, unit: calUnitEl.value };
+        calReadout.textContent = cal.scale
+          ? ("1 map unit = " + atlasFormatDistance(cal.scale, cal.unit) + " (" + cal.method + ")")
+          : "Unscaled schematic - distances are declared, never inferred (spec 5.2).";
+      }
+      refreshCalRow();
+
+      if (isCreate) {
+        var createBtn = document.createElement("button");
+        createBtn.type = "button";
+        createBtn.className = "atlas-primary-btn";
+        createBtn.textContent = "Create map";
+        createBtn.addEventListener("click", atlasCreateMapFromForm_);
+        actions.appendChild(createBtn);
+        var cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", function () {
+          atlasWorkspace.creating = false;
+          renderAtlasWorkspace();
+        });
+        actions.appendChild(cancelBtn);
+        return;
+      }
+
+      // Edit mode: every change schedules a debounced, revision-checked
+      // save; calibration validates through atlas-core (rejects
+      // non-positive values with a message, spec 5.2).
+      function fieldChanged() {
+        record.name = nameEl.value.trim() || record.name;
+        record.map_type = typeEl.value;
+        record.units = unitsEl.value;
+        record.map_width = Number(widthEl.value) || record.map_width;
+        record.map_height = Number(heightEl.value) || record.map_height;
+        atlasScheduleMapSave_(record);
+        renderAtlasMapList();
+      }
+      [nameEl, typeEl, unitsEl, widthEl, heightEl].forEach(function (elm) {
+        elm.addEventListener("change", fieldChanged);
+      });
+      styleEl.addEventListener("change", function () {
+        record.style_preset = styleEl.value;
+        atlasScheduleMapSave_(record);
+        atlasApplyStylePreset_(styleEl.value);
+      });
+      calMethodEl.addEventListener("change", function () {
+        if (calMethodEl.value === "schematic") {
+          record.calibration_method = "schematic";
+          record.units_per_map_unit = null;
+          atlasScheduleMapSave_(record);
+          atlasRefreshScale_();
+        }
+        refreshCalRow();
+      });
+      var applyCal = document.createElement("button");
+      applyCal.type = "button";
+      applyCal.textContent = "Apply calibration";
+      applyCal.addEventListener("click", function () {
+        try {
+          var cal;
+          if (calMethodEl.value === "schematic") {
+            cal = atlasCalibrationSchematic(calUnitEl.value);
+          } else {
+            cal = atlasCalibrationFromDimensions(
+              Number(record.map_width), Number(calWidthEl.value), calUnitEl.value);
+          }
+          record.calibration_method = cal.method;
+          record.units_per_map_unit = cal.scale;
+          record.units = cal.unit;
+          unitsEl.value = cal.unit;
+          atlasScheduleMapSave_(record);
+          atlasRefreshScale_();
+          atlasWorkspace.status = "Calibration applied.";
+          statusEl.textContent = atlasWorkspace.status;
+          refreshCalRow();
+        } catch (err) {
+          statusEl.textContent = String((err && err.message) || err);
+        }
+      });
+      actions.appendChild(applyCal);
+
+      var dupBtn = document.createElement("button");
+      dupBtn.type = "button";
+      dupBtn.textContent = "Duplicate";
+      dupBtn.addEventListener("click", atlasDuplicateMap_);
+      actions.appendChild(dupBtn);
+
+      var archiveBtn = document.createElement("button");
+      archiveBtn.type = "button";
+      archiveBtn.className = "atlas-danger-btn";
+      archiveBtn.textContent = "Archive map";
+      archiveBtn.addEventListener("click", atlasArchiveMap_);
+      actions.appendChild(archiveBtn);
     }
 
     // Focus mode (canvas full width): the map container resizes, so
-    // Leaflet must reflow when one is open (Phase 1c onward).
+    // Leaflet must reflow when one is open.
     function atlasOnFocusModeChanged(focused) {
-      if (atlasWorkspace.map && typeof atlasWorkspace.map.invalidateSize === "function") {
+      if (atlasCanvas.map && typeof atlasCanvas.map.invalidateSize === "function") {
         setTimeout(function () {
-          if (atlasWorkspace.map) atlasWorkspace.map.invalidateSize();
+          if (atlasCanvas.map) atlasCanvas.map.invalidateSize();
         }, 0);
       }
     }
