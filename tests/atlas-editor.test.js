@@ -292,7 +292,12 @@ function sourcePins() {
     /\[jn\.left, jn\.right\]/.test(canvasSrc) &&
     /atlasRiverCut_\(edge, bodyCount, jn\.at\)\.concat\(jn\.target \? \[\{ x: jn\.target\.x, y: jn\.target\.y \}\] : \[\]\)/.test(renderSrc) &&
     /var chord = !!\(jnL && jnR && Number\(opts\.mouthExtension\) > 0\)/.test(renderSrc) &&
-    /atlasRiverFadeQuads_\(jnL\.at, jnR\.at, sides\.left\[pts\.length - 1\], sides\.right\[pts\.length - 1\], parts\.fadeCount\)/.test(renderSrc));
+    /fadeLen = Math\.max\(\s*Number\(opts\.mouthExtension\) \|\| 0,\s*\(Number\(opts\.mouthWidth\) \|\| 4\.5\) \* 3\s*\)/.test(renderSrc) &&
+    /atlasRiverFadeQuads_\(jnL\.at, jnR\.at, endL, endR, parts\.fadeCount\)/.test(renderSrc));
+
+  log("rivers show their vertex POINTS only while editing (no connector lines)",
+    /if \(pts\.length > 1 && f\.feature_type !== "river"\)/.test(editorSrc) &&
+    /dot\.atlasHandle_ = true/.test(editorSrc));
 
   log("coast strokes are cut at river mouths (the stroke ends at the banks)",
     /mouthGaps: atlasLandmassMouthGaps_\(f, features, atlasCanvas\.record\)/.test(canvasSrc) &&

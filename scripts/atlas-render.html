@@ -899,7 +899,24 @@
       //    sea bands, or the sea itself - never a hard cut at the
       //    mouth, and never over the landmass.
       var fadeQuads = chord
-        ? atlasRiverFadeQuads_(jnL.at, jnR.at, sides.left[pts.length - 1], sides.right[pts.length - 1], parts.fadeCount)
+        ? (function () {
+            // The dissolve runs from the chord out to sea along the
+            // mouth direction - at least the sea-band depth and never
+            // shorter than ~3 mouth widths, so it always READS as a
+            // fade however thin the bands are.
+            var a = pts[Math.max(0, bodyCount - 2)];
+            var b = pts[bodyCount - 1];
+            var dx = b.x - a.x;
+            var dy = b.y - a.y;
+            var dl = Math.hypot(dx, dy) || 1;
+            var fadeLen = Math.max(
+              Number(opts.mouthExtension) || 0,
+              (Number(opts.mouthWidth) || 4.5) * 3
+            );
+            var endL = { x: jnL.at.x + dx / dl * fadeLen, y: jnL.at.y + dy / dl * fadeLen };
+            var endR = { x: jnR.at.x + dx / dl * fadeLen, y: jnR.at.y + dy / dl * fadeLen };
+            return atlasRiverFadeQuads_(jnL.at, jnR.at, endL, endR, parts.fadeCount);
+          })()
         : (function () {
             var out = [];
             for (var s = 0; s < parts.fadeCount; s++) {
