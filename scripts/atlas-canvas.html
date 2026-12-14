@@ -203,21 +203,21 @@
             entry.group.addLayer(atlasLandmassGroup(map, {
               controlPoints: coords,
               shape: g.params || {},
-              style: Object.assign({}, preset.land, style)
+              style: atlasLandStyle_(atlasCanvas.record, style, "land")
             }));
             break;
           case "lake":
             entry.group.addLayer(atlasLandmassGroup(map, {
               controlPoints: coords,
               shape: g.params || {},
-              style: Object.assign({}, preset.lake, style)
+              style: atlasLandStyle_(atlasCanvas.record, style, "lake")
             }));
             break;
           case "field":
             entry.group.addLayer(atlasLandmassGroup(map, {
               controlPoints: coords,
               shape: g.params || {},
-              style: Object.assign({}, preset.field, style)
+              style: atlasLandStyle_(atlasCanvas.record, style, "field")
             }));
             break;
           case "region":
@@ -231,14 +231,23 @@
             entry.group.addLayer(atlasRoadGroup(map, coords,
               Object.assign({}, preset.road, style, { shape: g.params || {} })));
             break;
-          case "river":
+          case "river": {
             // Effective look: preset <- the map's river master <- this
             // feature's style; effective shape: stored params with the
-            // master's wiggliness over them.
+            // master's wiggliness over them. Where the mouth MEETS the
+            // sea or another river, the water extends through the edge
+            // stroke and sea bands into open water (no outlined cap).
+            var mouthAt = coords[coords.length - 1];
+            var mouthPrev = coords[coords.length - 2] || mouthAt;
+            var mouth = atlasRiverMouth_(mouthAt, mouthPrev, features, atlasCanvas.record, f.id);
             entry.group.addLayer(atlasRiverGroup(map, coords,
               Object.assign({}, atlasRiverStyle_(atlasCanvas.record, style),
-                { shape: atlasRiverShape_(atlasCanvas.record, g.params || {}) })));
+                {
+                  shape: atlasRiverShape_(atlasCanvas.record, g.params || {}),
+                  mouthExtension: mouth ? mouth.extension : 0
+                })));
             break;
+          }
           case "asset": {
             var ap = g.params || {};
             entry.stamps.push({

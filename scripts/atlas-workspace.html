@@ -360,6 +360,20 @@
       return saveManager.schedule("atlas", mapRecord);
     }
 
+    // Master panels repaint live (rAF-throttled - colour pickers
+    // stream input events while dragging).
+    var atlasMasterRepaintQueued_ = false;
+    function atlasMasterRepaint_() {
+      if (atlasMasterRepaintQueued_ || !atlasCanvas.map) return;
+      atlasMasterRepaintQueued_ = true;
+      requestAnimationFrame(function () {
+        atlasMasterRepaintQueued_ = false;
+        if (!atlasCanvas.map) return;
+        atlasPaintFeatures_(atlasWorkspace.features);
+        if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
+      });
+    }
+
     // ---- rendering ----
 
     function renderAtlasWorkspace() {
@@ -634,6 +648,30 @@
         '<button type="button" id="atlasRiverMasterReset" class="writing-workspace-ghost-button" title="Drop every river override on this map - rivers return to the preset">Rivers: back to preset</button>' +
         '</div>' +
         '</div>' +
+        '<div id="atlasLandMasterSection">' +
+        '<div class="atlas-form-title">Land master</div>' +
+        '<div class="tiny muted">Map-wide land look: the edge stroke and the sea bands around it. ' +
+        'Over the preset, under per-feature style.</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Edge colour</span><input id="atlasLandMasterCoast" type="color" /></label>' +
+        '<label class="atlas-form-field"><span>Edge width</span><input id="atlasLandMasterCoastW" type="number" min="0" step="0.2" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Band 1 colour</span><input id="atlasLandMasterBand1" type="color" /></label>' +
+        '<label class="atlas-form-field"><span>Band 1 width</span><input id="atlasLandMasterBandW1" type="number" min="0" step="1" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Band 2 colour</span><input id="atlasLandMasterBand2" type="color" /></label>' +
+        '<label class="atlas-form-field"><span>Band 2 width</span><input id="atlasLandMasterBandW2" type="number" min="0" step="1" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Band 3 colour</span><input id="atlasLandMasterBand3" type="color" /></label>' +
+        '<label class="atlas-form-field"><span>Band 3 width</span><input id="atlasLandMasterBandW3" type="number" min="0" step="1" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-actions">' +
+        '<button type="button" id="atlasLandMasterReset" class="writing-workspace-ghost-button" title="Drop every land override on this map - land returns to the preset">Land: back to preset</button>' +
+        '</div>' +
+        '</div>' +
         '<div class="atlas-form-title">Calibration</div>' +
         '<label class="atlas-form-field"><span>Method</span><select id="atlasCalMethod">' +
         '<option value="dimensions">Map dimensions</option>' +
@@ -757,18 +795,8 @@
           river[key] = value;
           record.style_overrides.river = river;
           atlasScheduleMapSave_(record);
-          // Live repaint, rAF-throttled (colour pickers stream input
-          // events while dragging).
-          if (riverRepaintQueued || !atlasCanvas.map) return;
-          riverRepaintQueued = true;
-          requestAnimationFrame(function () {
-            riverRepaintQueued = false;
-            if (!atlasCanvas.map) return;
-            atlasPaintFeatures_(atlasWorkspace.features);
-            if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
-          });
+          atlasMasterRepaint_();
         }
-        var riverRepaintQueued = false;
         [
           ["atlasRiverMasterWater", "color", "color"],
           ["atlasRiverMasterEdge", "edgeColor", "color"],
@@ -800,6 +828,73 @@
           record.style_overrides.river = {};
           atlasScheduleMapSave_(record);
           if (atlasCanvas.map) atlasPaintFeatures_(atlasWorkspace.features);
+          renderAtlasMapForm_(record, false);
+        });
+      }
+
+      // ---- the land master control (edge stroke + sea bands) ----
+      //
+      // Sparse override keys in style_overrides.land: coast,
+      // coastWidth, halo[], haloWidths[]. The river mouth extension
+      // follows the band widths, so a river always cuts through to
+      // the sea edge "perfectly" - as wide as the bands are.
+      var landMasterSection = body.querySelector("#atlasLandMasterSection");
+      landMasterSection.style.display = isCreate ? "none" : "";
+      if (!isCreate) {
+        var landEff = atlasLandStyle_(record, null, "land");
+        var landHex = function (v, fallback) {
+          return /^#[0-9a-fA-F]{6}$/.test(String(v || "")) ? String(v) : fallback;
+        };
+        var effHalo = (landEff.halo || []).slice();
+        var effHaloW = (landEff.haloWidths || []).slice();
+        body.querySelector("#atlasLandMasterCoast").value = landHex(landEff.coast, "#33505a");
+        body.querySelector("#atlasLandMasterCoastW").value = String(landEff.coastWidth != null ? landEff.coastWidth : 1.6);
+        [1, 2, 3].forEach(function (i) {
+          body.querySelector("#atlasLandMasterBand" + i).value = landHex(effHalo[i - 1], "#e3f2f5");
+          body.querySelector("#atlasLandMasterBandW" + i).value = String(effHaloW[i - 1] != null ? effHaloW[i - 1] : 0);
+        });
+
+        function setLandMaster(key, value) {
+          record.style_overrides = record.style_overrides || {};
+          var land = Object.assign({}, record.style_overrides.land || {});
+          land[key] = value;
+          record.style_overrides.land = land;
+          atlasScheduleMapSave_(record);
+          atlasMasterRepaint_();
+        }
+        function landBandSet(index, key, base, value) {
+          var land = (record.style_overrides && record.style_overrides.land) || {};
+          var arr = (land[key] || base || []).slice();
+          while (arr.length < index) arr.push(key === "halo" ? "#e3f2f5" : 0);
+          arr[index - 1] = value;
+          setLandMaster(key, arr);
+        }
+        var bindLand = function (elm, fn) {
+          var apply = function () { fn(elm); };
+          elm.addEventListener("input", apply);
+          elm.addEventListener("change", apply);
+        };
+        bindLand(body.querySelector("#atlasLandMasterCoast"), function (elm) {
+          setLandMaster("coast", elm.value);
+        });
+        bindLand(body.querySelector("#atlasLandMasterCoastW"), function (elm) {
+          if (elm.value === "" || isNaN(Number(elm.value))) return;
+          setLandMaster("coastWidth", Number(elm.value));
+        });
+        [1, 2, 3].forEach(function (i) {
+          bindLand(body.querySelector("#atlasLandMasterBand" + i), function (elm) {
+            landBandSet(i, "halo", effHalo, elm.value);
+          });
+          bindLand(body.querySelector("#atlasLandMasterBandW" + i), function (elm) {
+            if (elm.value === "" || isNaN(Number(elm.value))) return;
+            landBandSet(i, "haloWidths", effHaloW, Number(elm.value));
+          });
+        });
+        body.querySelector("#atlasLandMasterReset").addEventListener("click", function () {
+          record.style_overrides = record.style_overrides || {};
+          record.style_overrides.land = {};
+          atlasScheduleMapSave_(record);
+          atlasMasterRepaint_();
           renderAtlasMapForm_(record, false);
         });
       }

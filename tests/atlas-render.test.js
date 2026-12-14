@@ -28,7 +28,7 @@ const api = new Function(
   "var L = { layerGroup: function () { return { addTo: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
   "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_," +
-  " atlasRiverStyle_, atlasRiverShape_," +
+  " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasLandStyle_," +
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
@@ -124,11 +124,10 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
         typeof r.bankColor === "string" && r.bankWidth > 0;
     }));
 
-  log("the river cuts away from the landmass (a pale bank band under the water)",
-    /function atlasRiverGroup[\s\S]*?THE CUT: a pale bank band wider than the water/.test(renderSrc) &&
-    /sourceWidth: w0 \+ bank \* 2,[\s\S]*?mouthWidth: w1 \+ bank \* 2/.test(renderSrc) &&
-    /stroke: false,[\s\S]*?fillColor: opts\.bankColor/.test(renderSrc) &&
-    api.atlasRiverRibbon(src, { segments: 4, tension: 0.5 }, { sourceWidth: 1.6 + 2 * 1.2, mouthWidth: 4.5 + 2 * 1.2 }).length === ribbon.length);
+  log("the river cuts away from the landmass (a bank band that fades out at the mouth)",
+    /function atlasRiverGroup[\s\S]*?THE CUT: a pale bank band/.test(renderSrc) &&
+    /widths\.map\(function \(w, idx\) \{ return w \+ bank \* 2 \* \(1 - t\[idx\]\); \}\)/.test(renderSrc) &&
+    /stroke: false,[\s\S]*?fillColor: opts\.bankColor/.test(renderSrc));
 }
 
 // ---- behavioral: the river master control (preset <- map <- feature) ----
@@ -161,11 +160,69 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     JSON.stringify(path2) === JSON.stringify([{ x: 0, y: 0 }, { x: 100, y: 0 }]));
 }
 
+// ---- behavioral: river mouths open into the sea ----
+{
+  const land = {
+    id: 5, feature_type: "landmass",
+    geometry: {
+      schemaVersion: 1, type: "Polygon",
+      coordinates: [[100, 0], [300, 0], [300, 200], [100, 200]],
+      params: { segments: 1, tension: 0, closed: true }
+    },
+    style: { haloWidths: [12, 6], halo: ["#ffffff", "#eeeeee"] }
+  };
+  const rec = { style_preset: "natural" };
+
+  const mouth = api.atlasRiverMouth_({ x: 100, y: 100 }, { x: 90, y: 100 }, [land], rec, 99);
+  log("a mouth at the shoreline extends through the sea bands (to their outer edge)",
+    !!mouth && Math.abs(mouth.extension - 6) < 0.01,
+    JSON.stringify(mouth));
+
+  const shallow = api.atlasRiverMouth_({ x: 100, y: 100 }, { x: 98, y: 90 }, [land], rec, 99);
+  log("a shallow-angled mouth extends further (it still crosses the bands exactly)",
+    !!shallow && shallow.extension > 6.01,
+    JSON.stringify(shallow));
+
+  log("an inland river end gets no sea extension (the tip stays as drawn)",
+    api.atlasRiverMouth_({ x: 250, y: 100 }, { x: 250, y: 90 }, [land], rec, 99) === null);
+
+  const mainRiver = {
+    id: 7, feature_type: "river",
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[0, 50], [300, 50]], params: { closed: false } }
+  };
+  const confluence = api.atlasRiverMouth_({ x: 150, y: 50 }, { x: 150, y: 40 }, [mainRiver], rec, 99);
+  log("a confluence merges into the other river (a short extension, no outlined cap)",
+    !!confluence && confluence.extension === 6,
+    JSON.stringify(confluence));
+
+  log("a river never meets itself (self matches are skipped)",
+    api.atlasRiverMouth_({ x: 150, y: 50 }, { x: 150, y: 40 }, [mainRiver], rec, 7) === null);
+}
+
+// ---- behavioral: the land master (edge stroke + sea bands) ----
+{
+  const land = api.atlasLandStyle_({
+    style_preset: "natural",
+    style_overrides: { land: { coast: "#112233", haloWidths: [30, 10] } }
+  }, { coastWidth: 9 }, "land");
+  log("the land master sits over the preset and under per-feature style",
+    land.coast === "#112233" &&
+    land.coastWidth === 9 &&
+    JSON.stringify(land.haloWidths) === JSON.stringify([30, 10]) &&
+    land.texture === api.ATLAS_STYLE_PRESETS.natural.land.texture,
+    JSON.stringify({ c: land.coast, w: land.coastWidth, hw: land.haloWidths }));
+
+  log("band edits never mutate the preset arrays (style swaps touch no data)",
+    JSON.stringify(api.ATLAS_STYLE_PRESETS.natural.land.haloWidths) === JSON.stringify([22, 13, 6]) &&
+    JSON.stringify(api.atlasLandStyle_({ style_preset: "natural" }, null, "land").haloWidths) ===
+      JSON.stringify([22, 13, 6]));
+}
+
 // ---- source contracts: painted curves and regions ----
 {
   log("roads and rivers derive from control points (curves for roads, ribbons for rivers)",
     /function atlasRoadGroup\(map, coords, opts\)[\s\S]*?opts\.shape \? atlasLineDerived\(coords, opts\.shape\) : coords/.test(renderSrc) &&
-    /function atlasRiverGroup\(map, coords, opts\)[\s\S]*?atlasRiverRibbon\(coords, opts\.shape \|\| \{\}/.test(renderSrc));
+    /function atlasRiverGroup\(map, coords, opts\)[\s\S]*?center = atlasLineDerived\(coords, shape\);[\s\S]*?atlasRiverSides_\(extCenter, extWidths\)/.test(renderSrc));
 
   log("regions paint a translucent wash under a dashed world-unit boundary",
     /function atlasRegionGroup\(map, feature\)/.test(renderSrc) &&
@@ -418,9 +475,15 @@ log("every drawn stroke is sized in map units and rescales on zoom (no px pops)"
   /map\.on\("zoomend", function \(\) \{[\s\S]*?setStyle\(atlasStrokeStyle_/.test(renderSrc) &&
   (renderSrc.match(/atlasWorldStroke_\(map, /g) || []).length >= 6);
 
-log("every stroke is sized in map units - road casing/fill and the river's ink edge",
+log("every stroke is sized in map units - road casing/fill and the river's ink edges",
   /function atlasRoadGroup\([\s\S]*?atlasWorldStroke_\(map, casing, weight \+ 2\.5, opts\.dashArray[\s\S]*?atlasWorldStroke_\(map, fill, weight, opts\.dashArray/.test(renderSrc) &&
-  /function atlasRiverGroup\([\s\S]*?atlasWorldStroke_\(map, water, opts\.edgeWidth \|\| 0\.7\)/.test(renderSrc));
+  /function atlasRiverGroup\([\s\S]*?atlasWorldStroke_\(map, ink, opts\.edgeWidth \|\| 0\.7\)/.test(renderSrc));
+
+log("the sea end of a river has NO outlined cap - the water opens through the bands",
+  /stroke: false,[\s\S]*?fillColor: opts\.color \|\| "#8fb9cc"/.test(renderSrc) &&
+  /edge\.slice\(0, n\)\.map\(atlasToLeaflet\)/.test(renderSrc) &&
+  /extCenter = center\.concat\(\[\{ x: b\.x \+ dx \/ len \* ext, y: b\.y \+ dy \/ len \* ext \}\]\)/.test(renderSrc) &&
+  /if \(!\(ext > 0\)\) \{[\s\S]*?atlasWorldStroke_\(map, tip/.test(renderSrc));
 
 log("vector geometry is never view-clipped (clipping re-anchors texture patterns and re-phases dashes)",
   (renderSrc.match(/noClip: true/g) || []).length >= 8,

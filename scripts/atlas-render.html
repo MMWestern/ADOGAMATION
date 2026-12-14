@@ -75,6 +75,28 @@
     //
     // Returns the closed ring [left edge forward, right edge back];
     // widths are MAP UNITS like all artwork.
+    // The two offset edges of a tapered ribbon around a centerline.
+    // widths is the per-point FULL width in map units; the outline of
+    // a river is these edges - never a capped polygon stroke.
+    function atlasRiverSides_(center, widths) {
+      var n = center.length;
+      var left = [];
+      var right = [];
+      for (var i = 0; i < n; i++) {
+        var half = (Number(widths[i]) || 0) / 2;
+        var prev = center[Math.max(0, i - 1)];
+        var next = center[Math.min(n - 1, i + 1)];
+        var dx = next.x - prev.x;
+        var dy = next.y - prev.y;
+        var len = Math.hypot(dx, dy) || 1;
+        var nx = -dy / len;
+        var ny = dx / len;
+        left.push({ x: center[i].x + nx * half, y: center[i].y + ny * half });
+        right.push({ x: center[i].x - nx * half, y: center[i].y - ny * half });
+      }
+      return { left: left, right: right };
+    }
+
     function atlasRiverRibbon(controlPoints, params, opts) {
       opts = opts || {};
       var center = atlasLineDerived(controlPoints, params || {});
@@ -88,23 +110,13 @@
       // Arc-length position t in [0,1] drives the width profile.
       var total = atlasPathLength(center, 1) || 1;
       var walked = 0;
-      var left = [];
-      var right = [];
+      var widths = [];
       for (var i = 0; i < n; i++) {
         if (i > 0) walked += atlasDistance(center[i - 1], center[i], 1);
-        var t = walked / total;
-        var half = (w0 + (w1 - w0) * t) / 2;
-        var prev = center[Math.max(0, i - 1)];
-        var next = center[Math.min(n - 1, i + 1)];
-        var dx = next.x - prev.x;
-        var dy = next.y - prev.y;
-        var len = Math.hypot(dx, dy) || 1;
-        var nx = -dy / len;
-        var ny = dx / len;
-        left.push({ x: center[i].x + nx * half, y: center[i].y + ny * half });
-        right.push({ x: center[i].x - nx * half, y: center[i].y - ny * half });
+        widths.push(w0 + (w1 - w0) * (walked / total));
       }
-      return left.concat(right.reverse());
+      var sides = atlasRiverSides_(center, widths);
+      return sides.left.concat(sides.right.reverse());
     }
 
     // Water widens downstream along the DRAWN direction. Drawing the
@@ -140,6 +152,61 @@
       });
       shape.closed = false;
       return shape;
+    }
+
+    // The effective land style (landmass/lake/field): preset defaults
+    // <- the map's master control (style_overrides.land - edge stroke
+    // and the sea bands) <- per-feature style. Pure style.
+    function atlasLandStyle_(mapRecord, featureStyle, kind) {
+      kind = kind === "lake" || kind === "field" ? kind : "land";
+      var preset = ATLAS_STYLE_PRESETS[(mapRecord && mapRecord.style_preset) || "natural"] || ATLAS_STYLE_PRESETS.natural;
+      var master = (mapRecord && mapRecord.style_overrides && mapRecord.style_overrides[kind]) || {};
+      return Object.assign({}, preset[kind] || {}, master, featureStyle || {});
+    }
+
+    // Where a river's mouth MEETS the world: on a shoreline (the
+    // river cuts through the edge stroke and sea bands to the open
+    // water - the reference look) or against another river (the
+    // confluence merges with no outlined cap). Returns the mouth
+    // extension in map units, or null when the river just stops
+    // inland (no extension - the tip stays as drawn).
+    function atlasRiverMouth_(at, prev, features, mapRecord, skipId) {
+      var best = null;
+      var rdx = at.x - prev.x;
+      var rdy = at.y - prev.y;
+      var rlen = Math.hypot(rdx, rdy) || 1;
+      (features || []).forEach(function (f) {
+        if (!f || !f.geometry || f.id === skipId) return;
+        var g = f.geometry;
+        var coords = (g.coordinates || []).map(function (p) {
+          return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
+        });
+        if (f.feature_type === "landmass" || f.feature_type === "lake") {
+          var ring = atlasCoastlineDerived(coords, g.params || {});
+          for (var i = 1; i < ring.length; i++) {
+            if (atlasDistanceToSegment(at, ring[i - 1], ring[i]) > 2.5) continue;
+            var land = atlasLandStyle_(mapRecord, f.style, f.feature_type === "lake" ? "lake" : "land");
+            var widths = land.haloWidths || [];
+            var h = widths.length ? Math.max.apply(null, widths) / 2 : 0;
+            var sdx = ring[i].x - ring[i - 1].x;
+            var sdy = ring[i].y - ring[i - 1].y;
+            var slen = Math.hypot(sdx, sdy) || 1;
+            var cos = Math.abs((-sdy * rdx + sdx * rdy) / (slen * rlen));
+            var ext = h > 0 ? h / Math.max(0.35, cos) : 4;
+            if (!best || ext < best.extension) best = { extension: ext };
+            break;
+          }
+        } else if (f.feature_type === "river") {
+          var line = atlasLineDerived(coords, atlasRiverShape_(mapRecord, g.params || {}));
+          for (var j = 1; j < line.length; j++) {
+            if (atlasDistanceToSegment(at, line[j - 1], line[j]) <= 2.5) {
+              if (!best || 6 < best.extension) best = { extension: 6 };
+              break;
+            }
+          }
+        }
+      });
+      return best;
     }
 
     // ---- panes and textures ----
@@ -418,46 +485,90 @@
       if (!isFinite(w0) || w0 <= 0) w0 = 1.6;
       var w1 = Number(opts.mouthWidth);
       if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
+      var shape = opts.shape || {};
+      var center = atlasLineDerived(coords, shape);
+      var n = center.length;
+      if (n < 2) return group;
 
-      // 1. THE CUT: a pale bank band wider than the water - the land
-      // reads as carved away at the river's edges (the illustrated
-      // reference look), painted UNDER the water.
+      // Arc-length width profile over the DRAWN path.
+      var total = atlasPathLength(center, 1) || 1;
+      var walked = 0;
+      var t = [];
+      for (var i = 0; i < n; i++) {
+        if (i > 0) walked += atlasDistance(center[i - 1], center[i], 1);
+        t.push(walked / total);
+      }
+      var widths = t.map(function (u) { return w0 + (w1 - w0) * u; });
+
+      // The mouth extension only exists where the river MEETS the
+      // sea or another river: the water carries on at mouth width
+      // through the edge stroke and sea bands into open water.
+      var ext = Number(opts.mouthExtension) || 0;
+      var extCenter = center;
+      var extWidths = widths;
+      if (ext > 0) {
+        var a = center[n - 2] || center[0];
+        var b = center[n - 1];
+        var dx = b.x - a.x;
+        var dy = b.y - a.y;
+        var len = Math.hypot(dx, dy) || 1;
+        extCenter = center.concat([{ x: b.x + dx / len * ext, y: b.y + dy / len * ext }]);
+        extWidths = widths.concat([w1]);
+      }
+
+      // 1. THE CUT: a pale bank band, wider near the source, fading
+      //    to the water's own width at the mouth - so the river
+      //    merges into the sea with no bank flanks over the bands.
       var bank = Number(opts.bankWidth);
       if (!isFinite(bank) || bank < 0) bank = 1.2;
       if (bank > 0) {
-        var bankRing = atlasRiverRibbon(coords, opts.shape || {}, {
-          sourceWidth: w0 + bank * 2,
-          mouthWidth: w1 + bank * 2
-        });
-        if (bankRing) {
-          L.polygon(bankRing.map(atlasToLeaflet), {
-            stroke: false,
-            fillColor: opts.bankColor || "#d5c9a4",
-            fillOpacity: 1,
-            interactive: false,
-            pmIgnore: true,
-            noClip: true
-          }).addTo(group);
-        }
+        var bankWidths = widths.map(function (w, idx) { return w + bank * 2 * (1 - t[idx]); });
+        if (ext > 0) bankWidths = bankWidths.concat([w1]);
+        var bankSides = atlasRiverSides_(extCenter, bankWidths);
+        L.polygon(bankSides.left.concat(bankSides.right.reverse()).map(atlasToLeaflet), {
+          stroke: false,
+          fillColor: opts.bankColor || "#d5c9a4",
+          fillOpacity: 1,
+          interactive: false,
+          pmIgnore: true,
+          noClip: true
+        }).addTo(group);
       }
 
-      // 2. the water ribbon with its fine ink edge.
-      var ring = atlasRiverRibbon(coords, opts.shape || {}, {
-        sourceWidth: w0,
-        mouthWidth: w1
-      });
-      if (!ring) return group;
-      var water = L.polygon(ring.map(atlasToLeaflet), {
-        color: opts.edgeColor || "#4c7488",
+      // 2. the water ribbon (no polygon stroke - the outline is the
+      //    side edges below, so the sea end opens).
+      var sides = atlasRiverSides_(extCenter, extWidths);
+      L.polygon(sides.left.concat(sides.right.reverse()).map(atlasToLeaflet), {
+        stroke: false,
         fillColor: opts.color || "#8fb9cc",
         fillOpacity: 1,
-        lineJoin: "round",
         interactive: false,
         pmIgnore: true,
         noClip: true
       }).addTo(group);
-      atlasWorldStroke_(map, water, opts.edgeWidth || 0.7);
-      group.atlasDerived = atlasLineDerived(coords, opts.shape || {});
+
+      // 3. the ink outline: the two SIDE edges only, ending at the
+      //    mouth (never drawn into the sea extension). The tapered
+      //    source converges on itself; an inland tip gets one closing
+      //    stroke so its outline is not left open.
+      var inkStyle = {
+        color: opts.edgeColor || "#4c7488",
+        opacity: 1,
+        lineCap: "round",
+        lineJoin: "round",
+        interactive: false,
+        pmIgnore: true,
+        noClip: true
+      };
+      [sides.left, sides.right].forEach(function (edge) {
+        var ink = L.polyline(edge.slice(0, n).map(atlasToLeaflet), inkStyle).addTo(group);
+        atlasWorldStroke_(map, ink, opts.edgeWidth || 0.7);
+      });
+      if (!(ext > 0)) {
+        var tip = L.polyline([sides.left[n - 1], sides.right[n - 1]].map(atlasToLeaflet), inkStyle).addTo(group);
+        atlasWorldStroke_(map, tip, opts.edgeWidth || 0.7);
+      }
+      group.atlasDerived = center;
       return group;
     }
 
