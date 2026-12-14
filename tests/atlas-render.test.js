@@ -28,6 +28,7 @@ const api = new Function(
   "var L = { layerGroup: function () { return { addTo: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
   "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_," +
+  " atlasRiverStyle_, atlasRiverShape_," +
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
@@ -119,8 +120,45 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
       const r = api.ATLAS_STYLE_PRESETS[k].river;
       const blue = parseInt(r.color.slice(5, 7), 16);
       const red = parseInt(r.color.slice(1, 3), 16);
-      return blue > red && r.sourceWidth < r.mouthWidth;
+      return blue > red && r.sourceWidth < r.mouthWidth &&
+        typeof r.bankColor === "string" && r.bankWidth > 0;
     }));
+
+  log("the river cuts away from the landmass (a pale bank band under the water)",
+    /function atlasRiverGroup[\s\S]*?THE CUT: a pale bank band wider than the water/.test(renderSrc) &&
+    /sourceWidth: w0 \+ bank \* 2,[\s\S]*?mouthWidth: w1 \+ bank \* 2/.test(renderSrc) &&
+    /stroke: false,[\s\S]*?fillColor: opts\.bankColor/.test(renderSrc) &&
+    api.atlasRiverRibbon(src, { segments: 4, tension: 0.5 }, { sourceWidth: 1.6 + 2 * 1.2, mouthWidth: 4.5 + 2 * 1.2 }).length === ribbon.length);
+}
+
+// ---- behavioral: the river master control (preset <- map <- feature) ----
+{
+  const mapRecord = {
+    style_preset: "natural",
+    style_overrides: { river: { color: "#112233", roughness: 3, mouthWidth: 9 } }
+  };
+  const path2 = [{ x: 0, y: 0 }, { x: 100, y: 0 }];
+  const eff = api.atlasRiverStyle_(mapRecord, { mouthWidth: 12 });
+
+  log("the master sits over the preset and under per-feature style",
+    eff.color === "#112233" &&          // master over preset
+    eff.mouthWidth === 12 &&            // feature over both
+    eff.edgeColor === "#4c7488",        // preset fills what nobody sets
+    JSON.stringify({ c: eff.color, m: eff.mouthWidth, e: eff.edgeColor }));
+
+  log("a map without overrides is exactly the preset",
+    JSON.stringify(api.atlasRiverStyle_({ style_preset: "parchment" }, null)) ===
+    JSON.stringify(api.ATLAS_STYLE_PRESETS.parchment.river));
+
+  const shape = api.atlasRiverShape_(mapRecord, { segments: 8, tension: 0.5, roughness: 0, closed: true });
+  log("wiggliness is a master derivation control (stored params stay, closed stays false)",
+    shape.roughness === 3 && shape.segments === 8 && shape.tension === 0.5 && shape.closed === false);
+
+  const plain = api.atlasLineDerived(path2, { segments: 8, tension: 0.5, closed: false });
+  const wiggly = api.atlasLineDerived(path2, shape);
+  log("turning up wiggliness makes the drawn path wigglier (and longer)",
+    api.atlasPathLength(wiggly, 1) > api.atlasPathLength(plain, 1) &&
+    JSON.stringify(path2) === JSON.stringify([{ x: 0, y: 0 }, { x: 100, y: 0 }]));
 }
 
 // ---- source contracts: painted curves and regions ----

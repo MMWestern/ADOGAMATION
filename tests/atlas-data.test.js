@@ -15,6 +15,7 @@ const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8").replace(/\r\n/g,
 const schemaSql = read("migrations/20261211_create_atlas_tables.sql");
 const rlsSql = read("migrations/20261211_enable_atlas_rls.sql");
 const assetsSql = read("migrations/20261211_create_atlas_assets.sql");
+const styleSql = read("migrations/20261214_add_atlas_maps_style_overrides.sql");
 const crudSrc = read("scripts/supabase-atlas.html");
 const saveMgrSrc = read("scripts/save-manager.html");
 const workspaceSrc = read("scripts/atlas-workspace.html");
@@ -69,7 +70,8 @@ log("features only REFERENCE Codex (ON DELETE SET NULL - never cascade, never co
   log("the Atlas migrations are purely additive (202612* rules)",
     !lossy.test(schemaSql) && !rewrites.test(schemaSql) &&
     !lossy.test(rlsSql) && !rewrites.test(rlsSql) &&
-    !lossy.test(assetsSql) && !rewrites.test(assetsSql));
+    !lossy.test(assetsSql) && !rewrites.test(assetsSql) &&
+    !lossy.test(styleSql) && !rewrites.test(styleSql));
 }
 
 log("the asset library table joins the bundled registry shape (spec 7.1)",
@@ -82,6 +84,12 @@ log("the asset library table joins the bundled registry shape (spec 7.1)",
   /ENABLE ROW LEVEL SECURITY/.test(assetsSql) &&
   /CREATE POLICY "Authenticated full access" ON atlas_assets/.test(assetsSql) &&
   /NOTIFY pgrst, 'reload schema';/.test(assetsSql));
+
+log("map style_overrides is a style block - additive, never geometry",
+  /ALTER TABLE atlas_maps ADD COLUMN IF NOT EXISTS style_overrides JSONB NOT NULL DEFAULT '\{\}'/.test(styleSql) &&
+  /NOTIFY pgrst, 'reload schema';/.test(styleSql) &&
+  !/coordinates|geometry/i.test(styleSql) &&
+  (crudSrc.match(/style_overrides: m\.style_overrides \|\| \{\}/g) || []).length === 2);
 
 log("RLS is enabled with the standard authenticated policy on all three tables",
   (rlsSql.match(/ENABLE ROW LEVEL SECURITY/g) || []).length === 3 &&

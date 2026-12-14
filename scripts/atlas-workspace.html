@@ -593,6 +593,37 @@
         '</div>' +
         '<label class="atlas-form-field"><span>Style preset</span><select id="atlasMapStyle">' +
         '<option value="natural">Natural atlas</option><option value="parchment">Parchment</option></select></label>' +
+        '<div id="atlasRiverMasterSection">' +
+        '<div class="atlas-form-title">River master</div>' +
+        '<div class="tiny muted">Map-wide river look: over the preset, under per-feature style. ' +
+        'Wiggliness shapes the derivation - stored control points never move.</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Water colour</span><input id="atlasRiverMasterWater" type="color" /></label>' +
+        '<label class="atlas-form-field"><span>Ink colour</span><input id="atlasRiverMasterEdge" type="color" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Bank colour</span><input id="atlasRiverMasterBank" type="color" /></label>' +
+        '<label class="atlas-form-field"><span>Bank width</span><input id="atlasRiverMasterBankW" type="number" min="0" step="0.2" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Ink width</span><input id="atlasRiverMasterEdgeW" type="number" min="0" step="0.1" /></label>' +
+        '<label class="atlas-form-field"><span>Source width</span><input id="atlasRiverMasterSourceW" type="number" min="0.2" step="0.2" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Mouth width</span><input id="atlasRiverMasterMouthW" type="number" min="0.2" step="0.2" /></label>' +
+        '<label class="atlas-form-field"><span>Wiggliness</span><input id="atlasRiverMasterRough" type="number" min="0" step="0.5" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Curve tension</span><input id="atlasRiverMasterTension" type="number" min="0" max="1" step="0.1" /></label>' +
+        '<label class="atlas-form-field"><span>Curve detail</span><input id="atlasRiverMasterSegments" type="number" min="1" max="24" step="1" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Wiggle seed</span><input id="atlasRiverMasterSeed" type="number" step="1" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-actions">' +
+        '<button type="button" id="atlasRiverMasterReset" class="writing-workspace-ghost-button" title="Drop every river override on this map - rivers return to the preset">Rivers: back to preset</button>' +
+        '</div>' +
+        '</div>' +
         '<div class="atlas-form-title">Calibration</div>' +
         '<label class="atlas-form-field"><span>Method</span><select id="atlasCalMethod">' +
         '<option value="dimensions">Map dimensions</option>' +
@@ -684,6 +715,69 @@
         atlasScheduleMapSave_(record);
         atlasApplyStylePreset_(styleEl.value);
       });
+
+      // ---- the river master control (map-wide style + derivation) ----
+      //
+      // Each field writes ONE sparse override key into
+      // record.style_overrides.river (preset <- master <- per-feature
+      // style). It is style and derivation feel only - stored control
+      // points and measured-path semantics never change (spec 5.4).
+      var riverMasterSection = body.querySelector("#atlasRiverMasterSection");
+      riverMasterSection.style.display = isCreate ? "none" : "";
+      if (!isCreate) {
+        var riverEff = atlasRiverStyle_(record, null);
+        var riverHex = function (v, fallback) {
+          return /^#[0-9a-fA-F]{6}$/.test(String(v || "")) ? String(v) : fallback;
+        };
+        body.querySelector("#atlasRiverMasterWater").value = riverHex(riverEff.color, "#8fb9cc");
+        body.querySelector("#atlasRiverMasterEdge").value = riverHex(riverEff.edgeColor, "#4c7488");
+        body.querySelector("#atlasRiverMasterBank").value = riverHex(riverEff.bankColor, "#d5c9a4");
+        body.querySelector("#atlasRiverMasterBankW").value = String(riverEff.bankWidth != null ? riverEff.bankWidth : 1.2);
+        body.querySelector("#atlasRiverMasterEdgeW").value = String(riverEff.edgeWidth != null ? riverEff.edgeWidth : 0.7);
+        body.querySelector("#atlasRiverMasterSourceW").value = String(riverEff.sourceWidth != null ? riverEff.sourceWidth : 1.6);
+        body.querySelector("#atlasRiverMasterMouthW").value = String(riverEff.mouthWidth != null ? riverEff.mouthWidth : 4.5);
+        body.querySelector("#atlasRiverMasterRough").value = String(riverEff.roughness != null ? riverEff.roughness : 0);
+        body.querySelector("#atlasRiverMasterTension").value = String(riverEff.tension != null ? riverEff.tension : 0.5);
+        body.querySelector("#atlasRiverMasterSegments").value = String(riverEff.segments != null ? riverEff.segments : 8);
+        body.querySelector("#atlasRiverMasterSeed").value = String(riverEff.seed != null ? riverEff.seed : 0);
+
+        function setRiverMaster(key, value) {
+          record.style_overrides = record.style_overrides || {};
+          var river = Object.assign({}, record.style_overrides.river || {});
+          river[key] = value;
+          record.style_overrides.river = river;
+          atlasScheduleMapSave_(record);
+          if (atlasCanvas.map) {
+            atlasPaintFeatures_(atlasWorkspace.features);
+            if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
+          }
+        }
+        [
+          ["atlasRiverMasterWater", "color", "color"],
+          ["atlasRiverMasterEdge", "edgeColor", "color"],
+          ["atlasRiverMasterBank", "bankColor", "color"],
+          ["atlasRiverMasterBankW", "bankWidth", "num"],
+          ["atlasRiverMasterEdgeW", "edgeWidth", "num"],
+          ["atlasRiverMasterSourceW", "sourceWidth", "num"],
+          ["atlasRiverMasterMouthW", "mouthWidth", "num"],
+          ["atlasRiverMasterRough", "roughness", "num"],
+          ["atlasRiverMasterTension", "tension", "num"],
+          ["atlasRiverMasterSegments", "segments", "num"],
+          ["atlasRiverMasterSeed", "seed", "num"]
+        ].forEach(function (f) {
+          var elm = body.querySelector("#" + f[0]);
+          elm.addEventListener("change", function () {
+            setRiverMaster(f[1], f[2] === "color" ? elm.value : Number(elm.value));
+          });
+        });
+        body.querySelector("#atlasRiverMasterReset").addEventListener("click", function () {
+          record.style_overrides = record.style_overrides || {};
+          record.style_overrides.river = {};
+          atlasScheduleMapSave_(record);
+          if (atlasCanvas.map) atlasPaintFeatures_(atlasWorkspace.features);
+          renderAtlasMapForm_(record, false);
+        });
+      }
       calMethodEl.addEventListener("change", function () {
         if (calMethodEl.value === "schematic") {
           record.calibration_method = "schematic";
@@ -825,8 +919,10 @@
       assetRow.style.display = isAsset ? "" : "none";
       brushRow.style.display = isScatter ? "" : "none";
       var isRiver = f.feature_type === "river";
-      var baseRiver = ((typeof ATLAS_STYLE_PRESETS !== "undefined" &&
-        (ATLAS_STYLE_PRESETS[atlasCanvas.presetName] || ATLAS_STYLE_PRESETS.natural)) || {}).river || {};
+      var baseRiver = typeof atlasRiverStyle_ === "function"
+        ? atlasRiverStyle_(atlasCanvas.record, null)
+        : (((typeof ATLAS_STYLE_PRESETS !== "undefined" &&
+            (ATLAS_STYLE_PRESETS[atlasCanvas.presetName] || ATLAS_STYLE_PRESETS.natural)) || {}).river || {});
       riverRow.style.display = isRiver ? "" : "none";
       riverFlipRow.style.display = isRiver ? "" : "none";
       if (isRiver) {

@@ -198,7 +198,13 @@
         return atlasCoastlineDerived(coords, g.params || {});
       }
       if (f.feature_type === "road" || f.feature_type === "river") {
-        return atlasLineDerived(coords, g.params || {});
+        // Rivers derive with the master's wiggliness applied, so hit
+        // tests and measured lengths follow the PAINTED path exactly.
+        var shape = g.params || {};
+        if (f.feature_type === "river" && typeof atlasRiverShape_ === "function") {
+          shape = atlasRiverShape_(atlasCanvas.record, shape);
+        }
+        return atlasLineDerived(coords, shape);
       }
       return coords;
     }
@@ -519,13 +525,37 @@
         var isLine = tool === "road" || tool === "river";
         var pts = atlasEditor.drawing;
         if (tool === "river" && pts.length >= 2) {
-          // Preview the REAL ribbon in the real style - the taper is
-          // exactly what the author is judging while drawing.
-          var preset = ATLAS_STYLE_PRESETS[atlasCanvas.presetName] || ATLAS_STYLE_PRESETS.natural;
-          var rs = preset.river || {};
-          var ring = atlasRiverRibbon(pts, { segments: 8, tension: 0.5, closed: false }, {
-            sourceWidth: rs.sourceWidth,
-            mouthWidth: rs.mouthWidth
+          // Preview the REAL ribbon (with its bank cut) in the real
+          // style - the taper is exactly what the author is judging.
+          var rs = typeof atlasRiverStyle_ === "function"
+            ? atlasRiverStyle_(atlasCanvas.record, null)
+            : ((ATLAS_STYLE_PRESETS[atlasCanvas.presetName] || ATLAS_STYLE_PRESETS.natural).river || {});
+          var shape = typeof atlasRiverShape_ === "function"
+            ? atlasRiverShape_(atlasCanvas.record, { segments: 8, tension: 0.5, roughness: 0, closed: false })
+            : { segments: 8, tension: 0.5, closed: false };
+          var pw0 = Number(rs.sourceWidth) || 1.6;
+          var pw1 = Number(rs.mouthWidth) || 4.5;
+          var pbank = Number(rs.bankWidth);
+          if (isFinite(pbank) && pbank > 0) {
+            var bankRing = atlasRiverRibbon(pts, shape, {
+              sourceWidth: pw0 + pbank * 2,
+              mouthWidth: pw1 + pbank * 2
+            });
+            if (bankRing) {
+              L.polygon(bankRing.map(atlasToLeaflet), {
+                pane: "atlasEditorPane",
+                stroke: false,
+                fillColor: rs.bankColor || "#d5c9a4",
+                fillOpacity: 1,
+                interactive: false,
+                pmIgnore: true,
+                noClip: true
+              }).addTo(atlasEditor.previewLayer);
+            }
+          }
+          var ring = atlasRiverRibbon(pts, shape, {
+            sourceWidth: pw0,
+            mouthWidth: pw1
           });
           if (ring) {
             var water = L.polygon(ring.map(atlasToLeaflet), {

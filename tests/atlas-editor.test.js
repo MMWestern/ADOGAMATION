@@ -204,7 +204,7 @@ function sourcePins() {
   log("length is measured along the ACTUAL derived path, never endpoint-to-endpoint",
     /function atlasMeasureFeature_\(f\)/.test(editorSrc) &&
     /atlasPathLength\(atlasEditorDrawnPoints_\(f\), cal\.scale\)/.test(editorSrc) &&
-    /atlasLineDerived\(coords, g\.params \|\| \{\}\)/.test(editorSrc));
+    /atlasLineDerived\(coords, shape\);/.test(editorSrc));
 
   log("schematic maps never invent distances (explicit only, spec 5.2)",
     /if \(!cal\.scale\) return null;/.test(editorSrc) &&
@@ -227,7 +227,7 @@ function sourcePins() {
 
   log("roads and rivers paint their derived curve (control points -> smooth path)",
     /case "road":[\s\S]*?atlasRoadGroup\(map, coords,[\s\S]*?shape: g\.params \|\| \{\}/.test(canvasSrc) &&
-    /case "river":[\s\S]*?atlasRiverGroup\(map, coords,[\s\S]*?shape: g\.params \|\| \{\}/.test(canvasSrc));
+    /case "river":[\s\S]*?atlasRiverGroup\(map, coords,[\s\S]*?shape: atlasRiverShape_\(atlasCanvas\.record, g\.params \|\| \{\}\)/.test(canvasSrc));
 
   log("a double click commits through one dispatcher for every drawing tool",
     /function atlasEditorCommitDrawing_\(\)/.test(editorSrc) &&
@@ -247,9 +247,29 @@ function sourcePins() {
   log("editor chrome rides the top editor pane (highlight, handles, previews)",
     (editorSrc.match(/pane: "atlasEditorPane"/g) || []).length >= 5);
 
-  log("the river preview paints the real ribbon (the taper is judged while drawing)",
-    /atlasRiverRibbon\(pts, \{ segments: 8, tension: 0\.5, closed: false \},/.test(editorSrc) &&
-    /rs = preset\.river \|\| \{\}/.test(editorSrc));
+  log("the river preview paints the real ribbon with its bank cut (the taper is judged while drawing)",
+    /atlasRiverRibbon\(pts, shape, \{/.test(editorSrc) &&
+    /rs = typeof atlasRiverStyle_ === "function"/.test(editorSrc) &&
+    /shape = typeof atlasRiverShape_ === "function"/.test(editorSrc) &&
+    /sourceWidth: pw0 \+ pbank \* 2,[\s\S]*?mouthWidth: pw1 \+ pbank \* 2/.test(editorSrc));
+
+  log("hit tests and measured lengths follow the master derivation (what is painted)",
+    /shape = atlasRiverShape_\(atlasCanvas\.record, shape\);/.test(editorSrc) &&
+    /return atlasLineDerived\(coords, shape\);/.test(editorSrc));
+
+  log("the river master panel exposes colour, stroke and wiggliness controls",
+    /id="atlasRiverMasterWater"/.test(workspaceSrc) &&
+    /id="atlasRiverMasterBankW"/.test(workspaceSrc) &&
+    /id="atlasRiverMasterMouthW"/.test(workspaceSrc) &&
+    /id="atlasRiverMasterRough"/.test(workspaceSrc) &&
+    /id="atlasRiverMasterTension"/.test(workspaceSrc) &&
+    /id="atlasRiverMasterReset"/.test(workspaceSrc));
+
+  log("master edits write sparse style_overrides and repaint (geometry untouched)",
+    /function setRiverMaster\(key, value\)/.test(workspaceSrc) &&
+    /record\.style_overrides\.river = river;/.test(workspaceSrc) &&
+    /atlasScheduleMapSave_\(record\);/.test(workspaceSrc) &&
+    /record\.style_overrides\.river = \{\};/.test(workspaceSrc));
 
   log("river widths and flow direction are editable style (geometry never moves)",
     /id="atlasRiverSourceW"/.test(workspaceSrc) &&

@@ -117,6 +117,31 @@
       return { sourceWidth: w1, mouthWidth: w0 };
     }
 
+    // The effective river style: preset defaults <- the map's MASTER
+    // CONTROL (style_overrides.river) <- per-feature style. Pure
+    // style: it can never move stored geometry; measured lengths
+    // always follow the painted path (spec 5.4).
+    function atlasRiverStyle_(mapRecord, featureStyle) {
+      var preset = ATLAS_STYLE_PRESETS[(mapRecord && mapRecord.style_preset) || "natural"] || ATLAS_STYLE_PRESETS.natural;
+      var master = (mapRecord && mapRecord.style_overrides && mapRecord.style_overrides.river) || {};
+      return Object.assign({}, preset.river || {}, master, featureStyle || {});
+    }
+
+    // The effective derivation shape for a river: the stored feature
+    // params with the master's WIGGLINESS controls (roughness,
+    // tension, segments, seed) applied over them. The master shapes
+    // the derivation at paint time only - stored control points are
+    // never rewritten (spec p8: originals preserved forever).
+    function atlasRiverShape_(mapRecord, featureParams) {
+      var master = (mapRecord && mapRecord.style_overrides && mapRecord.style_overrides.river) || {};
+      var shape = Object.assign({}, featureParams || {});
+      ["segments", "tension", "roughness", "seed"].forEach(function (k) {
+        if (master[k] != null) shape[k] = master[k];
+      });
+      shape.closed = false;
+      return shape;
+    }
+
     // ---- panes and textures ----
 
     // The paint order the author sees, bottom -> top (spec 8's
@@ -388,11 +413,39 @@
 
     function atlasRiverGroup(map, coords, opts) {
       opts = opts || {};
-      var ring = atlasRiverRibbon(coords, opts.shape || {}, {
-        sourceWidth: opts.sourceWidth,
-        mouthWidth: opts.mouthWidth
-      });
       var group = L.layerGroup();
+      var w0 = Number(opts.sourceWidth);
+      if (!isFinite(w0) || w0 <= 0) w0 = 1.6;
+      var w1 = Number(opts.mouthWidth);
+      if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
+
+      // 1. THE CUT: a pale bank band wider than the water - the land
+      // reads as carved away at the river's edges (the illustrated
+      // reference look), painted UNDER the water.
+      var bank = Number(opts.bankWidth);
+      if (!isFinite(bank) || bank < 0) bank = 1.2;
+      if (bank > 0) {
+        var bankRing = atlasRiverRibbon(coords, opts.shape || {}, {
+          sourceWidth: w0 + bank * 2,
+          mouthWidth: w1 + bank * 2
+        });
+        if (bankRing) {
+          L.polygon(bankRing.map(atlasToLeaflet), {
+            stroke: false,
+            fillColor: opts.bankColor || "#d5c9a4",
+            fillOpacity: 1,
+            interactive: false,
+            pmIgnore: true,
+            noClip: true
+          }).addTo(group);
+        }
+      }
+
+      // 2. the water ribbon with its fine ink edge.
+      var ring = atlasRiverRibbon(coords, opts.shape || {}, {
+        sourceWidth: w0,
+        mouthWidth: w1
+      });
       if (!ring) return group;
       var water = L.polygon(ring.map(atlasToLeaflet), {
         color: opts.edgeColor || "#4c7488",
@@ -479,7 +532,11 @@
           wash: "#c8a24b", washOpacity: 0.14,
           boundary: "#8a6a45", boundaryWidth: 1.3, boundaryDash: "9 6"
         },
-        river: { color: "#8fb9cc", edgeColor: "#4c7488", sourceWidth: 1.6, mouthWidth: 4.5, edgeWidth: 0.7 },
+        river: {
+          color: "#8fb9cc", edgeColor: "#4c7488",
+          sourceWidth: 1.6, mouthWidth: 4.5, edgeWidth: 0.7,
+          bankColor: "#d5c9a4", bankWidth: 1.2
+        },
         road: { color: "#d9b98a", casingColor: "#6b4a2f", weight: 6 },
         assetFilter: "",
         styleClass: "atlas-style-natural",
@@ -507,7 +564,11 @@
           wash: "#8a6a45", washOpacity: 0.12,
           boundary: "#5f4326", boundaryWidth: 1.6, boundaryDash: "10 6"
         },
-        river: { color: "#7fa9c2", edgeColor: "#3f6277", sourceWidth: 1.8, mouthWidth: 5, edgeWidth: 0.8 },
+        river: {
+          color: "#7fa9c2", edgeColor: "#3f6277",
+          sourceWidth: 1.8, mouthWidth: 5, edgeWidth: 0.8,
+          bankColor: "#efe4c1", bankWidth: 1.4
+        },
         road: { color: "#8a6a45", casingColor: "#5f4326", weight: 2, dashArray: "6 4" },
         assetFilter: "sepia(0.5) saturate(0.75) contrast(0.95)",
         styleClass: "atlas-style-parchment",
