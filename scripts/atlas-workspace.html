@@ -763,6 +763,13 @@
         '<label class="atlas-form-field"><span>Roughness</span><input id="atlasFeatureRough" type="number" min="0" step="0.5" /></label>' +
         '<label class="atlas-form-field"><span>Seed</span><input id="atlasFeatureSeed" type="number" step="1" /></label>' +
         '</div>' +
+        '<div class="atlas-form-row" id="atlasFeatureRiverRow">' +
+        '<label class="atlas-form-field"><span>Source width</span><input id="atlasRiverSourceW" type="number" min="0.2" step="0.2" /></label>' +
+        '<label class="atlas-form-field"><span>Mouth width</span><input id="atlasRiverMouthW" type="number" min="0.2" step="0.2" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-actions" id="atlasRiverFlipRow">' +
+        '<button type="button" id="atlasRiverFlip" class="writing-workspace-ghost-button" title="Water widens along the drawn direction - flip which end is the mouth (style only, geometry untouched)">Flip flow direction</button>' +
+        '</div>' +
         '<div class="atlas-form-row" id="atlasFeatureAssetRow">' +
         '<label class="atlas-form-field"><span>Scale</span><input id="atlasFeatureScale" type="number" min="0.1" step="0.1" /></label>' +
         '<label class="atlas-form-field"><span>Rotation</span><input id="atlasFeatureRotation" type="number" step="5" /></label>' +
@@ -796,6 +803,10 @@
       var scaleEl = host.querySelector("#atlasFeatureScale");
       var rotationEl = host.querySelector("#atlasFeatureRotation");
       var brushRow = host.querySelector("#atlasFeatureBrushRow");
+      var riverRow = host.querySelector("#atlasFeatureRiverRow");
+      var riverFlipRow = host.querySelector("#atlasRiverFlipRow");
+      var riverSourceEl = host.querySelector("#atlasRiverSourceW");
+      var riverMouthEl = host.querySelector("#atlasRiverMouthW");
       var layerEl = host.querySelector("#atlasFeatureLayer");
       nameEl.value = String(f.name || "");
       // Show the LIVE measurement (geometry + current calibration),
@@ -813,6 +824,19 @@
       paramsRow.style.display = isRing && !isScatter ? "" : "none";
       assetRow.style.display = isAsset ? "" : "none";
       brushRow.style.display = isScatter ? "" : "none";
+      var isRiver = f.feature_type === "river";
+      var baseRiver = ((typeof ATLAS_STYLE_PRESETS !== "undefined" &&
+        (ATLAS_STYLE_PRESETS[atlasCanvas.presetName] || ATLAS_STYLE_PRESETS.natural)) || {}).river || {};
+      riverRow.style.display = isRiver ? "" : "none";
+      riverFlipRow.style.display = isRiver ? "" : "none";
+      if (isRiver) {
+        // Effective widths = feature style over preset defaults.
+        var riverStyle = f.style || {};
+        riverSourceEl.value = String(riverStyle.sourceWidth != null ? riverStyle.sourceWidth :
+          (baseRiver.sourceWidth != null ? baseRiver.sourceWidth : 1.6));
+        riverMouthEl.value = String(riverStyle.mouthWidth != null ? riverStyle.mouthWidth :
+          (baseRiver.mouthWidth != null ? baseRiver.mouthWidth : 4.5));
+      }
       roughEl.value = params.roughness != null ? String(params.roughness) : "0";
       seedEl.value = params.seed != null ? String(params.seed) : "0";
       scaleEl.value = params.scale != null ? String(params.scale) : (f.geometry && f.geometry.scale != null ? String(f.geometry.scale) : "1");
@@ -858,6 +882,13 @@
           f.geometry.params.scale = Number(scaleEl.value) || 1;
           f.geometry.params.rotation = Number(rotationEl.value) || 0;
         }
+        if (isRiver) {
+          // The taper widths are STYLE - style swaps never touch
+          // geometry or measured lengths.
+          f.style = f.style ? JSON.parse(JSON.stringify(f.style)) : {};
+          f.style.sourceWidth = Number(riverSourceEl.value) || 1.6;
+          f.style.mouthWidth = Number(riverMouthEl.value) || 4.5;
+        }
         if (isScatter) {
           var sc = f.geometry.params.scatter = f.geometry.params.scatter || {};
           sc.seed = Number(host.querySelector("#atlasBrushSeed").value) || 0;
@@ -883,9 +914,19 @@
           atlasSetStatus_("Could not save the feature: " + ((err && err.message) || err));
         });
       }
-      [nameEl, roughEl, seedEl, scaleEl, rotationEl, layerEl].forEach(function (elm) {
+      [nameEl, roughEl, seedEl, scaleEl, rotationEl, riverSourceEl, riverMouthEl, layerEl].forEach(function (elm) {
         elm.addEventListener("change", saveFeatureFields);
       });
+      if (isRiver) {
+        // Flip which end is the mouth: pure style (the drawn
+        // direction stays as stored - geometry never moves).
+        host.querySelector("#atlasRiverFlip").addEventListener("click", function () {
+          var flipped = atlasRiverFlipWidths_(f.style, baseRiver);
+          riverSourceEl.value = String(flipped.sourceWidth);
+          riverMouthEl.value = String(flipped.mouthWidth);
+          saveFeatureFields();
+        });
+      }
       if (isScatter) {
         ["atlasBrushSeed", "atlasBrushDensity", "atlasBrushSpacing", "atlasBrushRot", "atlasBrushMin", "atlasBrushMax"].forEach(function (id) {
           host.querySelector("#" + id).addEventListener("change", saveFeatureFields);

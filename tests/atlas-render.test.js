@@ -27,7 +27,8 @@ function log(name, ok, detail) {
 const api = new Function(
   "var L = { layerGroup: function () { return { addTo: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
-  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRegionGroup, atlasPointInRing," +
+  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_," +
+  " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
   " atlasRegisterUserAssets_, atlasAssetById_, atlasAssetSrc_," +
@@ -84,11 +85,49 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     JSON.stringify(road) === JSON.stringify([{ x: 0, y: 0 }, { x: 100, y: 30 }, { x: 220, y: 20 }, { x: 300, y: 120 }]));
 }
 
+// ---- behavioral: river ribbons (water widens downstream) ----
+{
+  const src = [{ x: 0, y: 0 }, { x: 100, y: 0 }];
+  const snap = JSON.stringify(src);
+  const ribbon = api.atlasRiverRibbon(src, { segments: 4, tension: 0.5 }, { sourceWidth: 2, mouthWidth: 8 });
+  const n = ribbon.length / 2;
+  const cap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+  log("a river ribbon is narrow at the source and widens toward the mouth",
+    ribbon.length === 2 * n && n > 4 &&
+    Math.abs(cap(ribbon[0], ribbon[ribbon.length - 1]) - 2) < 0.01 &&
+    Math.abs(cap(ribbon[n - 1], ribbon[n]) - 8) < 0.01,
+    "start=" + cap(ribbon[0], ribbon[ribbon.length - 1]).toFixed(2) +
+    " end=" + cap(ribbon[n - 1], ribbon[n]).toFixed(2));
+
+  log("the ribbon hugs the drawn curve (its midpoint rides the centerline)",
+    Math.abs(ribbon[0].y - 1) < 0.01 && Math.abs(ribbon[ribbon.length - 1].y + 1) < 0.01 &&
+    Math.abs(ribbon[n - 1].y - 4) < 0.01);
+
+  log("the ribbon is pure derivation - deterministic, originals untouched",
+    JSON.stringify(src) === snap &&
+    JSON.stringify(api.atlasRiverRibbon(src, { segments: 4, tension: 0.5 }, { sourceWidth: 2, mouthWidth: 8 })) === JSON.stringify(ribbon));
+
+  log("flow flip swaps the effective widths (style only - geometry never moves)",
+    JSON.stringify(api.atlasRiverFlipWidths_({}, { sourceWidth: 1.6, mouthWidth: 4.5 })) ===
+      JSON.stringify({ sourceWidth: 4.5, mouthWidth: 1.6 }) &&
+    JSON.stringify(api.atlasRiverFlipWidths_({ sourceWidth: 3, mouthWidth: 9 }, { sourceWidth: 1.6, mouthWidth: 4.5 })) ===
+      JSON.stringify({ sourceWidth: 9, mouthWidth: 3 }));
+
+  log("rivers read as WATER in both presets (blue-dominant, widening downstream)",
+    ["natural", "parchment"].every(function (k) {
+      const r = api.ATLAS_STYLE_PRESETS[k].river;
+      const blue = parseInt(r.color.slice(5, 7), 16);
+      const red = parseInt(r.color.slice(1, 3), 16);
+      return blue > red && r.sourceWidth < r.mouthWidth;
+    }));
+}
+
 // ---- source contracts: painted curves and regions ----
 {
-  log("roads and rivers derive their curve from control points when given a shape",
+  log("roads and rivers derive from control points (curves for roads, ribbons for rivers)",
     /function atlasRoadGroup\(map, coords, opts\)[\s\S]*?opts\.shape \? atlasLineDerived\(coords, opts\.shape\) : coords/.test(renderSrc) &&
-    /function atlasRiverGroup\(map, coords, opts\)[\s\S]*?opts\.shape \? atlasLineDerived\(coords, opts\.shape\) : coords/.test(renderSrc));
+    /function atlasRiverGroup\(map, coords, opts\)[\s\S]*?atlasRiverRibbon\(coords, opts\.shape \|\| \{\}/.test(renderSrc));
 
   log("regions paint a translucent wash under a dashed world-unit boundary",
     /function atlasRegionGroup\(map, feature\)/.test(renderSrc) &&
@@ -341,9 +380,9 @@ log("every drawn stroke is sized in map units and rescales on zoom (no px pops)"
   /map\.on\("zoomend", function \(\) \{[\s\S]*?setStyle\(atlasStrokeStyle_/.test(renderSrc) &&
   (renderSrc.match(/atlasWorldStroke_\(map, /g) || []).length >= 6);
 
-log("roads and rivers route BOTH their strokes through world sizing",
+log("every stroke is sized in map units - road casing/fill and the river's ink edge",
   /function atlasRoadGroup\([\s\S]*?atlasWorldStroke_\(map, casing, weight \+ 2\.5, opts\.dashArray[\s\S]*?atlasWorldStroke_\(map, fill, weight, opts\.dashArray/.test(renderSrc) &&
-  /function atlasRiverGroup\([\s\S]*?atlasWorldStroke_\(map, edge, weight \+ 2\)[\s\S]*?atlasWorldStroke_\(map, fill, weight\)/.test(renderSrc));
+  /function atlasRiverGroup\([\s\S]*?atlasWorldStroke_\(map, water, opts\.edgeWidth \|\| 0\.7\)/.test(renderSrc));
 
 log("vector geometry is never view-clipped (clipping re-anchors texture patterns and re-phases dashes)",
   (renderSrc.match(/noClip: true/g) || []).length >= 8,

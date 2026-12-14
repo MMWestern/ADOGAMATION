@@ -518,11 +518,34 @@
         var tool = atlasEditor.tool;
         var isLine = tool === "road" || tool === "river";
         var pts = atlasEditor.drawing;
+        if (tool === "river" && pts.length >= 2) {
+          // Preview the REAL ribbon in the real style - the taper is
+          // exactly what the author is judging while drawing.
+          var preset = ATLAS_STYLE_PRESETS[atlasCanvas.presetName] || ATLAS_STYLE_PRESETS.natural;
+          var rs = preset.river || {};
+          var ring = atlasRiverRibbon(pts, { segments: 8, tension: 0.5, closed: false }, {
+            sourceWidth: rs.sourceWidth,
+            mouthWidth: rs.mouthWidth
+          });
+          if (ring) {
+            var water = L.polygon(ring.map(atlasToLeaflet), {
+              pane: "atlasEditorPane",
+              color: rs.edgeColor || "#4c7488",
+              fillColor: rs.color || "#8fb9cc",
+              fillOpacity: 1,
+              lineJoin: "round",
+              interactive: false,
+              pmIgnore: true,
+              noClip: true
+            }).addTo(atlasEditor.previewLayer);
+            atlasWorldStroke_(map, water, rs.edgeWidth || 0.7);
+          }
+        }
         // Show the DERIVED curve (what committing will paint) as soon
         // as it exists; freehand previews the raw trail instead - it
         // is a trail until the mouse button comes up.
         var derived = null;
-        if (tool !== "freehand" && pts.length >= (isLine ? 2 : 3)) {
+        if (tool !== "freehand" && tool !== "river" && pts.length >= (isLine ? 2 : 3)) {
           derived = isLine
             ? atlasLineDerived(pts, { segments: 8, tension: 0.5, closed: false })
             : atlasCoastlineDerived(pts, { segments: 8, tension: 0.5, closed: true });

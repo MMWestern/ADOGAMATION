@@ -247,6 +247,17 @@ function sourcePins() {
   log("editor chrome rides the top editor pane (highlight, handles, previews)",
     (editorSrc.match(/pane: "atlasEditorPane"/g) || []).length >= 5);
 
+  log("the river preview paints the real ribbon (the taper is judged while drawing)",
+    /atlasRiverRibbon\(pts, \{ segments: 8, tension: 0\.5, closed: false \},/.test(editorSrc) &&
+    /rs = preset\.river \|\| \{\}/.test(editorSrc));
+
+  log("river widths and flow direction are editable style (geometry never moves)",
+    /id="atlasRiverSourceW"/.test(workspaceSrc) &&
+    /id="atlasRiverMouthW"/.test(workspaceSrc) &&
+    /id="atlasRiverFlip"/.test(workspaceSrc) &&
+    /atlasRiverFlipWidths_\(f\.style, baseRiver\)/.test(workspaceSrc) &&
+    /f\.style\.sourceWidth = Number\(riverSourceEl\.value\)/.test(workspaceSrc));
+
   log("stamps store placement params only - the artwork source is never copied (spec 6.5)",
     /function atlasEditorCommitStamp_\(at\)/.test(editorSrc) &&
     /feature_type: "asset"/.test(editorSrc) &&

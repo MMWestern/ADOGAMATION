@@ -64,6 +64,59 @@
       });
     }
 
+    // ---- river ribbons (spec 6.3 + the illustrated reference) ----
+    //
+    // A river is WATER, not a cased stroke: it is painted as a
+    // TAPERED RIBBON around the derived centerline - narrow at the
+    // source, wider toward the mouth (water grows downstream). The
+    // ribbon is derived geometry only; the stored feature keeps its
+    // control points and the drawn curve is still what is measured
+    // and hit-tested.
+    //
+    // Returns the closed ring [left edge forward, right edge back];
+    // widths are MAP UNITS like all artwork.
+    function atlasRiverRibbon(controlPoints, params, opts) {
+      opts = opts || {};
+      var center = atlasLineDerived(controlPoints, params || {});
+      var n = center.length;
+      if (n < 2) return null;
+      var w0 = Number(opts.sourceWidth);
+      if (!isFinite(w0) || w0 <= 0) w0 = 1.6;
+      var w1 = Number(opts.mouthWidth);
+      if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
+
+      // Arc-length position t in [0,1] drives the width profile.
+      var total = atlasPathLength(center, 1) || 1;
+      var walked = 0;
+      var left = [];
+      var right = [];
+      for (var i = 0; i < n; i++) {
+        if (i > 0) walked += atlasDistance(center[i - 1], center[i], 1);
+        var t = walked / total;
+        var half = (w0 + (w1 - w0) * t) / 2;
+        var prev = center[Math.max(0, i - 1)];
+        var next = center[Math.min(n - 1, i + 1)];
+        var dx = next.x - prev.x;
+        var dy = next.y - prev.y;
+        var len = Math.hypot(dx, dy) || 1;
+        var nx = -dy / len;
+        var ny = dx / len;
+        left.push({ x: center[i].x + nx * half, y: center[i].y + ny * half });
+        right.push({ x: center[i].x - nx * half, y: center[i].y - ny * half });
+      }
+      return left.concat(right.reverse());
+    }
+
+    // Water widens downstream along the DRAWN direction. Drawing the
+    // other way round is one STYLE edit (geometry is never touched):
+    // swap the effective widths.
+    function atlasRiverFlipWidths_(style, presetRiver) {
+      var base = presetRiver || {};
+      var w0 = style && style.sourceWidth != null ? Number(style.sourceWidth) : (Number(base.sourceWidth) || 1.6);
+      var w1 = style && style.mouthWidth != null ? Number(style.mouthWidth) : (Number(base.mouthWidth) || 4.5);
+      return { sourceWidth: w1, mouthWidth: w0 };
+    }
+
     // ---- panes and textures ----
 
     // The paint order the author sees, bottom -> top (spec 8's
@@ -328,32 +381,30 @@
     }
 
     // ---- rivers (spec 6.3: editable curved water paths) ----
+    //
+    // Painted as a TAPERED WATER RIBBON (atlasRiverRibbon): thin at
+    // the source, wider toward the mouth, with a fine ink edge - the
+    // illustrated-reference look, never a cased road-like stroke.
 
     function atlasRiverGroup(map, coords, opts) {
       opts = opts || {};
-      var latlngs = (opts.shape ? atlasLineDerived(coords, opts.shape) : coords).map(atlasToLeaflet);
+      var ring = atlasRiverRibbon(coords, opts.shape || {}, {
+        sourceWidth: opts.sourceWidth,
+        mouthWidth: opts.mouthWidth
+      });
       var group = L.layerGroup();
-      var edge = L.polyline(latlngs, {
-        color: opts.edgeColor || "#5b8494",
-        opacity: 0.8,
-        lineCap: "round",
+      if (!ring) return group;
+      var water = L.polygon(ring.map(atlasToLeaflet), {
+        color: opts.edgeColor || "#4c7488",
+        fillColor: opts.color || "#8fb9cc",
+        fillOpacity: 1,
         lineJoin: "round",
         interactive: false,
         pmIgnore: true,
         noClip: true
       }).addTo(group);
-      var fill = L.polyline(latlngs, {
-        color: opts.color || "#7fa3b2",
-        opacity: 1,
-        lineCap: "round",
-        lineJoin: "round",
-        interactive: false,
-        pmIgnore: true,
-        noClip: true
-      }).addTo(group);
-      var weight = opts.weight || 7;
-      atlasWorldStroke_(map, edge, weight + 2);
-      atlasWorldStroke_(map, fill, weight);
+      atlasWorldStroke_(map, water, opts.edgeWidth || 0.7);
+      group.atlasDerived = atlasLineDerived(coords, opts.shape || {});
       return group;
     }
 
@@ -428,7 +479,7 @@
           wash: "#c8a24b", washOpacity: 0.14,
           boundary: "#8a6a45", boundaryWidth: 1.3, boundaryDash: "9 6"
         },
-        river: { color: "#7fa3b2", edgeColor: "#5b8494", weight: 7 },
+        river: { color: "#8fb9cc", edgeColor: "#4c7488", sourceWidth: 1.6, mouthWidth: 4.5, edgeWidth: 0.7 },
         road: { color: "#d9b98a", casingColor: "#6b4a2f", weight: 6 },
         assetFilter: "",
         styleClass: "atlas-style-natural",
@@ -456,7 +507,7 @@
           wash: "#8a6a45", washOpacity: 0.12,
           boundary: "#5f4326", boundaryWidth: 1.6, boundaryDash: "10 6"
         },
-        river: { color: "#cdb588", edgeColor: "#5f4326", weight: 6 },
+        river: { color: "#7fa9c2", edgeColor: "#3f6277", sourceWidth: 1.8, mouthWidth: 5, edgeWidth: 0.8 },
         road: { color: "#8a6a45", casingColor: "#5f4326", weight: 2, dashArray: "6 4" },
         assetFilter: "sepia(0.5) saturate(0.75) contrast(0.95)",
         styleClass: "atlas-style-parchment",
