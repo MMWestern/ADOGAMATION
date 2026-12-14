@@ -327,10 +327,20 @@
         saveFn: function (payload) {
           return atlasCall_("saveAtlasMap", [JSON.stringify(payload)]).then(function (res) {
             if (res.map) {
+              // Keep the caller's record object usable: the settings
+              // form stays bound to it, so its revision must follow
+              // the server's - otherwise the NEXT edit would send a
+              // stale revision and fail as a phantom conflict.
+              if (payload && payload.id === res.map.id) {
+                payload.revision = res.map.revision;
+                payload.updated_at = res.map.updated_at;
+              }
               atlasWorkspace.maps = atlasWorkspace.maps.map(function (m) {
                 return m.id === res.map.id ? res.map : m;
               });
-              if (atlasWorkspace.activeMapId === res.map.id) atlasWorkspace.activeMap = res.map;
+              if (atlasWorkspace.activeMapId === res.map.id) {
+                atlasWorkspace.activeMap = (payload && payload.id === res.map.id) ? payload : res.map;
+              }
             }
             return res;
           });
@@ -747,11 +757,18 @@
           river[key] = value;
           record.style_overrides.river = river;
           atlasScheduleMapSave_(record);
-          if (atlasCanvas.map) {
+          // Live repaint, rAF-throttled (colour pickers stream input
+          // events while dragging).
+          if (riverRepaintQueued || !atlasCanvas.map) return;
+          riverRepaintQueued = true;
+          requestAnimationFrame(function () {
+            riverRepaintQueued = false;
+            if (!atlasCanvas.map) return;
             atlasPaintFeatures_(atlasWorkspace.features);
             if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
-          }
+          });
         }
+        var riverRepaintQueued = false;
         [
           ["atlasRiverMasterWater", "color", "color"],
           ["atlasRiverMasterEdge", "edgeColor", "color"],
@@ -766,9 +783,17 @@
           ["atlasRiverMasterSeed", "seed", "num"]
         ].forEach(function (f) {
           var elm = body.querySelector("#" + f[0]);
-          elm.addEventListener("change", function () {
-            setRiverMaster(f[1], f[2] === "color" ? elm.value : Number(elm.value));
-          });
+          var apply = function () {
+            if (f[2] === "color") {
+              setRiverMaster(f[1], elm.value);
+              return;
+            }
+            // Skip half-typed numbers ("", "-") until they parse.
+            if (elm.value === "" || isNaN(Number(elm.value))) return;
+            setRiverMaster(f[1], Number(elm.value));
+          };
+          elm.addEventListener("input", apply);
+          elm.addEventListener("change", apply);
         });
         body.querySelector("#atlasRiverMasterReset").addEventListener("click", function () {
           record.style_overrides = record.style_overrides || {};
@@ -961,8 +986,14 @@
       });
       layerEl.value = f.layer_id ? String(f.layer_id) : "";
 
-      function saveFeatureFields() {
-        var before = JSON.parse(JSON.stringify(f));
+      // Live editing: `input` previews every keystroke on the
+      // painting at once (no save, no history record); `change`
+      // commits as ONE revision-checked history record. The BEFORE
+      // snapshot is taken at the first live edit, so undo restores
+      // the true pre-edit state even though the preview mutated the
+      // row in place.
+      var editBefore = null;
+      function applyFeatureEdits_() {
         f.name = nameEl.value.trim() || f.name;
         if (isRing || isAsset) {
           f.geometry = JSON.parse(JSON.stringify(f.geometry));
@@ -995,6 +1026,26 @@
           sc.maxScale = Number(host.querySelector("#atlasBrushMax").value) || 1.3;
         }
         f.layer_id = layerEl.value ? Number(layerEl.value) : null;
+      }
+      var liveQueued = false;
+      function liveFeatureEdit_() {
+        if (!editBefore) editBefore = JSON.parse(JSON.stringify(f));
+        applyFeatureEdits_();
+        if (liveQueued) return;
+        liveQueued = true;
+        requestAnimationFrame(function () {
+          liveQueued = false;
+          if (atlasCanvas.map) {
+            atlasPaintFeatures_(atlasWorkspace.features);
+            if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
+          }
+        });
+      }
+      function saveFeatureFields() {
+        if (!editBefore) editBefore = JSON.parse(JSON.stringify(f));
+        applyFeatureEdits_();
+        var before = editBefore;
+        editBefore = null;
         if (typeof atlasEditorRefreshMeasure_ === "function") atlasEditorRefreshMeasure_(f);
         atlasCall_("saveAtlasFeature", [JSON.stringify(f)]).then(function (res) {
           atlasEditorReplaceLocal_(res.feature);
@@ -1011,6 +1062,7 @@
         });
       }
       [nameEl, roughEl, seedEl, scaleEl, rotationEl, riverSourceEl, riverMouthEl, layerEl].forEach(function (elm) {
+        elm.addEventListener("input", liveFeatureEdit_);
         elm.addEventListener("change", saveFeatureFields);
       });
       if (isRiver) {
@@ -1025,6 +1077,7 @@
       }
       if (isScatter) {
         ["atlasBrushSeed", "atlasBrushDensity", "atlasBrushSpacing", "atlasBrushRot", "atlasBrushMin", "atlasBrushMax"].forEach(function (id) {
+          host.querySelector("#" + id).addEventListener("input", liveFeatureEdit_);
           host.querySelector("#" + id).addEventListener("change", saveFeatureFields);
         });
         // Reseed: a fresh arrangement, still reproducible (the stored

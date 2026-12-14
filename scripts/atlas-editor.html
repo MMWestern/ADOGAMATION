@@ -629,10 +629,18 @@
       });
     }
 
+    // Sync a saved row into local state WITHOUT breaking identity:
+    // forms and drag handlers stay bound to their row object, so the
+    // fresh revision (and everything else) is copied INTO it -
+    // consecutive saves can never send a stale revision.
     function atlasEditorReplaceLocal_(row) {
-      atlasWorkspace.features = atlasWorkspace.features.map(function (x) {
-        return x.id === row.id ? row : x;
-      });
+      var target = atlasEditorFeatureById_(row.id);
+      if (target) {
+        Object.keys(row).forEach(function (k) { target[k] = row[k]; });
+        return target;
+      }
+      atlasWorkspace.features.push(row);
+      return row;
     }
 
     // ---- history replay (undo/redo -> service + local state) ----

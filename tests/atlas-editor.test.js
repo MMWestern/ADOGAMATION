@@ -271,6 +271,17 @@ function sourcePins() {
     /atlasScheduleMapSave_\(record\);/.test(workspaceSrc) &&
     /record\.style_overrides\.river = \{\};/.test(workspaceSrc));
 
+  log("settings preview LIVE on input and commit once on change",
+    /function liveFeatureEdit_\(\)/.test(workspaceSrc) &&
+    /elm\.addEventListener\("input", liveFeatureEdit_\);[\s\S]*?elm\.addEventListener\("change", saveFeatureFields\);/.test(workspaceSrc) &&
+    /elm\.addEventListener\("input", apply\);[\s\S]*?elm\.addEventListener\("change", apply\);/.test(workspaceSrc));
+
+  log("the BEFORE snapshot is taken at the first live edit (undo restores the true pre-edit state)",
+    /if \(!editBefore\) editBefore = JSON\.parse\(JSON\.stringify\(f\)\);[\s\S]*?var before = editBefore;[\s\S]*?editBefore = null;/.test(workspaceSrc));
+
+  log("row identity survives saves (consecutive edits can never phantom-conflict)",
+    /function atlasEditorReplaceLocal_\(row\)[\s\S]*?Object\.keys\(row\)\.forEach\(function \(k\) \{ target\[k\] = row\[k\]; \}\)/.test(editorSrc));
+
   log("river widths and flow direction are editable style (geometry never moves)",
     /id="atlasRiverSourceW"/.test(workspaceSrc) &&
     /id="atlasRiverMouthW"/.test(workspaceSrc) &&

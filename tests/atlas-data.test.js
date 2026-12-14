@@ -170,6 +170,10 @@ log("the workspace registers the atlas channel and schedules debounced saves",
   /function atlasScheduleMapSave_\(mapRecord\)/.test(workspaceSrc) &&
   /saveManager\.schedule\("atlas", mapRecord\)/.test(workspaceSrc));
 
+log("the save channel keeps the bound record fresh (no phantom conflicts on edit 2+)",
+  /payload\.revision = res\.map\.revision;/.test(workspaceSrc) &&
+  /payload\.updated_at = res\.map\.updated_at;/.test(workspaceSrc));
+
 log("the supabase-atlas service is included exactly once",
   (clientSrc.match(/include\('scripts\/supabase-atlas'\)/g) || []).length === 1);
 
