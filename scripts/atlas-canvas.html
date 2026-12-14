@@ -179,7 +179,18 @@
         entry.filter = preset.assetFilter || "";
       });
 
-      (features || []).forEach(function (f) {
+      // Paint in Z-RANK order (stable - equal ranks keep their stored
+      // order): sea below land below rivers/lakes below mountains
+      // below trees below buildings below overlays. Never the accident
+      // of creation order (a landmass drawn later must not bury a
+      // river drawn earlier).
+      var ordered = (features || []).map(function (f, i) { return { f: f, i: i }; });
+      ordered.sort(function (a, b) {
+        var d = atlasFeatureZRank_(a.f) - atlasFeatureZRank_(b.f);
+        return d !== 0 ? d : a.i - b.i;
+      });
+      ordered.forEach(function (item) {
+        var f = item.f;
         var entry = atlasPainterFor_(f);
         if (!entry) return;
         var g = f.geometry || {};

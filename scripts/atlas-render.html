@@ -66,19 +66,77 @@
 
     // ---- panes and textures ----
 
-    // Stacked panes (an After Effects-style order, spec 8): water halo
-    // under the default vector pane, shoreline over it, assets/labels
-    // in the marker pane.
+    // The paint order the author sees, bottom -> top (spec 8's
+    // After Effects-style stack):
+    //   atlasWaterHalo 390  sea (background, water halo bands)
+    //   overlayPane    400  land -> rivers -> lakes -> roads (one
+    //                       vector group, added in z-rank order),
+    //                       then stamps as SVG siblings on top:
+    //                       mountains/cliffs -> trees -> landmarks ->
+    //                       buildings (z-rank order)
+    //   atlasOverlay   650  region washes/boundaries, then painted
+    //                       labels (SVG siblings - text reads above
+    //                       the washes)
+    //   atlasEditorPane 660 selection highlight + vertex handles
+    //
+    // Every pane shares ONE Leaflet SVG renderer (1.9 _getPaneRenderer
+    // caches per pane), so stacking inside a pane is add order - the
+    // z-rank sort in the painter is what makes it deterministic.
     function atlasInitPanes(map) {
       if (!map.getPane("atlasWaterHalo")) {
         map.createPane("atlasWaterHalo").style.zIndex = 390;
-        map.createPane("atlasShore").style.zIndex = 402;
+        map.createPane("atlasOverlay").style.zIndex = 650;
+        map.createPane("atlasEditorPane").style.zIndex = 660;
       }
       return {
         halo: map.getPane("atlasWaterHalo"),
         vector: map.getPane("overlayPane"),
-        shore: map.getPane("atlasShore")
+        overlay: map.getPane("atlasOverlay"),
+        editor: map.getPane("atlasEditorPane")
       };
+    }
+
+    // ---- z-ranks (the stacking above, per feature) ----
+    //
+    // Paint SORTS by rank (stable: equal ranks keep their stored
+    // order), so what the author drew first can never bury what they
+    // drew later - a landmass drawn after a river no longer covers it.
+    var ATLAS_Z_RANK = {
+      landmass: 10,
+      river: 20,
+      lake: 25,
+      road: 30,
+      region: 90,
+      field: 90,
+      label: 100
+    };
+
+    var ATLAS_ASSET_CATEGORY_RANK = {
+      terrain: 40,        // mountains, cliffs, hills
+      vegetation: 50,     // trees, bushes
+      landmarks: 60,      // towers, ruins, statues
+      settlements: 70,    // houses, castles
+      infrastructure: 80  // bridges, walls, docks
+    };
+
+    function atlasAssetCategoryRank_(category) {
+      return ATLAS_ASSET_CATEGORY_RANK[category] != null ? ATLAS_ASSET_CATEGORY_RANK[category] : 75;
+    }
+
+    function atlasFeatureZRank_(f) {
+      if (!f) return 0;
+      var g = f.geometry || {};
+      if (f.feature_type === "asset") {
+        var p = g.params || {};
+        var asset = typeof atlasAssetById_ === "function" ? atlasAssetById_(p.assetId || g.assetId) : null;
+        return atlasAssetCategoryRank_(asset ? asset.category : "");
+      }
+      if (f.feature_type === "scatter") {
+        var brush = (g.params || {}).scatter || {};
+        var brushAsset = typeof atlasAssetById_ === "function" ? atlasAssetById_(brush.assetId) : null;
+        return atlasAssetCategoryRank_(brushAsset ? brushAsset.category : "");
+      }
+      return ATLAS_Z_RANK[f.feature_type] != null ? ATLAS_Z_RANK[f.feature_type] : 50;
     }
 
     // ---- textures: world-consistent grain (spec 7.3) ----
@@ -183,9 +241,9 @@
         el.style.fill = patId ? "url(#" + patId + ")" : (style.textureColor || "#aebd8c");
       });
 
-      // 3. crisp shoreline on top of the fill.
+      // 3. crisp shoreline on top of the fill - and under whatever is
+      // drawn later (rivers cut the coast at their mouth).
       var shore = L.polyline(rings[0], {
-        pane: "atlasShore",
         color: style.coast || "#33505a",
         opacity: 0.9,
         lineCap: "round",
@@ -313,7 +371,10 @@
       var derived = atlasCoastlineDerived(feature.controlPoints, feature.shape || {});
       var ring = derived.map(atlasToLeaflet);
       var group = L.layerGroup();
+      // Regions are OVERLAYS: they tint the finished painting from
+      // above (atlasOverlay pane), land texture and stamps included.
       L.polygon(ring, {
+        pane: "atlasOverlay",
         stroke: false,
         fillColor: style.wash || "#c8a24b",
         fillOpacity: style.washOpacity != null ? Number(style.washOpacity) : 0.14,
@@ -322,7 +383,7 @@
         noClip: true
       }).addTo(group);
       var boundary = L.polyline(ring, {
-        pane: "atlasShore",
+        pane: "atlasOverlay",
         color: style.boundary || "#8a6a45",
         opacity: 0.85,
         lineCap: "round",
@@ -429,6 +490,16 @@
         noClip: true }).addTo(map);
         svgRoot = pane.querySelector("svg");
       }
+      // Painted labels live in the OVERLAY pane's SVG: text reads
+      // above the finished painting (and above the region washes -
+      // added as SVG siblings after the pane's path group).
+      var overlayPane = map.getPane("atlasOverlay");
+      var labelRoot = overlayPane.querySelector("svg");
+      if (!labelRoot) {
+        L.polyline([[0, 0]], { pane: "atlasOverlay", opacity: 0, interactive: false, pmIgnore: true,
+        noClip: true }).addTo(map);
+        labelRoot = overlayPane.querySelector("svg");
+      }
       var elements = [];
       var lastOpts = { stamps: [], labels: [] };
       var ppu = 1;
@@ -517,7 +588,7 @@
         el.style.pointerEvents = "none";
         el.textContent = String(l.text || "");
         placeLabel_(el);
-        svgRoot.appendChild(el);
+        labelRoot.appendChild(el);
         elements.push(el);
       }
 

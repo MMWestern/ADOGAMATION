@@ -139,6 +139,23 @@
       return total;
     }
 
+    // Where segment a1->a2 first crosses segment b1->b2: returns
+    // { x, y, t, u } (t along a, u along b) or null. Used to end a
+    // river where it meets another river or the shoreline - the
+    // crossing is cut from real geometry, never guessed.
+    function atlasSegmentIntersection(a1, a2, b1, b2) {
+      var dax = a2.x - a1.x;
+      var day = a2.y - a1.y;
+      var dbx = b2.x - b1.x;
+      var dby = b2.y - b1.y;
+      var denom = dax * dby - day * dbx;
+      if (!denom) return null;
+      var t = ((b1.x - a1.x) * dby - (b1.y - a1.y) * dbx) / denom;
+      var u = ((b1.x - a1.x) * day - (b1.y - a1.y) * dax) / denom;
+      if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+      return { x: a1.x + dax * t, y: a1.y + day * t, t: t, u: u };
+    }
+
     // ---- path geometry (spec 6.1: smooth and roughen without ever
     // destroying the original control points - derived geometry only) ----
 

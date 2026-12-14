@@ -27,7 +27,7 @@ const api = new Function(
   "\nreturn { atlasToLeafletArray, atlasFromLeafletArray, atlasToLeaflet, atlasFromLeaflet," +
   " atlasNormalizeUnit, atlasConvertDistance, atlasFormatDistance," +
   " atlasValidateCalibration, atlasCalibrationFromDimensions, atlasCalibrationFromLine," +
-  " atlasCalibrationSchematic, atlasDistance, atlasPathLength," +
+  " atlasCalibrationSchematic, atlasDistance, atlasPathLength, atlasSegmentIntersection," +
   " atlasSeededRandom, atlasSmoothPath, atlasRoughenPath };"
 )();
 
@@ -126,6 +126,27 @@ log("invalid scales are rejected, never treated as 1",
   throws(function () { api.atlasDistance({ x: 0, y: 0 }, { x: 1, y: 0 }, 0); }) &&
   throws(function () { api.atlasDistance({ x: 0, y: 0 }, { x: 1, y: 0 }, -2); }) &&
   throws(function () { api.atlasPathLength([{ x: 0, y: 0 }, { x: 1, y: 0 }], NaN); }));
+
+console.log("\n== segment crossings (rivers end where they meet) ==");
+
+{
+  const hit = api.atlasSegmentIntersection(
+    { x: 0, y: 5 }, { x: 10, y: 5 }, { x: 5, y: 0 }, { x: 5, y: 10 });
+  log("crossing segments report the crossing point and both walk positions",
+    hit && hit.x === 5 && hit.y === 5 && hit.t === 0.5 && hit.u === 0.5,
+    JSON.stringify(hit));
+
+  log("non-crossing and parallel segments report no crossing",
+    api.atlasSegmentIntersection({ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 5 }, { x: 10, y: 5 }) === null &&
+    api.atlasSegmentIntersection({ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: -5 }, { x: 20, y: 5 }) === null);
+
+  log("a crossing beyond either segment is not a crossing (segments only)",
+    api.atlasSegmentIntersection({ x: 0, y: 5 }, { x: 3, y: 5 }, { x: 5, y: 0 }, { x: 5, y: 10 }) === null &&
+    api.atlasSegmentIntersection({ x: 0, y: 5 }, { x: 10, y: 5 }, { x: 5, y: 8 }, { x: 5, y: 10 }) === null);
+
+  log("a crossing at the segment's own start is reported (the caller filters it)",
+    api.atlasSegmentIntersection({ x: 5, y: 5 }, { x: 10, y: 5 }, { x: 5, y: 0 }, { x: 5, y: 10 }).t === 0);
+}
 
 console.log("\n== path geometry (spec 6.1: smooth/roughen without destroying originals) ==");
 

@@ -13,6 +13,9 @@ const path = require("path");
 const ROOT = path.resolve(__dirname, "..");
 const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8").replace(/\r\n/g, "\n");
 
+const coreSrc = read("scripts/atlas-core.html");
+const assetsSrc = read("scripts/atlas-assets.html");
+const renderSrc = read("scripts/atlas-render.html");
 const historySrc = read("scripts/atlas-history.html");
 const editorSrc = read("scripts/atlas-editor.html");
 const workspaceSrc = read("scripts/atlas-workspace.html");
@@ -109,6 +112,54 @@ async function behavioralPins() {
   }
 }
 
+// ---- behavioral: rivers end where they meet ----
+// (the tools compile against the pure core/render stack; the editor
+// only needs atlasWorkspace/atlasCanvas/el as free names)
+
+function loadRiverEnv(features) {
+  const world = { features: features, selectedLayerId: null };
+  const load = new Function(
+    "atlasWorkspace", "atlasCanvas", "el",
+    coreSrc + "\n" + assetsSrc + "\n" + renderSrc + "\n" + editorSrc +
+    "\nreturn { atlasEditorRiverEndAt_: atlasEditorRiverEndAt_ };"
+  );
+  return load(world, { map: null, record: null }, {});
+}
+
+function riverEndPins() {
+  const river = {
+    id: 1, feature_type: "river",
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[0, 50], [500, 50]], params: { closed: false } }
+  };
+  const landmass = {
+    id: 2, feature_type: "landmass",
+    geometry: {
+      schemaVersion: 1, type: "Polygon",
+      coordinates: [[0, 0], [100, 0], [100, 100], [0, 100]],
+      params: { segments: 1, tension: 0, closed: true }
+    }
+  };
+
+  const a = loadRiverEnv([river]);
+  const hitA = a.atlasEditorRiverEndAt_({ x: 100, y: 0 }, { x: 100, y: 100 });
+  log("a river ends where it meets another river (cut at the crossing)",
+    !!hitA && Math.abs(hitA.x - 100) < 1e-6 && Math.abs(hitA.y - 50) < 1e-6,
+    JSON.stringify(hitA));
+
+  const b = loadRiverEnv([landmass]);
+  const hitB = b.atlasEditorRiverEndAt_({ x: 50, y: 50 }, { x: 150, y: 50 });
+  log("a river ends where it reaches the shoreline (cut at the coast)",
+    !!hitB && Math.abs(hitB.x - 100) < 1e-6 && Math.abs(hitB.y - 50) < 1e-6,
+    JSON.stringify(hitB));
+
+  log("an unconnected segment keeps drawing (no phantom meetings)",
+    a.atlasEditorRiverEndAt_({ x: 100, y: -200 }, { x: 100, y: -100 }) === null &&
+    b.atlasEditorRiverEndAt_({ x: 300, y: 300 }, { x: 400, y: 300 }) === null);
+
+  log("drawing FROM a confluence does not end the river on the spot",
+    a.atlasEditorRiverEndAt_({ x: 100, y: 50 }, { x: 100, y: 200 }) === null);
+}
+
 function sourcePins() {
   log("selection hit-tests the stored geometry (the painted world stays non-interactive)",
     /function atlasEditorHitTest_\(at\)/.test(editorSrc) &&
@@ -183,6 +234,19 @@ function sourcePins() {
     /map\.on\("dblclick", function \(\) \{[\s\S]*?atlasEditorCommitDrawing_\(\);/.test(editorSrc) &&
     /function atlasEditorPushPoint_\(at\)/.test(editorSrc));
 
+  log("rivers auto-end at meetings and commit themselves",
+    /function atlasEditorRiverEndAt_\(p1, p2\)/.test(editorSrc) &&
+    /atlasEditorRiverEndAt_\(last, at\)/.test(editorSrc) &&
+    /atlasEditorCommitPath_\("river"\)/.test(editorSrc) &&
+    /atlasSegmentIntersection\(p1, p2, pts\[i - 1\], pts\[i\]\)/.test(editorSrc));
+
+  log("paint order is z-ranked, never creation order",
+    /atlasFeatureZRank_\(a\.f\) - atlasFeatureZRank_\(b\.f\)/.test(canvasSrc) &&
+    /function atlasFeatureZRank_\(f\)/.test(renderSrc));
+
+  log("editor chrome rides the top editor pane (highlight, handles, previews)",
+    (editorSrc.match(/pane: "atlasEditorPane"/g) || []).length >= 5);
+
   log("stamps store placement params only - the artwork source is never copied (spec 6.5)",
     /function atlasEditorCommitStamp_\(at\)/.test(editorSrc) &&
     /feature_type: "asset"/.test(editorSrc) &&
@@ -240,6 +304,7 @@ function sourcePins() {
 
 (async function () {
   await behavioralPins();
+  riverEndPins();
   sourcePins();
   console.log("");
   console.log(passed + " passed, " + failed + " failed");

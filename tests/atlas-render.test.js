@@ -29,6 +29,7 @@ const api = new Function(
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
   "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
+  " atlasFeatureZRank_, atlasAssetCategoryRank_," +
   " atlasRegisterUserAssets_, atlasAssetById_, atlasAssetSrc_," +
   " ATLAS_ASSETS, ATLAS_TEXTURE_DEFS, ATLAS_STYLE_PRESETS, ATLAS_ASSET_PACKS," +
   " atlasAssetPackId, atlasAssetPackSummary, atlasSmoothPath, atlasRoughenPath };"
@@ -136,6 +137,59 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("uploaded assets resolve through the same lookup as bundled ones",
     up && up.w === 60 && up.h === 90 && api.atlasAssetSrc_(up) === "https://x.test/tower.svg" &&
     !!bundled && api.atlasAssetSrc_(bundled).indexOf("data:image/svg+xml") === 0);
+}
+
+// ---- behavioral: the paint stack (sea -> land -> water -> terrain ->
+// trees -> buildings -> overlays), ranked NEVER by creation order ----
+{
+  const byCat = (c) => Object.keys(api.ATLAS_ASSETS).find(function (id) {
+    return api.ATLAS_ASSETS[id].category === c;
+  });
+  const rank = (f) => api.atlasFeatureZRank_(f);
+  const asset = (id) => ({ feature_type: "asset", geometry: { params: { assetId: id } } });
+  const scatter = (id) => ({ feature_type: "scatter", geometry: { params: { scatter: { assetId: id } } } });
+  const ranks = [
+    rank({ feature_type: "landmass" }),
+    rank({ feature_type: "river" }),
+    rank({ feature_type: "lake" }),
+    rank({ feature_type: "road" }),
+    rank(asset(byCat("terrain"))),
+    rank(asset(byCat("vegetation"))),
+    rank(asset(byCat("settlements"))),
+    rank({ feature_type: "region" }),
+    rank({ feature_type: "label" })
+  ];
+  log("the stacking is sea < land < rivers/lakes < mountains < trees < buildings < overlays",
+    ranks.every(function (v, i) { return i === 0 || ranks[i - 1] < v; }),
+    ranks.join(","));
+
+  log("scatter brushes stack with their asset's category (trees scatter with trees)",
+    rank(scatter(byCat("vegetation"))) === rank(asset(byCat("vegetation"))) &&
+    rank(scatter(byCat("terrain"))) === rank(asset(byCat("terrain"))));
+
+  log("unknown and uploaded assets stack just under buildings",
+    api.atlasAssetCategoryRank_("uploads") === 75 &&
+    rank(asset("no-such-asset")) === 75);
+}
+
+// ---- source contracts: the pane stack ----
+{
+  log("panes stack sea < vectors/stamps < overlays < editor chrome",
+    /map\.createPane\("atlasWaterHalo"\)\.style\.zIndex = 390;/.test(renderSrc) &&
+    /map\.createPane\("atlasOverlay"\)\.style\.zIndex = 650;/.test(renderSrc) &&
+    /map\.createPane\("atlasEditorPane"\)\.style\.zIndex = 660;/.test(renderSrc));
+
+  log("coast strokes share the vector group (a river cuts the coast, stamps cover it)",
+    !/pane: "atlasShore"/.test(renderSrc) &&
+    /function atlasLandmassGroup[\s\S]*?3\. crisp shoreline on top of the fill[\s\S]*?atlasWorldStroke_\(map, shore/.test(renderSrc));
+
+  log("region washes and boundaries are OVERLAYS above the painting",
+    /function atlasRegionGroup[\s\S]*?pane: "atlasOverlay"[\s\S]*?pane: "atlasOverlay"/.test(renderSrc));
+
+  log("painted labels live in the overlay pane's SVG (text reads over the washes)",
+    /var labelRoot = overlayPane\.querySelector\("svg"\)/.test(renderSrc) &&
+    /labelRoot\.appendChild\(el\)/.test(renderSrc) &&
+    !/placeLabel_\(el\);\s*svgRoot\.appendChild/.test(renderSrc));
 }
 
 console.log("\n== scatter brush (spec 7.2: persistent seed) ==");

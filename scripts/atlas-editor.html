@@ -48,8 +48,40 @@
     function atlasEditorPushPoint_(at) {
       var last = atlasEditor.drawing[atlasEditor.drawing.length - 1];
       if (last && atlasDistance(last, at, 1) <= 2) return;
+      // Rivers END where they meet the network: the segment that
+      // crosses another river or reaches the shoreline is cut at the
+      // crossing and the river commits itself. Draw the next reach as
+      // its own feature (each keeps its own control points).
+      if (atlasEditor.tool === "river" && last) {
+        var end = atlasEditorRiverEndAt_(last, at);
+        if (end) {
+          atlasEditor.drawing.push({ x: end.x, y: end.y });
+          atlasEditorRenderPreview_();
+          atlasEditorCommitPath_("river");
+          return;
+        }
+      }
       atlasEditor.drawing.push(at);
       atlasEditorRenderPreview_();
+    }
+
+    // First crossing of the newest segment with an existing river's
+    // drawn path or a landmass shoreline - against the DERIVED
+    // geometry (exactly what is painted), never a guess.
+    function atlasEditorRiverEndAt_(p1, p2) {
+      var best = null;
+      (atlasWorkspace.features || []).forEach(function (f) {
+        if (f.feature_type !== "river" && f.feature_type !== "landmass") return;
+        var pts = atlasEditorDrawnPoints_(f);
+        for (var i = 1; i < pts.length; i++) {
+          var hit = atlasSegmentIntersection(p1, p2, pts[i - 1], pts[i]);
+          // Ignore a crossing at the segment's own start: drawing
+          // FROM a confluence must not end the river on the spot.
+          if (!hit || atlasDistance(p1, hit, 1) <= 2) continue;
+          if (!best || hit.t < best.t) best = hit;
+        }
+      });
+      return best;
     }
 
     // ---- attach to the mounted map ----
@@ -233,6 +265,7 @@
       var closed = !(f.feature_type === "road" || f.feature_type === "river");
       if (pts.length > 1) {
         var ring = L.polyline(pts.map(atlasToLeaflet), {
+          pane: "atlasEditorPane",
           color: "#ffffff",
           opacity: 0.95,
           dashArray: "6 5",
@@ -242,6 +275,7 @@
         }).addTo(atlasEditor.highlightLayer);
         atlasWorldStroke_(map, ring, 1.6);
         var ring2 = L.polyline(pts.map(atlasToLeaflet), {
+          pane: "atlasEditorPane",
           color: "#1d4ed8",
           opacity: 0.9,
           dashArray: "6 5",
@@ -256,6 +290,7 @@
       (f.geometry.coordinates || []).forEach(function (p) {
         var at = Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
         var dot = L.circleMarker(atlasToLeaflet(at), {
+          pane: "atlasEditorPane",
           radius: 4,
           color: "#1d4ed8",
           fillColor: "#ffffff",
@@ -495,6 +530,7 @@
         var latlngs = (derived || pts).map(atlasToLeaflet);
         if (latlngs.length > 1) {
           var line = L.polyline(latlngs, {
+            pane: "atlasEditorPane",
             color: "#1d4ed8",
             opacity: 0.9,
             interactive: false,
@@ -505,6 +541,7 @@
         }
         pts.forEach(function (p) {
           L.circleMarker(atlasToLeaflet(p), {
+            pane: "atlasEditorPane",
             radius: 3,
             color: "#1d4ed8",
             fillColor: "#ffffff",
