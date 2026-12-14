@@ -119,6 +119,106 @@
       return sides.left.concat(sides.right.reverse());
     }
 
+    // Slice a river into paintable parts. The tail of the water
+    // DISSOLVES into whatever lies beneath it (the land's edge
+    // stroke - which stays unbroken under the river - then the sea
+    // bands or the sea itself), so the mouth blends into the water
+    // instead of ending in a hard cut. Pure geometry.
+    //
+    // Returns { points, bodyCount, inkEnd }: points are
+    // { x, y, width, t } along body-then-fade (the fade start is the
+    // shared point), bodyCount = opaque body indices [0..bodyCount-1],
+    // inkEnd = the last index the side ink strokes cover.
+    function atlasRiverParts_(controlPoints, params, opts) {
+      opts = opts || {};
+      var center = atlasLineDerived(controlPoints, params || {});
+      var n = center.length;
+      if (n < 2) return null;
+      var w0 = Number(opts.sourceWidth);
+      if (!isFinite(w0) || w0 <= 0) w0 = 1.6;
+      var w1 = Number(opts.mouthWidth);
+      if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
+      var ext = Number(opts.mouthExtension) || 0;
+
+      // Arc-length width profile over the drawn path.
+      var total = atlasPathLength(center, 1) || 1;
+      var walked = 0;
+      var points = [];
+      for (var i = 0; i < n; i++) {
+        if (i > 0) walked += atlasDistance(center[i - 1], center[i], 1);
+        var u = walked / total;
+        points.push({ x: center[i].x, y: center[i].y, width: w0 + (w1 - w0) * u, t: u });
+      }
+      var mouthIndex = n - 1;
+
+      if (!(ext > 0)) {
+        // An inland end: no dissolve - the painter closes the tip.
+        return { points: points, bodyCount: n, inkEnd: n - 1, mouthIndex: mouthIndex };
+      }
+
+      // The fade start: `lead` map units back along the path, so the
+      // edge stroke shows THROUGH the dissolving water.
+      var lead = Number(opts.mouthFadeLead);
+      if (!isFinite(lead) || lead < 0) lead = 4;
+      var fadeStart = null;
+      var bodyCount = n;
+      var back = 0;
+      for (var j = n - 1; j > 0 && back < lead; j--) {
+        var seg = atlasDistance(center[j - 1], center[j], 1);
+        if (back + seg >= lead) {
+          var r = (lead - back) / seg;
+          fadeStart = {
+            x: center[j].x + (center[j - 1].x - center[j].x) * r,
+            y: center[j].y + (center[j - 1].y - center[j].y) * r,
+            width: points[j].width + (points[j - 1].width - points[j].width) * r,
+            t: points[j].t + (points[j - 1].t - points[j].t) * r
+          };
+          bodyCount = j + 1;
+          break;
+        }
+        back += seg;
+      }
+      if (!fadeStart) fadeStart = { x: points[n - 1].x, y: points[n - 1].y, width: w1, t: 1 };
+      bodyCount = Math.max(1, bodyCount);
+
+      // The fade path: fade start -> mouth -> the extension point,
+      // resampled into uniform slices (the painter stacks them with
+      // falling opacity - the map-unit idiom for a gradient).
+      var a = center[n - 2] || center[0];
+      var b = center[n - 1];
+      var dx = b.x - a.x;
+      var dy = b.y - a.y;
+      var len = Math.hypot(dx, dy) || 1;
+      var extPt = { x: b.x + dx / len * ext, y: b.y + dy / len * ext };
+      var K = 8;
+      var fade = [];
+      for (var s = 0; s <= K; s++) {
+        var q = s / K;
+        // Piecewise-linear along fadeStart -> mouth -> extPt.
+        var segFrac = q < 0.5 ? q * 2 : (q - 0.5) * 2;
+        var from = q < 0.5 ? fadeStart : { x: b.x, y: b.y, width: w1, t: 1 };
+        var to = q < 0.5 ? { x: b.x, y: b.y, width: w1, t: 1 } : extPt;
+        fade.push({
+          x: from.x + (to.x - from.x) * segFrac,
+          y: from.y + (to.y - from.y) * segFrac,
+          width: (from.width != null ? from.width : w1) + ((to.width != null ? to.width : w1) - (from.width != null ? from.width : w1)) * segFrac,
+          t: 1
+        });
+      }
+      var body = points.slice(0, bodyCount);
+      body[body.length - 1] = fadeStart;
+      // The ink side strokes end at the mouth on shorelines (they
+      // sync with the land's edge stroke) and at the fade start when
+      // merging into another river (no stubs across its water).
+      var mouthAt = bodyCount - 1 + K / 2;
+      return {
+        points: body.concat(fade.slice(1)),
+        bodyCount: bodyCount,
+        fadeCount: K,
+        inkEnd: opts.mouthKind === "river" ? bodyCount - 1 : mouthAt
+      };
+    }
+
     // Water widens downstream along the DRAWN direction. Drawing the
     // other way round is one STYLE edit (geometry is never touched):
     // swap the effective widths.
@@ -193,14 +293,14 @@
             var slen = Math.hypot(sdx, sdy) || 1;
             var cos = Math.abs((-sdy * rdx + sdx * rdy) / (slen * rlen));
             var ext = h > 0 ? h / Math.max(0.35, cos) : 4;
-            if (!best || ext < best.extension) best = { extension: ext };
+            if (!best || ext < best.extension) best = { extension: ext, kind: "shore" };
             break;
           }
         } else if (f.feature_type === "river") {
           var line = atlasLineDerived(coords, atlasRiverShape_(mapRecord, g.params || {}));
           for (var j = 1; j < line.length; j++) {
             if (atlasDistanceToSegment(at, line[j - 1], line[j]) <= 2.5) {
-              if (!best || 6 < best.extension) best = { extension: 6 };
+              if (!best || 6 < best.extension) best = { extension: 6, kind: "river" };
               break;
             }
           }
@@ -481,50 +581,28 @@
     function atlasRiverGroup(map, coords, opts) {
       opts = opts || {};
       var group = L.layerGroup();
-      var w0 = Number(opts.sourceWidth);
-      if (!isFinite(w0) || w0 <= 0) w0 = 1.6;
-      var w1 = Number(opts.mouthWidth);
-      if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
-      var shape = opts.shape || {};
-      var center = atlasLineDerived(coords, shape);
-      var n = center.length;
-      if (n < 2) return group;
-
-      // Arc-length width profile over the DRAWN path.
-      var total = atlasPathLength(center, 1) || 1;
-      var walked = 0;
-      var t = [];
-      for (var i = 0; i < n; i++) {
-        if (i > 0) walked += atlasDistance(center[i - 1], center[i], 1);
-        t.push(walked / total);
-      }
-      var widths = t.map(function (u) { return w0 + (w1 - w0) * u; });
-
-      // The mouth extension only exists where the river MEETS the
-      // sea or another river: the water carries on at mouth width
-      // through the edge stroke and sea bands into open water.
-      var ext = Number(opts.mouthExtension) || 0;
-      var extCenter = center;
-      var extWidths = widths;
-      if (ext > 0) {
-        var a = center[n - 2] || center[0];
-        var b = center[n - 1];
-        var dx = b.x - a.x;
-        var dy = b.y - a.y;
-        var len = Math.hypot(dx, dy) || 1;
-        extCenter = center.concat([{ x: b.x + dx / len * ext, y: b.y + dy / len * ext }]);
-        extWidths = widths.concat([w1]);
-      }
+      var parts = atlasRiverParts_(coords, opts.shape || {}, {
+        sourceWidth: opts.sourceWidth,
+        mouthWidth: opts.mouthWidth,
+        mouthExtension: opts.mouthExtension,
+        mouthKind: opts.mouthKind
+      });
+      if (!parts) return group;
+      var pts = parts.points;
+      var bodyCount = parts.bodyCount;
+      var widths = pts.map(function (p) { return p.width; });
+      var sides = atlasRiverSides_(pts, widths);
 
       // 1. THE CUT: a pale bank band, wider near the source, fading
-      //    to the water's own width at the mouth - so the river
-      //    merges into the sea with no bank flanks over the bands.
+      //    to the water's own width at the mouth. It lives only under
+      //    the opaque body so it never shows through the dissolve.
       var bank = Number(opts.bankWidth);
       if (!isFinite(bank) || bank < 0) bank = 1.2;
       if (bank > 0) {
-        var bankWidths = widths.map(function (w, idx) { return w + bank * 2 * (1 - t[idx]); });
-        if (ext > 0) bankWidths = bankWidths.concat([w1]);
-        var bankSides = atlasRiverSides_(extCenter, bankWidths);
+        var bankPts = pts.slice(0, bodyCount).map(function (p) {
+          return { x: p.x, y: p.y, width: p.width + bank * 2 * (1 - p.t) };
+        });
+        var bankSides = atlasRiverSides_(bankPts, bankPts.map(function (p) { return p.width; }));
         L.polygon(bankSides.left.concat(bankSides.right.reverse()).map(atlasToLeaflet), {
           stroke: false,
           fillColor: opts.bankColor || "#d5c9a4",
@@ -535,22 +613,41 @@
         }).addTo(group);
       }
 
-      // 2. the water ribbon (no polygon stroke - the outline is the
-      //    side edges below, so the sea end opens).
-      var sides = atlasRiverSides_(extCenter, extWidths);
-      L.polygon(sides.left.concat(sides.right.reverse()).map(atlasToLeaflet), {
-        stroke: false,
-        fillColor: opts.color || "#8fb9cc",
-        fillOpacity: 1,
-        interactive: false,
-        pmIgnore: true,
-        noClip: true
-      }).addTo(group);
+      // 2. the opaque water body, through the fade start.
+      L.polygon(
+        sides.left.slice(0, bodyCount).concat(sides.right.slice(0, bodyCount).reverse()).map(atlasToLeaflet), {
+          stroke: false,
+          fillColor: opts.color || "#8fb9cc",
+          fillOpacity: 1,
+          interactive: false,
+          pmIgnore: true,
+          noClip: true
+        }).addTo(group);
 
-      // 3. the ink outline: the two SIDE edges only, ending at the
-      //    mouth (never drawn into the sea extension). The tapered
-      //    source converges on itself; an inland tip gets one closing
-      //    stroke so its outline is not left open.
+      // 3. THE DISSOLVE: stacked slices with falling opacity - the
+      //    water blends into the edge stroke (kept unbroken under the
+      //    river), the sea bands, or the sea itself - never a hard
+      //    cut at the mouth.
+      for (var s = 0; s < parts.fadeCount; s++) {
+        var i0 = bodyCount - 1 + s;
+        var i1 = i0 + 1;
+        if (i1 >= pts.length) break;
+        var quad = [sides.left[i0], sides.left[i1], sides.right[i1], sides.right[i0]];
+        L.polygon(quad.map(atlasToLeaflet), {
+          stroke: false,
+          fillColor: opts.color || "#8fb9cc",
+          fillOpacity: (parts.fadeCount - s) / parts.fadeCount,
+          interactive: false,
+          pmIgnore: true,
+          noClip: true
+        }).addTo(group);
+      }
+
+      // 4. the ink outline: the two SIDE edges only - they END and
+      //    sync with the land's edge stroke at a shoreline (no
+      //    outlined cap on the sea end) and stop at the fade start
+      //    when merging into another river. An inland tip gets one
+      //    closing stroke so its outline is not left open.
       var inkStyle = {
         color: opts.edgeColor || "#4c7488",
         opacity: 1,
@@ -561,14 +658,14 @@
         noClip: true
       };
       [sides.left, sides.right].forEach(function (edge) {
-        var ink = L.polyline(edge.slice(0, n).map(atlasToLeaflet), inkStyle).addTo(group);
+        var ink = L.polyline(edge.slice(0, parts.inkEnd + 1).map(atlasToLeaflet), inkStyle).addTo(group);
         atlasWorldStroke_(map, ink, opts.edgeWidth || 0.7);
       });
-      if (!(ext > 0)) {
-        var tip = L.polyline([sides.left[n - 1], sides.right[n - 1]].map(atlasToLeaflet), inkStyle).addTo(group);
+      if (!(Number(opts.mouthExtension) > 0)) {
+        var tip = L.polyline([sides.left[bodyCount - 1], sides.right[bodyCount - 1]].map(atlasToLeaflet), inkStyle).addTo(group);
         atlasWorldStroke_(map, tip, opts.edgeWidth || 0.7);
       }
-      group.atlasDerived = center;
+      group.atlasDerived = atlasLineDerived(coords, opts.shape || {});
       return group;
     }
 

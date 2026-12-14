@@ -282,9 +282,10 @@ function sourcePins() {
   log("row identity survives saves (consecutive edits can never phantom-conflict)",
     /function atlasEditorReplaceLocal_\(row\)[\s\S]*?Object\.keys\(row\)\.forEach\(function \(k\) \{ target\[k\] = row\[k\]; \}\)/.test(editorSrc));
 
-  log("river mouths are computed at paint time (cut through the bands where they meet)",
+  log("river mouths are computed at paint time (they dissolve where they meet)",
     /atlasRiverMouth_\(mouthAt, mouthPrev, features, atlasCanvas\.record, f\.id\)/.test(canvasSrc) &&
-    /mouthExtension: mouth \? mouth\.extension : 0/.test(canvasSrc));
+    /mouthExtension: mouth \? mouth\.extension : 0/.test(canvasSrc) &&
+    /mouthKind: mouth \? mouth\.kind : null/.test(canvasSrc));
 
   log("the land master panel drives the edge stroke and the sea bands",
     /id="atlasLandMasterCoast"/.test(workspaceSrc) &&
