@@ -29,6 +29,7 @@ const api = new Function(
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
   "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_," +
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
+  " atlasGappedRing_, atlasLandmassMouthGaps_," +
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
@@ -132,7 +133,7 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("the sea end dissolves - no hard cut, no outlined cap (the stroke shows through)",
     /THE DISSOLVE: stacked slices with falling opacity/.test(renderSrc) &&
     /fillOpacity: \(parts\.fadeCount - s\) \/ parts\.fadeCount/.test(renderSrc) &&
-    /edge\.slice\(0, parts\.inkEnd \+ 1\)\.map\(atlasToLeaflet\)/.test(renderSrc) &&
+    /edgePts = edge\.slice\(0, parts\.inkEnd \+ 1\)/.test(renderSrc) &&
     /if \(!\(Number\(opts\.mouthExtension\) > 0\)\) \{[\s\S]*?atlasWorldStroke_\(map, tip/.test(renderSrc) &&
     /stroke: false,[\s\S]*?fillColor: opts\.color \|\| "#8fb9cc"/.test(renderSrc));
 }
@@ -240,6 +241,60 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("the dissolve geometry is pure derivation (deterministic, originals untouched)",
     JSON.stringify(api.atlasRiverParts_(src, { segments: 8, tension: 0.5 }, opts)) === JSON.stringify(parts) &&
     JSON.stringify(src) === JSON.stringify([{ x: 0, y: 0 }, { x: 100, y: 0 }]));
+}
+
+// ---- behavioral: the mouth junction (strokes meet flush, never cross) ----
+{
+  const land = {
+    id: 5, feature_type: "landmass",
+    geometry: {
+      schemaVersion: 1, type: "Polygon",
+      coordinates: [[100, 0], [300, 0], [300, 200], [100, 200]],
+      params: { segments: 1, tension: 0, closed: true }
+    },
+    style: { coastWidth: 4, haloWidths: [12, 6], halo: ["#ffffff", "#eeeeee"] }
+  };
+  const river = {
+    id: 7, feature_type: "river",
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[150, 100], [100, 100]], params: { closed: false } }
+  };
+  const rec = { style_preset: "natural" };
+
+  const gaps = api.atlasLandmassMouthGaps_(land, [land, river], rec);
+  log("the coast stroke is cut where a river crosses it (one gap at the mouth)",
+    gaps.length === 1 &&
+    Math.abs(gaps[0].at.x - 100) < 0.5 && Math.abs(gaps[0].at.y - 100) < 0.5,
+    JSON.stringify(gaps));
+
+  const w1 = 4.5, edge = 0.7;
+  log("the gap ends at the river's ink edges (bank line to bank line)",
+    Math.abs(gaps[0].half - (w1 / 2 + edge / 2 + 0.3)) < 0.15,
+    "half=" + (gaps[0] && gaps[0].half && gaps[0].half.toFixed(2)));
+
+  log("the river's ink runs to the OUTSIDE of the land stroke (its width, whatever it is)",
+    (() => {
+      const m = api.atlasRiverMouth_({ x: 100, y: 100 }, { x: 150, y: 100 }, [land, river], rec, 7);
+      return !!m && Math.abs(m.inkExtra - (4 / 2 + 0.35)) < 0.01;
+    })());
+
+  const runs = api.atlasGappedRing_(
+    [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }, { x: 0, y: 0 }],
+    [{ at: { x: 100, y: 50 }, half: 5 }]);
+  const flat = [].concat.apply([], runs);
+  log("a gapped coast keeps no stroke inside the gap (and still covers the rest)",
+    runs.length === 2 && flat.length > 10 &&
+    flat.every(function (p) { return Math.hypot(p.x - 100, p.y - 50) > 5; }),
+    "runs=" + runs.length + " pts=" + flat.length);
+
+  log("an uncapped coast strokes as one run (no rivers, no gaps)",
+    api.atlasGappedRing_([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }], []).length === 1);
+
+  const sliver = api.atlasGappedRing_(
+    [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }, { x: 0, y: 0 }],
+    [{ at: { x: 100, y: 50 }, half: 3 }, { at: { x: 100, y: 52 }, half: 3 }]);
+  log("nearby cuts merge - one mouth never leaves a hair of stroke behind",
+    sliver.length === 2,
+    "runs=" + sliver.length);
 }
 
 // ---- behavioral: the land master (edge stroke + sea bands) ----
