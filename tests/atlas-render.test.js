@@ -133,7 +133,7 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("the sea end dissolves - no hard cut, no outlined cap (the stroke shows through)",
     /THE DISSOLVE: stacked slices with falling opacity/.test(renderSrc) &&
     /fillOpacity: \(parts\.fadeCount - s\) \/ parts\.fadeCount/.test(renderSrc) &&
-    /edgePts = edge\.slice\(0, parts\.inkEnd \+ 1\)/.test(renderSrc) &&
+    /edgePts = jn \? edge\.slice\(0, parts\.inkEnd\) : edge\.slice\(0, parts\.inkEnd \+ 1\)/.test(renderSrc) &&
     /if \(!\(Number\(opts\.mouthExtension\) > 0\)\) \{[\s\S]*?atlasWorldStroke_\(map, tip/.test(renderSrc) &&
     /stroke: false,[\s\S]*?fillColor: opts\.color \|\| "#8fb9cc"/.test(renderSrc));
 }
@@ -219,16 +219,17 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     at(parts.points.length - 1) > 100,
     JSON.stringify({ bodyCount: parts.bodyCount, len: parts.points.length }));
 
-  log("the fade starts INLAND of the mouth (the edge stroke shows through it)",
-    Math.abs(at(parts.bodyCount - 1) - 96) < 0.01,
-    "fadeStart=" + at(parts.bodyCount - 1));
+  log("the dissolve never covers land - the opaque water reaches the coastline",
+    Math.abs(at(parts.bodyCount - 1) - 100) < 0.01 &&
+    parts.points.slice(parts.bodyCount).every(function (p) { return p.x >= 100 - 0.01; }),
+    "bodyEnd=" + at(parts.bodyCount - 1));
 
   log("the ink side strokes end AT the mouth - syncing with the land's edge stroke",
     Math.abs(at(parts.inkEnd) - 100) < 0.01,
     "inkEnd=" + at(parts.inkEnd));
 
   const conf = api.atlasRiverParts_(src, { segments: 8, tension: 0.5 },
-    { sourceWidth: 2, mouthWidth: 8, mouthExtension: 6, mouthKind: "river" });
+    { sourceWidth: 2, mouthWidth: 8, mouthExtension: 6, mouthKind: "river", mouthFadeLead: 4 });
   log("a confluence's ink stops at the fade start (no stubs across the other river)",
     conf.points[conf.inkEnd].x < 100 &&
     conf.points[conf.points.length - 1].x > 100);
@@ -346,6 +347,14 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
       return !(Math.abs(p.x - 100) < 0.01 && p.y > 46 && p.y < 54);
     }),
     "runs=" + runs.length + " pts=" + flat.length);
+
+  const ends = runs.map(function (r) {
+    return [r[0], r[r.length - 1]];
+  }).reduce(function (a, b) { return a.concat(b); }, []);
+  log("the coast ends EXACTLY at the bank crossings (the strokes meet, no notch)",
+    ends.some(function (p) { return p.x === 100 && p.y === 45; }) &&
+    ends.some(function (p) { return p.x === 100 && p.y === 55; }),
+    JSON.stringify(ends));
 
   log("an uncapped coast strokes as one run (no rivers, no gaps)",
     api.atlasGappedRing_([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }], []).length === 1);

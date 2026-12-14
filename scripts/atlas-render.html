@@ -156,10 +156,14 @@
         return { points: points, bodyCount: n, inkEnd: n - 1, mouthIndex: mouthIndex };
       }
 
-      // The fade start: `lead` map units back along the path, so the
-      // edge stroke shows THROUGH the dissolving water.
+      // The fade start: `lead` map units back along the path. The
+      // default is 0 - the opaque water REACHES the coastline and
+      // the dissolve happens only seaward of it (revealing the edge
+      // stroke's sea half, the sea bands or the sea - never the
+      // landmass under the water). A confluence passes a short lead
+      // so the ink stops short of the other river's water.
       var lead = Number(opts.mouthFadeLead);
-      if (!isFinite(lead) || lead < 0) lead = 4;
+      if (!isFinite(lead) || lead < 0) lead = 0;
       var fadeStart = null;
       var bodyCount = n;
       var back = 0;
@@ -181,41 +185,61 @@
       if (!fadeStart) fadeStart = { x: points[n - 1].x, y: points[n - 1].y, width: w1, t: 1 };
       bodyCount = Math.max(1, bodyCount);
 
-      // The fade path: fade start -> mouth -> the extension point,
-      // resampled into uniform slices (the painter stacks them with
-      // falling opacity - the map-unit idiom for a gradient).
+      // The fade path: fade start -> mouth -> the extension point
+      // (the fade start is the mouth itself at lead 0), resampled
+      // into uniform slices (the painter lays them out with falling
+      // opacity - the map-unit idiom for a gradient).
       var a = center[n - 2] || center[0];
       var b = center[n - 1];
       var dx = b.x - a.x;
       var dy = b.y - a.y;
       var len = Math.hypot(dx, dy) || 1;
-      var extPt = { x: b.x + dx / len * ext, y: b.y + dy / len * ext };
+      var extPt = { x: b.x + dx / len * ext, y: b.y + dy / len * ext, width: w1, t: 1 };
+      var mouthPt = { x: b.x, y: b.y, width: w1, t: 1 };
+      var waypoints = (lead > 0 && fadeStart && atlasDistance(fadeStart, mouthPt, 1) > 0.01)
+        ? [fadeStart, mouthPt, extPt]
+        : [mouthPt, extPt];
+      var segLens = [];
+      var wTotal = 0;
+      for (var wi = 1; wi < waypoints.length; wi++) {
+        var wl = atlasDistance(waypoints[wi - 1], waypoints[wi], 1);
+        segLens.push(wl);
+        wTotal += wl;
+      }
       var K = 8;
       var fade = [];
       for (var s = 0; s <= K; s++) {
-        var q = s / K;
-        // Piecewise-linear along fadeStart -> mouth -> extPt.
-        var segFrac = q < 0.5 ? q * 2 : (q - 0.5) * 2;
-        var from = q < 0.5 ? fadeStart : { x: b.x, y: b.y, width: w1, t: 1 };
-        var to = q < 0.5 ? { x: b.x, y: b.y, width: w1, t: 1 } : extPt;
+        var along = wTotal * s / K;
+        var acc = 0;
+        var segIdx = 0;
+        while (segIdx < segLens.length - 1 && acc + segLens[segIdx] < along) {
+          acc += segLens[segIdx];
+          segIdx++;
+        }
+        var frac = segLens[segIdx] > 0 ? (along - acc) / segLens[segIdx] : 1;
+        var from = waypoints[segIdx];
+        var to = waypoints[Math.min(segIdx + 1, waypoints.length - 1)];
+        var fw = from.width != null ? from.width : w1;
+        var tw = to.width != null ? to.width : w1;
         fade.push({
-          x: from.x + (to.x - from.x) * segFrac,
-          y: from.y + (to.y - from.y) * segFrac,
-          width: (from.width != null ? from.width : w1) + ((to.width != null ? to.width : w1) - (from.width != null ? from.width : w1)) * segFrac,
+          x: from.x + (to.x - from.x) * frac,
+          y: from.y + (to.y - from.y) * frac,
+          width: fw + (tw - fw) * frac,
           t: 1
         });
       }
       var body = points.slice(0, bodyCount);
       body[body.length - 1] = fadeStart;
-      // The ink side strokes end at the mouth on shorelines (they
-      // sync with the land's edge stroke) and at the fade start when
-      // merging into another river (no stubs across its water).
-      var mouthAt = bodyCount - 1 + K / 2;
+      // The ink side strokes end at the fade start: on a shoreline
+      // that is the mouth itself (the painter then runs each side
+      // through its exact coast crossing to the stroke's outer edge);
+      // at a confluence the lead keeps the ink off the other river's
+      // water. An inland tip is closed by the painter.
       return {
         points: body.concat(fade.slice(1)),
         bodyCount: bodyCount,
         fadeCount: K,
-        inkEnd: opts.mouthKind === "river" ? bodyCount - 1 : mouthAt
+        inkEnd: bodyCount - 1
       };
     }
 
@@ -285,9 +309,13 @@
       var n = fine.length;
       // Mark the arc span between each gap's two bank crossings
       // (the SHORTER way round - the crossings sit a river's width
-      // apart).
+      // apart). The runs end EXACTLY at the crossings - the same
+      // points the river's ink edges pass through - so the two
+      // strokes meet with no notch.
       var blocked = [];
       for (var k = 0; k < n; k++) blocked.push(0);
+      var endCaps = [];
+      var startCaps = [];
       var nearest = function (p) {
         var best = -1;
         var bestD = Infinity;
@@ -306,19 +334,32 @@
         var back = (i0 - i1 + n) % n;
         var span = Math.min(fwd, back);
         var start = fwd <= back ? i0 : i1;
+        var startPt = fwd <= back ? g.from : g.to;
+        var endPt = fwd <= back ? g.to : g.from;
         for (var m = 0; m <= span; m++) blocked[(start + m) % n] = 1;
+        endCaps[(start - 1 + n) % n] = startPt;
+        startCaps[(start + span + 1) % n] = endPt;
       });
       var runs = [];
       var current = [];
+      var lastIdx = -1;
       fine.forEach(function (p, idx) {
         if (blocked[idx]) {
-          if (current.length > 1) runs.push(current);
+          if (current.length > 1) {
+            if (lastIdx >= 0 && endCaps[lastIdx]) current.push(endCaps[lastIdx]);
+            runs.push(current);
+          }
           current = [];
         } else {
+          if (!current.length && startCaps[idx]) current.push(startCaps[idx]);
           current.push(p);
+          lastIdx = idx;
         }
       });
-      if (current.length > 1) runs.push(current);
+      if (current.length > 1) {
+        if (lastIdx >= 0 && endCaps[lastIdx]) current.push(endCaps[lastIdx]);
+        runs.push(current);
+      }
       return runs.length ? runs : [[]];
     }
 
@@ -751,7 +792,8 @@
         sourceWidth: opts.sourceWidth,
         mouthWidth: opts.mouthWidth,
         mouthExtension: opts.mouthExtension,
-        mouthKind: opts.mouthKind
+        mouthKind: opts.mouthKind,
+        mouthFadeLead: opts.mouthFadeLead
       });
       if (!parts) return group;
       var pts = parts.points;
@@ -823,15 +865,18 @@
         pmIgnore: true,
         noClip: true
       };
-      var inkTargets = opts.inkTargets || [];
+      var inkJunctions = opts.inkJunctions || [];
       [sides.left, sides.right].forEach(function (edge, idx) {
-        var edgePts = edge.slice(0, parts.inkEnd + 1);
-        var target = inkTargets[idx];
-        if (target && parts.inkEnd + 1 < pts.length) {
-          // Each side runs to its OWN crossing with the OUTER edge of
-          // the land stroke - a rotated river reaches that edge sooner
-          // on one side than the other, and each corrects individually.
-          edgePts = edgePts.concat([{ x: target.x, y: target.y }]);
+        var jn = inkJunctions[idx];
+        // A shore mouth replaces the drawn bank tip with the EXACT
+        // crossing point - the identical point where the coast
+        // stroke's gap ends (the two strokes MEET) - then runs out to
+        // the stroke's OUTER edge at that crossing's own angle: a
+        // rotated river reaches it sooner on one side than the other.
+        var edgePts = jn ? edge.slice(0, parts.inkEnd) : edge.slice(0, parts.inkEnd + 1);
+        if (jn && parts.inkEnd + 1 < pts.length) {
+          if (jn.at) edgePts.push({ x: jn.at.x, y: jn.at.y });
+          if (jn.target) edgePts.push({ x: jn.target.x, y: jn.target.y });
         }
         var ink = L.polyline(edgePts.map(atlasToLeaflet), inkStyle).addTo(group);
         atlasWorldStroke_(map, ink, opts.edgeWidth || 0.7);

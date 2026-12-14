@@ -286,9 +286,12 @@ function sourcePins() {
     /atlasRiverMouth_\(mouthAt, mouthPrev, features, atlasCanvas\.record, f\.id\)/.test(canvasSrc) &&
     /mouthExtension: mouth \? mouth\.extension : 0/.test(canvasSrc) &&
     /mouthKind: mouth \? mouth\.kind : null/.test(canvasSrc) &&
-    /inkTargets: \(function \(\)/.test(canvasSrc) &&
+    /inkJunctions: \(function \(\)/.test(canvasSrc) &&
+    /mouthFadeLead: mouth && mouth\.kind === "river" \? 4 : 0/.test(canvasSrc) &&
     /atlasRiverJunction_\(f, landF, atlasCanvas\.record\)/.test(canvasSrc) &&
-    /\[jn\.left \? jn\.left\.target : null, jn\.right \? jn\.right\.target : null\]/.test(canvasSrc));
+    /\[jn\.left, jn\.right\]/.test(canvasSrc) &&
+    /if \(jn\.at\) edgePts\.push\(\{ x: jn\.at\.x, y: jn\.at\.y \}\)/.test(renderSrc) &&
+    /if \(jn\.target\) edgePts\.push\(\{ x: jn\.target\.x, y: jn\.target\.y \}\)/.test(renderSrc));
 
   log("coast strokes are cut at river mouths (the stroke ends at the banks)",
     /mouthGaps: atlasLandmassMouthGaps_\(f, features, atlasCanvas\.record\)/.test(canvasSrc) &&
