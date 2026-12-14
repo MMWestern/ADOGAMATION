@@ -30,6 +30,7 @@ const api = new Function(
   "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_," +
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
+  " atlasRiverCut_, atlasRiverFadeQuads_," +
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
@@ -132,8 +133,9 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
 
   log("the sea end dissolves - no hard cut, no outlined cap (the stroke shows through)",
     /THE DISSOLVE: stacked slices with falling opacity/.test(renderSrc) &&
-    /fillOpacity: \(parts\.fadeCount - s\) \/ parts\.fadeCount/.test(renderSrc) &&
-    /edgePts = jn \? edge\.slice\(0, parts\.inkEnd\) : edge\.slice\(0, parts\.inkEnd \+ 1\)/.test(renderSrc) &&
+    /opacity: \(parts\.fadeCount - s\) \/ parts\.fadeCount/.test(renderSrc) &&
+    /fillOpacity: q\.opacity/.test(renderSrc) &&
+    /edgePts = jn[\s\S]*?atlasRiverCut_\(edge, bodyCount, jn\.at\)/.test(renderSrc) &&
     /if \(!\(Number\(opts\.mouthExtension\) > 0\)\) \{[\s\S]*?atlasWorldStroke_\(map, tip/.test(renderSrc) &&
     /stroke: false,[\s\S]*?fillColor: opts\.color \|\| "#8fb9cc"/.test(renderSrc));
 }
@@ -365,6 +367,53 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("two mouths cut two clean spans (each bank-to-bank, no hairs)",
     twoCuts.length === 3,
     "runs=" + twoCuts.length);
+}
+
+// ---- behavioral: the coast chord (the water covers land, the
+// dissolve never does) ----
+{
+  // an edge stopping SHORT of its crossing is extended to it
+  const edge = [{ x: 0, y: 0 }, { x: 8, y: 0 }];
+  const cut = api.atlasRiverCut_(edge, 2, { x: 10, y: 0 });
+  log("the water's edge reaches its coast crossing exactly (extended to it)",
+    cut.length === 3 && cut[2].x === 10 && cut[2].y === 0,
+    JSON.stringify(cut));
+
+  // an edge OVERSHOOTING its crossing is trimmed back to it
+  const over = [{ x: 0, y: 0 }, { x: 8, y: 0 }, { x: 12, y: 0 }, { x: 15, y: 0 }];
+  const trimmed = api.atlasRiverCut_(over, 4, { x: 10, y: 0 });
+  const lastT = trimmed[trimmed.length - 1];
+  log("an overshooting edge is shed back to the crossing (never past it)",
+    lastT.x === 10 && lastT.y === 0 &&
+    trimmed.every(function (p) { return p.x <= 10.01; }),
+    JSON.stringify(trimmed));
+
+  log("the cut is pure derivation (deterministic, the edge untouched)",
+    JSON.stringify(edge) === JSON.stringify([{ x: 0, y: 0 }, { x: 8, y: 0 }]) &&
+    JSON.stringify(api.atlasRiverCut_(edge, 2, { x: 10, y: 0 })) === JSON.stringify(cut));
+
+  // the dissolve runs from the COAST CHORD seaward - land never
+  // shows through it. A vertical coast at x=100 (chord on it), the
+  // extension end out at x=111.
+  const quads = api.atlasRiverFadeQuads_(
+    { x: 100, y: 97 }, { x: 100, y: 103 },
+    { x: 111, y: 96 }, { x: 111, y: 104 }, 8);
+  const qpts = [].concat.apply([], quads.map(function (q) { return q.points; }));
+  log("the dissolve starts AT the chord and covers no land (nothing inland of the coast)",
+    quads.length === 8 &&
+    qpts.every(function (p) { return p.x >= 99.999; }),
+    "minX=" + Math.min.apply(null, qpts.map(function (p) { return p.x; })));
+
+  log("the fade ramp falls from opaque at the chord to a whisper at the sea",
+    quads[0].opacity === 1 && quads[7].opacity === 1 / 8 &&
+    quads.every(function (q, i) { return i === 0 || q.opacity < quads[i - 1].opacity; }));
+
+  log("the first slice begins exactly at the chord (the water meets the strokes' shared points)",
+    quads[0].points[0].x === 100 && quads[0].points[0].y === 97 &&
+    quads[0].points[3].x === 100 && quads[0].points[3].y === 103);
+
+  log("the last slice ends at the extension cross-section",
+    quads[7].points[1].x === 111 && quads[7].points[2].x === 111);
 }
 
 // ---- behavioral: the land master (edge stroke + sea bands) ----

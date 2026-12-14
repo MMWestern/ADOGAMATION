@@ -785,6 +785,54 @@
     // the source, wider toward the mouth, with a fine ink edge - the
     // illustrated-reference look, never a cased road-like stroke.
 
+    // Cut one side of a ribbon at its coast crossing: the side runs
+    // from the source to EXACTLY `at` (extended or trimmed to it), so
+    // the water's edge and the coast stroke's gap end share one
+    // point. Pure geometry; `edge` is never mutated.
+    function atlasRiverCut_(edge, count, at) {
+      var e = (edge || []).slice(0, Math.max(0, count | 0) || (edge || []).length);
+      if (!at || !e.length) return e;
+      var last = e[e.length - 1];
+      var prev = e[e.length - 2] || last;
+      var dx = last.x - prev.x;
+      var dy = last.y - prev.y;
+      var len = Math.hypot(dx, dy) || 1;
+      var proj = function (p) { return ((p.x - last.x) * dx + (p.y - last.y) * dy) / len; };
+      if (proj(at) > 0.01) {
+        // the crossing lies beyond the drawn edge: extend to it
+        e.push({ x: at.x, y: at.y });
+        return e;
+      }
+      // the crossing lies before the drawn edge: shed the overshoot
+      var pAt = proj(at);
+      while (e.length > 1 && proj(e[e.length - 1]) > pAt + 0.01) e.pop();
+      e.push({ x: at.x, y: at.y });
+      return e;
+    }
+
+    // The mouth dissolve as quads from the COAST CHORD (the two bank
+    // crossings) out to the extension end - so the water dissolves
+    // only over the edge stroke's sea half, the sea bands or the sea,
+    // never over the landmass. The map-unit idiom for an opacity
+    // gradient. Pure geometry:
+    // [{ points: [l0, l1, r1, r0], opacity }].
+    function atlasRiverFadeQuads_(atL, atR, endL, endR, K) {
+      K = K || 8;
+      var quads = [];
+      var lerp = function (a, b, u) {
+        return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+      };
+      for (var s = 0; s < K; s++) {
+        var u0 = s / K;
+        var u1 = (s + 1) / K;
+        quads.push({
+          points: [lerp(atL, endL, u0), lerp(atL, endL, u1), lerp(atR, endR, u1), lerp(atR, endR, u0)],
+          opacity: (K - s) / K
+        });
+      }
+      return quads;
+    }
+
     function atlasRiverGroup(map, coords, opts) {
       opts = opts || {};
       var group = L.layerGroup();
@@ -801,6 +849,17 @@
       var widths = pts.map(function (p) { return p.width; });
       var sides = atlasRiverSides_(pts, widths);
 
+      // A shore mouth ends at the COAST CHORD - the line between the
+      // two bank crossings. The opaque water reaches it (so every
+      // scrap of land the river lies over stays covered) and the
+      // dissolve starts there (so it never fades over the landmass).
+      var inkJunctions = opts.inkJunctions || [];
+      var jnL = inkJunctions[0] && inkJunctions[0].at ? inkJunctions[0] : null;
+      var jnR = inkJunctions[1] && inkJunctions[1].at ? inkJunctions[1] : null;
+      var chord = !!(jnL && jnR && Number(opts.mouthExtension) > 0);
+      var bodyLeft = chord ? atlasRiverCut_(sides.left, bodyCount, jnL.at) : sides.left.slice(0, bodyCount);
+      var bodyRight = chord ? atlasRiverCut_(sides.right, bodyCount, jnR.at) : sides.right.slice(0, bodyCount);
+
       // 1. THE CUT: a pale bank band, wider near the source, fading
       //    to the water's own width at the mouth. It lives only under
       //    the opaque body so it never shows through the dissolve.
@@ -811,7 +870,9 @@
           return { x: p.x, y: p.y, width: p.width + bank * 2 * (1 - p.t) };
         });
         var bankSides = atlasRiverSides_(bankPts, bankPts.map(function (p) { return p.width; }));
-        L.polygon(bankSides.left.concat(bankSides.right.reverse()).map(atlasToLeaflet), {
+        var bankLeft = chord ? atlasRiverCut_(bankSides.left, bodyCount, jnL.at) : bankSides.left;
+        var bankRight = chord ? atlasRiverCut_(bankSides.right, bodyCount, jnR.at) : bankSides.right;
+        L.polygon(bankLeft.concat(bankRight.reverse()).map(atlasToLeaflet), {
           stroke: false,
           fillColor: opts.bankColor || "#d5c9a4",
           fillOpacity: 1,
@@ -821,9 +882,10 @@
         }).addTo(group);
       }
 
-      // 2. the opaque water body, through the fade start.
+      // 2. the opaque water body, up to the coast chord (or the fade
+      //    start on a confluence / inland end).
       L.polygon(
-        sides.left.slice(0, bodyCount).concat(sides.right.slice(0, bodyCount).reverse()).map(atlasToLeaflet), {
+        bodyLeft.concat(bodyRight.reverse()).map(atlasToLeaflet), {
           stroke: false,
           fillColor: opts.color || "#8fb9cc",
           fillOpacity: 1,
@@ -833,23 +895,34 @@
         }).addTo(group);
 
       // 3. THE DISSOLVE: stacked slices with falling opacity - the
-      //    water blends into the edge stroke (kept unbroken under the
-      //    river), the sea bands, or the sea itself - never a hard
-      //    cut at the mouth.
-      for (var s = 0; s < parts.fadeCount; s++) {
-        var i0 = bodyCount - 1 + s;
-        var i1 = i0 + 1;
-        if (i1 >= pts.length) break;
-        var quad = [sides.left[i0], sides.left[i1], sides.right[i1], sides.right[i0]];
-        L.polygon(quad.map(atlasToLeaflet), {
+      //    water blends into the edge stroke's sea half and caps, the
+      //    sea bands, or the sea itself - never a hard cut at the
+      //    mouth, and never over the landmass.
+      var fadeQuads = chord
+        ? atlasRiverFadeQuads_(jnL.at, jnR.at, sides.left[pts.length - 1], sides.right[pts.length - 1], parts.fadeCount)
+        : (function () {
+            var out = [];
+            for (var s = 0; s < parts.fadeCount; s++) {
+              var i0 = bodyCount - 1 + s;
+              var i1 = i0 + 1;
+              if (i1 >= pts.length) break;
+              out.push({
+                points: [sides.left[i0], sides.left[i1], sides.right[i1], sides.right[i0]],
+                opacity: (parts.fadeCount - s) / parts.fadeCount
+              });
+            }
+            return out;
+          })();
+      fadeQuads.forEach(function (q) {
+        L.polygon(q.points.map(atlasToLeaflet), {
           stroke: false,
           fillColor: opts.color || "#8fb9cc",
-          fillOpacity: (parts.fadeCount - s) / parts.fadeCount,
+          fillOpacity: q.opacity,
           interactive: false,
           pmIgnore: true,
           noClip: true
         }).addTo(group);
-      }
+      });
 
       // 4. the ink outline: the two SIDE edges only - they END and
       //    sync with the land's edge stroke at a shoreline (no
@@ -865,19 +938,16 @@
         pmIgnore: true,
         noClip: true
       };
-      var inkJunctions = opts.inkJunctions || [];
       [sides.left, sides.right].forEach(function (edge, idx) {
-        var jn = inkJunctions[idx];
-        // A shore mouth replaces the drawn bank tip with the EXACT
-        // crossing point - the identical point where the coast
-        // stroke's gap ends (the two strokes MEET) - then runs out to
-        // the stroke's OUTER edge at that crossing's own angle: a
-        // rotated river reaches it sooner on one side than the other.
-        var edgePts = jn ? edge.slice(0, parts.inkEnd) : edge.slice(0, parts.inkEnd + 1);
-        if (jn && parts.inkEnd + 1 < pts.length) {
-          if (jn.at) edgePts.push({ x: jn.at.x, y: jn.at.y });
-          if (jn.target) edgePts.push({ x: jn.target.x, y: jn.target.y });
-        }
+        var jn = idx === 0 ? jnL : jnR;
+        // A shore mouth runs through its OWN exact coast crossing -
+        // the identical point where the coast stroke's gap ends (the
+        // two strokes MEET) - then out to the stroke's OUTER edge at
+        // that crossing's own angle: a rotated river reaches it
+        // sooner on one side than the other.
+        var edgePts = jn
+          ? atlasRiverCut_(edge, bodyCount, jn.at).concat(jn.target ? [{ x: jn.target.x, y: jn.target.y }] : [])
+          : edge.slice(0, parts.inkEnd + 1);
         var ink = L.polyline(edgePts.map(atlasToLeaflet), inkStyle).addTo(group);
         atlasWorldStroke_(map, ink, opts.edgeWidth || 0.7);
       });
