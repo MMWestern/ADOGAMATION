@@ -29,7 +29,7 @@ const api = new Function(
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
   "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_," +
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
-  " atlasGappedRing_, atlasLandmassMouthGaps_," +
+  " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
@@ -259,42 +259,103 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     geometry: { schemaVersion: 1, type: "LineString", coordinates: [[150, 100], [100, 100]], params: { closed: false } }
   };
   const rec = { style_preset: "natural" };
+  const coastW = 4;
+
+  // distance from a point to a segment (the ring's outer edge test)
+  const distSeg = (p, a, b) => {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / ((dx * dx + dy * dy) || 1)));
+    return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+  };
+  const distRing = (p, ring) => {
+    let best = Infinity;
+    for (let i = 1; i < ring.length; i++) best = Math.min(best, distSeg(p, ring[i - 1], ring[i]));
+    return best;
+  };
 
   const gaps = api.atlasLandmassMouthGaps_(land, [land, river], rec);
   log("the coast stroke is cut where a river crosses it (one gap at the mouth)",
-    gaps.length === 1 &&
-    Math.abs(gaps[0].at.x - 100) < 0.5 && Math.abs(gaps[0].at.y - 100) < 0.5,
+    gaps.length === 1 && !!gaps[0].from && !!gaps[0].to,
     JSON.stringify(gaps));
 
-  const w1 = 4.5, edge = 0.7;
-  log("the gap ends at the river's ink edges (bank line to bank line)",
-    Math.abs(gaps[0].half - (w1 / 2 + edge / 2 + 0.3)) < 0.15,
-    "half=" + (gaps[0] && gaps[0].half && gaps[0].half.toFixed(2)));
+  const gapYs = [gaps[0].from.y, gaps[0].to.y].sort((a, b) => a - b);
+  log("the gap runs BANK LINE to bank line (the river's own width at the mouth)",
+    Math.abs(gaps[0].from.x - 100) < 0.5 && Math.abs(gaps[0].to.x - 100) < 0.5 &&
+    Math.abs(gapYs[0] - 97.75) < 0.3 && Math.abs(gapYs[1] - 102.25) < 0.3,
+    JSON.stringify(gaps[0]));
 
-  log("the river's ink runs to the OUTSIDE of the land stroke (its width, whatever it is)",
-    (() => {
-      const m = api.atlasRiverMouth_({ x: 100, y: 100 }, { x: 150, y: 100 }, [land, river], rec, 7);
-      return !!m && Math.abs(m.inkExtra - (4 / 2 + 0.35)) < 0.01;
-    })());
+  const jn = api.atlasRiverJunction_(river, land, rec);
+  const ring = [[100, 0], [300, 0], [300, 200], [100, 200], [100, 0]]
+    .map(function (p) { return { x: p[0], y: p[1] }; });
+  log("each bank's ink ends ON the outer edge of the land stroke (never past it)",
+    !!jn.left && !!jn.right &&
+    Math.abs(distRing(jn.left.target, ring) - coastW / 2) < 0.05 &&
+    Math.abs(distRing(jn.right.target, ring) - coastW / 2) < 0.05,
+    JSON.stringify(jn));
+
+  // a ROTATED river: each side corrects at its own crossing angle -
+  // the ink runs LONGER along the bank to reach the same outer edge.
+  const rotated = {
+    id: 8, feature_type: "river",
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[150, 150], [100, 100]], params: { segments: 1, tension: 0, closed: false } }
+  };
+  const jr = api.atlasRiverJunction_(rotated, land, rec);
+  const extL = Math.hypot(jr.left.target.x - jr.left.at.x, jr.left.target.y - jr.left.at.y);
+  const extR = Math.hypot(jr.right.target.x - jr.right.at.x, jr.right.target.y - jr.right.at.y);
+  log("a rotated river's ink still ends exactly on the outer edge - each side individually",
+    Math.abs(distRing(jr.left.target, ring) - coastW / 2) < 0.05 &&
+    Math.abs(distRing(jr.right.target, ring) - coastW / 2) < 0.05 &&
+    extL > coastW / 2 && extR > coastW / 2 &&
+    Math.abs(extL - extR) > 0.05,
+    JSON.stringify({ extL: extL.toFixed(2), extR: extR.toFixed(2) }));
+
+  // a BENT coast: the two banks see different tangents - and get
+  // DIFFERENT corrections (each side individually).
+  const bent = {
+    id: 9, feature_type: "landmass",
+    geometry: {
+      schemaVersion: 1, type: "Polygon",
+      coordinates: [[100, 0], [300, 0], [300, 200], [100, 200], [100, 130], [70, 100], [100, 80]],
+      params: { segments: 1, tension: 0, closed: true }
+    },
+    style: { coastWidth: 4 }
+  };
+  const intoNotch = {
+    id: 10, feature_type: "river",
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[150, 100], [70, 100]], params: { closed: false } }
+  };
+  const jb = api.atlasRiverJunction_(intoNotch, bent, rec);
+  const bentRing = [[100, 0], [300, 0], [300, 200], [100, 200], [100, 130], [70, 100], [100, 80], [100, 0]]
+    .map(function (p) { return { x: p[0], y: p[1] }; });
+  const extB = [jb.left, jb.right].map(function (s) {
+    return Math.hypot(s.target.x - s.at.x, s.target.y - s.at.y);
+  }).sort((a, b) => a - b);
+  log("on a bent coast the sides get DIFFERENT corrections (still each on the outer edge)",
+    Math.abs(distRing(jb.left.target, bentRing) - coastW / 2) < 0.05 &&
+    Math.abs(distRing(jb.right.target, bentRing) - coastW / 2) < 0.05 &&
+    extB[1] - extB[0] > 0.5,
+    JSON.stringify(extB.map(function (v) { return v.toFixed(2); })));
 
   const runs = api.atlasGappedRing_(
     [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }, { x: 0, y: 0 }],
-    [{ at: { x: 100, y: 50 }, half: 5 }]);
+    [{ from: { x: 100, y: 45 }, to: { x: 100, y: 55 } }]);
   const flat = [].concat.apply([], runs);
-  log("a gapped coast keeps no stroke inside the gap (and still covers the rest)",
+  log("a gapped coast keeps no stroke between the bank lines (and still covers the rest)",
     runs.length === 2 && flat.length > 10 &&
-    flat.every(function (p) { return Math.hypot(p.x - 100, p.y - 50) > 5; }),
+    flat.every(function (p) {
+      return !(Math.abs(p.x - 100) < 0.01 && p.y > 46 && p.y < 54);
+    }),
     "runs=" + runs.length + " pts=" + flat.length);
 
   log("an uncapped coast strokes as one run (no rivers, no gaps)",
     api.atlasGappedRing_([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }], []).length === 1);
 
-  const sliver = api.atlasGappedRing_(
+  const twoCuts = api.atlasGappedRing_(
     [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }, { x: 0, y: 0 }],
-    [{ at: { x: 100, y: 50 }, half: 3 }, { at: { x: 100, y: 52 }, half: 3 }]);
-  log("nearby cuts merge - one mouth never leaves a hair of stroke behind",
-    sliver.length === 2,
-    "runs=" + sliver.length);
+    [{ from: { x: 100, y: 20 }, to: { x: 100, y: 30 } }, { from: { x: 50, y: 100 }, to: { x: 60, y: 100 } }]);
+  log("two mouths cut two clean spans (each bank-to-bank, no hairs)",
+    twoCuts.length === 3,
+    "runs=" + twoCuts.length);
 }
 
 // ---- behavioral: the land master (edge stroke + sea bands) ----

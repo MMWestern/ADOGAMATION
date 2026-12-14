@@ -266,25 +266,11 @@
 
     // The coast stroke must END at the rivers that cross it - it
     // never runs over the water. Each river mouth cut is a GAP:
-    // { at, half } around the crossing point; the stroke stops at the
-    // river's ink edges. Returns runs of ring points to stroke.
+    // { from, to } = the two bank-line crossings on the ring; the
+    // stroke stops at the banks. Returns runs of ring points to
+    // stroke.
     function atlasGappedRing_(ring, gaps) {
       if (!gaps || !gaps.length) return [ring];
-      // One mouth is ONE gap: a crossing near a ring vertex can
-      // report on two adjacent segments - merge near cuts so no hair
-      // of stroke survives between them.
-      var merged = [];
-      (gaps || []).forEach(function (g) {
-        var hit = null;
-        for (var m = 0; m < merged.length; m++) {
-          if (atlasDistance(merged[m].at, g.at, 1) <= merged[m].half + g.half + 4) { hit = merged[m]; break; }
-        }
-        if (hit) {
-          hit.half = Math.max(hit.half, g.half + atlasDistance(hit.at, g.at, 1));
-        } else {
-          merged.push({ at: { x: g.at.x, y: g.at.y }, half: g.half });
-        }
-      });
       // Fine-sample the ring so each cut lands within a map unit.
       var fine = [];
       for (var i = 1; i < ring.length; i++) {
@@ -296,14 +282,36 @@
         }
       }
       fine.push({ x: ring[ring.length - 1].x, y: ring[ring.length - 1].y });
+      var n = fine.length;
+      // Mark the arc span between each gap's two bank crossings
+      // (the SHORTER way round - the crossings sit a river's width
+      // apart).
+      var blocked = [];
+      for (var k = 0; k < n; k++) blocked.push(0);
+      var nearest = function (p) {
+        var best = -1;
+        var bestD = Infinity;
+        for (var q = 0; q < n; q++) {
+          var d = atlasDistance(fine[q], p, 1);
+          if (d < bestD) { bestD = d; best = q; }
+        }
+        return best;
+      };
+      (gaps || []).forEach(function (g) {
+        if (!g || !g.from || !g.to) return;
+        var i0 = nearest(g.from);
+        var i1 = nearest(g.to);
+        if (i0 < 0 || i1 < 0 || i0 === i1) return;
+        var fwd = (i1 - i0 + n) % n;
+        var back = (i0 - i1 + n) % n;
+        var span = Math.min(fwd, back);
+        var start = fwd <= back ? i0 : i1;
+        for (var m = 0; m <= span; m++) blocked[(start + m) % n] = 1;
+      });
       var runs = [];
       var current = [];
-      fine.forEach(function (p) {
-        var inGap = false;
-        for (var g = 0; g < merged.length; g++) {
-          if (atlasDistance(p, merged[g].at, 1) <= merged[g].half) { inGap = true; break; }
-        }
-        if (inGap) {
+      fine.forEach(function (p, idx) {
+        if (blocked[idx]) {
           if (current.length > 1) runs.push(current);
           current = [];
         } else {
@@ -314,47 +322,97 @@
       return runs.length ? runs : [[]];
     }
 
-    // Where rivers cross a landmass/lake shoreline: the gap each one
-    // cuts in the coast stroke. The half width is the river's own
-    // half width there plus its ink edge - so the stroke ends exactly
-    // at the river's bank lines (they will run to the stroke's outer
-    // edge and meet it flush).
-    function atlasLandmassMouthGaps_(landFeature, features, mapRecord) {
-      var g = (landFeature && landFeature.geometry) || {};
-      var coords = (g.coordinates || []).map(function (p) {
+    // Where a river MEETS a shoreline, per bank: the point where each
+    // bank line crosses the coast, and the point where its ink should
+    // END - on the OUTER edge of the land stroke at THAT crossing's
+    // own angle. A rotated river reaches the outer edge sooner on one
+    // side than the other - each side corrects individually.
+    //
+    // Returns { left: { at, target }, right: { at, target } } - `at`
+    // is on the shoreline, `target` on the stroke's outer edge.
+    function atlasRiverJunction_(riverFeature, landFeature, mapRecord) {
+      var out = { left: null, right: null };
+      var rg = (riverFeature && riverFeature.geometry) || {};
+      var lg = (landFeature && landFeature.geometry) || {};
+      var rcoords = (rg.coordinates || []).map(function (p) {
         return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
       });
-      var ring = atlasCoastlineDerived(coords, g.params || {});
+      var lcoords = (lg.coordinates || []).map(function (p) {
+        return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
+      });
+      var line = atlasLineDerived(rcoords, atlasRiverShape_(mapRecord, rg.params || {}));
+      var ring = atlasCoastlineDerived(lcoords, lg.params || {});
+      if (line.length < 2 || ring.length < 2) return out;
+      var rStyle = atlasRiverStyle_(mapRecord, riverFeature.style);
+      var w0 = Number(rStyle.sourceWidth);
+      if (!isFinite(w0) || w0 <= 0) w0 = 1.6;
+      var w1 = Number(rStyle.mouthWidth);
+      if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
+      var land = atlasLandStyle_(mapRecord, landFeature.style, landFeature.feature_type === "lake" ? "lake" : "land");
+      var coastW = Number(land.coastWidth);
+      if (!isFinite(coastW) || coastW < 0) coastW = 1.6;
+
+      // The painter's own geometry: the width-profiled body and its
+      // two bank lines.
+      var total = atlasPathLength(line, 1) || 1;
+      var walked = 0;
+      var pts = [];
+      for (var i = 0; i < line.length; i++) {
+        if (i > 0) walked += atlasDistance(line[i - 1], line[i], 1);
+        pts.push({ x: line[i].x, y: line[i].y, width: w0 + (w1 - w0) * (walked / total) });
+      }
+      var sides = atlasRiverSides_(pts, pts.map(function (p) { return p.width; }));
+
+      ["left", "right"].forEach(function (key) {
+        var poly = sides[key];
+        // The bank LINE runs past the drawn end: on an oblique mouth
+        // one bank stops short of the coast - extrapolate a little so
+        // both banks find their own crossing.
+        var last = poly[poly.length - 1];
+        var prev = poly[poly.length - 2] || last;
+        var edx = last.x - prev.x;
+        var edy = last.y - prev.y;
+        var elen = Math.hypot(edx, edy) || 1;
+        var probe = Math.max(w1, 6);
+        var polyExt = poly.concat([{ x: last.x + edx / elen * probe, y: last.y + edy / elen * probe }]);
+        var cross = null;
+        for (var a = 1; a < polyExt.length; a++) {
+          for (var b = 1; b < ring.length; b++) {
+            var hit = atlasSegmentIntersection(polyExt[a - 1], polyExt[a], ring[b - 1], ring[b]);
+            if (hit && (!cross || a >= cross.a)) cross = { x: hit.x, y: hit.y, a: a, b: b };
+          }
+        }
+        if (!cross) return;
+        var at = { x: cross.x, y: cross.y };
+        // The bank's direction at its crossing and the coast's own
+        // tangent there - the outer edge sits coastW/2 perpendicular
+        // to the COAST, so along the bank it is that far / sin(angle).
+        var pa = polyExt[Math.max(0, cross.a - 1)];
+        var pb = polyExt[cross.a];
+        var bdx = pb.x - pa.x;
+        var bdy = pb.y - pa.y;
+        var ra = ring[Math.max(0, cross.b - 1)];
+        var rb = ring[cross.b];
+        var rdx = rb.x - ra.x;
+        var rdy = rb.y - ra.y;
+        var blen = Math.hypot(bdx, bdy) || 1;
+        var rlen = Math.hypot(rdx, rdy) || 1;
+        var sinPhi = Math.abs(bdx * rdy - bdy * rdx) / (blen * rlen);
+        var ext = (coastW / 2) / Math.max(0.22, sinPhi);
+        out[key] = { at: at, target: { x: at.x + bdx / blen * ext, y: at.y + bdy / blen * ext } };
+      });
+      return out;
+    }
+
+    // Where rivers cross a landmass/lake shoreline: the gap each one
+    // cuts in the coast stroke - from bank line to bank line. The
+    // stroke ENDS exactly where the river's ink edges meet it.
+    function atlasLandmassMouthGaps_(landFeature, features, mapRecord) {
       var gaps = [];
-      if (ring.length < 2) return gaps;
       (features || []).forEach(function (f) {
         if (!f || f.feature_type !== "river" || !f.geometry || f.id === landFeature.id) return;
-        var rg = f.geometry;
-        var rcoords = (rg.coordinates || []).map(function (p) {
-          return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
-        });
-        var rStyle = atlasRiverStyle_(mapRecord, f.style);
-        var line = atlasLineDerived(rcoords, atlasRiverShape_(mapRecord, rg.params || {}));
-        if (line.length < 2) return;
-        var w0 = Number(rStyle.sourceWidth);
-        if (!isFinite(w0) || w0 <= 0) w0 = 1.6;
-        var w1 = Number(rStyle.mouthWidth);
-        if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
-        var edge = Number(rStyle.edgeWidth);
-        if (!isFinite(edge) || edge < 0) edge = 0.7;
-        var rTotal = atlasPathLength(line, 1) || 1;
-        var rWalked = 0;
-        for (var i = 1; i < line.length; i++) {
-          var rSeg = atlasDistance(line[i - 1], line[i], 1);
-          for (var j = 1; j < ring.length; j++) {
-            var hit = atlasSegmentIntersection(line[i - 1], line[i], ring[j - 1], ring[j]);
-            if (!hit) continue;
-            var rt = (rWalked + rSeg * hit.t) / rTotal;
-            var half = (w0 + (w1 - w0) * rt) / 2 + edge / 2 + 0.3;
-            gaps.push({ at: { x: hit.x, y: hit.y }, half: half });
-          }
-          rWalked += rSeg;
-        }
+        var jn = atlasRiverJunction_(f, landFeature, mapRecord);
+        if (jn.left && jn.right) gaps.push({ from: jn.left.at, to: jn.right.at });
       });
       return gaps;
     }
@@ -388,15 +446,13 @@
             var slen = Math.hypot(sdx, sdy) || 1;
             var cos = Math.abs((-sdy * rdx + sdx * rdy) / (slen * rlen));
             var ext = h > 0 ? h / Math.max(0.35, cos) : 4;
-            var coastW = Number(land.coastWidth);
-            if (!isFinite(coastW) || coastW < 0) coastW = 1.6;
             if (!best || ext < best.extension) {
               best = {
                 extension: ext,
                 kind: "shore",
-                // The river's ink runs to the OUTER edge of the land
-                // stroke - whatever width that stroke has.
-                inkExtra: coastW / 2 + 0.35
+                // WHICH shoreline it hit - the painter computes its
+                // per-bank junction against it.
+                landId: f.id
               };
             }
             break;
@@ -767,19 +823,15 @@
         pmIgnore: true,
         noClip: true
       };
-      var inkExtra = opts.mouthKind === "shore" ? (Number(opts.inkExtra) || 0) : 0;
-      [sides.left, sides.right].forEach(function (edge) {
+      var inkTargets = opts.inkTargets || [];
+      [sides.left, sides.right].forEach(function (edge, idx) {
         var edgePts = edge.slice(0, parts.inkEnd + 1);
-        if (inkExtra > 0 && parts.inkEnd + 1 < pts.length) {
-          // The ink runs past the mouth to the OUTER edge of the land
-          // stroke - whatever width that stroke has - so the two
-          // strokes meet flush at the river banks.
-          var a0 = edge[parts.inkEnd];
-          var b0 = edge[parts.inkEnd + 1];
-          var ddx = b0.x - a0.x;
-          var ddy = b0.y - a0.y;
-          var dlen = Math.hypot(ddx, ddy) || 1;
-          edgePts = edgePts.concat([{ x: a0.x + ddx / dlen * inkExtra, y: a0.y + ddy / dlen * inkExtra }]);
+        var target = inkTargets[idx];
+        if (target && parts.inkEnd + 1 < pts.length) {
+          // Each side runs to its OWN crossing with the OUTER edge of
+          // the land stroke - a rotated river reaches that edge sooner
+          // on one side than the other, and each corrects individually.
+          edgePts = edgePts.concat([{ x: target.x, y: target.y }]);
         }
         var ink = L.polyline(edgePts.map(atlasToLeaflet), inkStyle).addTo(group);
         atlasWorldStroke_(map, ink, opts.edgeWidth || 0.7);

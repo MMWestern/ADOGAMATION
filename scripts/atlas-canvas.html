@@ -248,7 +248,16 @@
                   shape: atlasRiverShape_(atlasCanvas.record, g.params || {}),
                   mouthExtension: mouth ? mouth.extension : 0,
                   mouthKind: mouth ? mouth.kind : null,
-                  inkExtra: mouth ? (mouth.inkExtra || 0) : 0
+                  inkTargets: (function () {
+                    if (!mouth || mouth.kind !== "shore") return null;
+                    var landF = null;
+                    for (var li = 0; li < features.length; li++) {
+                      if (features[li].id === mouth.landId) { landF = features[li]; break; }
+                    }
+                    if (!landF) return null;
+                    var jn = atlasRiverJunction_(f, landF, atlasCanvas.record);
+                    return [jn.left ? jn.left.target : null, jn.right ? jn.right.target : null];
+                  })()
                 })));
             break;
           }
