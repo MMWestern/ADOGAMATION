@@ -630,6 +630,32 @@
       var rdx = at.x - prev.x;
       var rdy = at.y - prev.y;
       var rlen = Math.hypot(rdx, rdy) || 1;
+      var ownFeature = null;
+      var ownLine = null;
+      var ownSpanStart = 0;
+      var ownMouthWidth = 4.5;
+      for (var oi = 0; oi < (features || []).length; oi++) {
+        if (features[oi] && features[oi].id === skipId && features[oi].feature_type === "river") {
+          ownFeature = features[oi];
+          break;
+        }
+      }
+      if (ownFeature && ownFeature.geometry) {
+        var ownGeometry = ownFeature.geometry;
+        var ownCoords = (ownGeometry.coordinates || []).map(function (p) {
+          return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
+        });
+        ownLine = atlasLineDerived(ownCoords, atlasRiverShape_(mapRecord, ownGeometry.params || {}));
+        var startAt = prev || at;
+        var startD = Infinity;
+        for (var oi2 = 0; oi2 < ownLine.length; oi2++) {
+          var startDist = atlasDistance(ownLine[oi2], startAt, 1);
+          if (startDist < startD) { startD = startDist; ownSpanStart = oi2; }
+        }
+        var ownStyle = atlasRiverStyle_(mapRecord, ownFeature.style);
+        ownMouthWidth = Number(ownStyle.mouthWidth);
+        if (!isFinite(ownMouthWidth) || ownMouthWidth <= 0) ownMouthWidth = 4.5;
+      }
       (features || []).forEach(function (f) {
         if (!f || !f.geometry || f.id === skipId) return;
         var g = f.geometry;
@@ -661,14 +687,40 @@
           }
         } else if (f.feature_type === "river") {
           var line = atlasLineDerived(coords, atlasRiverShape_(mapRecord, g.params || {}));
-          // A tributary is "at" the other river anywhere across its
-          // WATER band - not merely near its centreline.
+          // A tributary is "at" the other river when its endpoint is
+          // near the water OR its final control span actually crosses
+          // the main river. The latter matters when the mouth point is
+          // dragged past the river it joins: endpoint-only detection
+          // misses that confluence and leaves the fill uncropped.
           var oMouth = Number(atlasRiverStyle_(mapRecord, f.style).mouthWidth);
-          var reach = (isFinite(oMouth) && oMouth > 0 ? oMouth : 4.5) / 2 + 2.5;
+          if (!isFinite(oMouth) || oMouth <= 0) oMouth = 4.5;
+          var reach = oMouth / 2 + ownMouthWidth / 2 + 2.5;
+          var endpointDistance = Infinity;
           for (var j = 1; j < line.length; j++) {
-            if (atlasDistanceToSegment(at, line[j - 1], line[j]) <= reach) {
-              if (!best || 6 < best.extension) best = { extension: 6, kind: "river", landId: f.id };
-              break;
+            endpointDistance = Math.min(endpointDistance, atlasDistanceToSegment(at, line[j - 1], line[j]));
+          }
+          var pathDistanceToTail = Infinity;
+          if (ownLine && ownLine.length > ownSpanStart + 1) {
+            var walkedBack = 0;
+            for (var oi3 = ownLine.length - 1; oi3 > ownSpanStart; oi3--) {
+              var from = ownLine[oi3 - 1];
+              var to = ownLine[oi3];
+              var spanLen = atlasDistance(from, to, 1);
+              for (var j2 = 1; j2 < line.length; j2++) {
+                var crossing = atlasSegmentIntersection(from, to, line[j2 - 1], line[j2]);
+                if (!crossing) continue;
+                var back = walkedBack + spanLen * (1 - crossing.t);
+                if (back < pathDistanceToTail) pathDistanceToTail = back;
+              }
+              walkedBack += spanLen;
+            }
+          }
+          var connectedAtEnd = endpointDistance <= reach || isFinite(pathDistanceToTail);
+          if (connectedAtEnd) {
+            var contactDistance = isFinite(pathDistanceToTail) ? pathDistanceToTail : endpointDistance;
+            if (!best || 6 < best.extension ||
+                (best.kind === "river" && contactDistance < best.distanceToTail)) {
+              best = { extension: 6, kind: "river", landId: f.id, distanceToTail: contactDistance };
             }
           }
         }

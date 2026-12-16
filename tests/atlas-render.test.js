@@ -681,6 +681,18 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     !!nearTail && nearTail.kind === "river" && nearTail.landId === 21 &&
     api.atlasRiverMouth_({ x: 100, y: -20 }, { x: 100, y: -40 }, [main, trib], { style_preset: "natural" }, 22) === null,
     JSON.stringify(nearTail));
+
+  const overrunTrib = {
+    id: 24, feature_type: "river",
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[100, -60], [100, 30]], params: { segments: 1, tension: 0, closed: false } },
+    style: { sourceWidth: 0, mouthWidth: 4.5 }
+  };
+  const overrunMouth = api.atlasRiverMouth_({ x: 100, y: 30 }, { x: 100, y: -60 }, [main, overrunTrib], { style_preset: "natural" }, 24);
+  const overrunJunction = api.atlasRiverJunction_(overrunTrib, main, { style_preset: "natural" });
+  log("a mouth dragged beyond the receiver is still detected at the final-span crossing",
+    !!overrunMouth && overrunMouth.kind === "river" && overrunMouth.landId === 21 &&
+    !!overrunJunction.centerAt && overrunJunction.centerAt.y < 0,
+    JSON.stringify({ mouth: overrunMouth, centerAt: overrunJunction.centerAt }));
 }
 
 // ---- behavioral: the painted band is a QUAD UNION - it can never
