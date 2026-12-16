@@ -242,28 +242,30 @@
             var mouthAt = coords[coords.length - 1];
             var mouthPrev = coords[coords.length - 2] || mouthAt;
             var mouth = atlasRiverMouth_(mouthAt, mouthPrev, features, atlasCanvas.record, f.id);
+            var jn = (function () {
+              if (!mouth || !mouth.landId) return null;
+              var landF = null;
+              for (var li = 0; li < features.length; li++) {
+                if (features[li].id === mouth.landId) { landF = features[li]; break; }
+              }
+              if (!landF) return null;
+              return atlasRiverJunction_(f, landF, atlasCanvas.record);
+            })();
+            var riverOpts = {
+              shape: atlasRiverShape_(atlasCanvas.record, g.params || {}),
+              mouthExtension: mouth ? mouth.extension : 0,
+              mouthKind: mouth ? mouth.kind : null,
+              // The dissolve never covers land: a shoreline mouth
+              // fades from the coastline seaward; a confluence joins
+              // flush and never fades.
+              mouthFadeLead: mouth && mouth.kind === "river" ? 4 : 0,
+              inkJunctions: jn ? [jn.left, jn.right] : null
+            };
+            // A tributary joins at the OTHER river's own width - the
+            // mouth side is the same width where the two meet.
+            if (jn && jn.joinWidth) riverOpts.mouthWidth = jn.joinWidth;
             entry.group.addLayer(atlasRiverGroup(map, coords,
-              Object.assign({}, atlasRiverStyle_(atlasCanvas.record, style),
-                {
-                  shape: atlasRiverShape_(atlasCanvas.record, g.params || {}),
-                  mouthExtension: mouth ? mouth.extension : 0,
-                  mouthKind: mouth ? mouth.kind : null,
-                  // The dissolve never covers land: a shoreline mouth
-                  // fades from the coastline seaward; a confluence
-                  // keeps a short lead so the ink stops off the other
-                  // river's water.
-                  mouthFadeLead: mouth && mouth.kind === "river" ? 4 : 0,
-                  inkJunctions: (function () {
-                    if (!mouth || !mouth.landId) return null;
-                    var landF = null;
-                    for (var li = 0; li < features.length; li++) {
-                      if (features[li].id === mouth.landId) { landF = features[li]; break; }
-                    }
-                    if (!landF) return null;
-                    var jn = atlasRiverJunction_(f, landF, atlasCanvas.record);
-                    return [jn.left, jn.right];
-                  })()
-                })));
+              Object.assign({}, atlasRiverStyle_(atlasCanvas.record, style), riverOpts)));
             break;
           }
           case "asset": {

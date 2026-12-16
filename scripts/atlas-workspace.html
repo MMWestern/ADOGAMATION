@@ -631,7 +631,6 @@
         '</div>' +
         '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Ink width</span><input id="atlasRiverMasterEdgeW" type="number" min="0" step="0.1" /></label>' +
-        '<label class="atlas-form-field"><span>Source width</span><input id="atlasRiverMasterSourceW" type="number" min="0" step="0.2" title="0 = the river tapers to a single outline at the source" /></label>' +
         '</div>' +
         '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Mouth width</span><input id="atlasRiverMasterMouthW" type="number" min="0.2" step="0.2" /></label>' +
@@ -783,7 +782,6 @@
         body.querySelector("#atlasRiverMasterBank").value = riverHex(riverEff.bankColor, "#d5c9a4");
         body.querySelector("#atlasRiverMasterBankW").value = String(riverEff.bankWidth != null ? riverEff.bankWidth : 1.2);
         body.querySelector("#atlasRiverMasterEdgeW").value = String(riverEff.edgeWidth != null ? riverEff.edgeWidth : 0.7);
-        body.querySelector("#atlasRiverMasterSourceW").value = String(riverEff.sourceWidth != null ? riverEff.sourceWidth : 1.6);
         body.querySelector("#atlasRiverMasterMouthW").value = String(riverEff.mouthWidth != null ? riverEff.mouthWidth : 4.5);
         body.querySelector("#atlasRiverMasterRough").value = String(riverEff.roughness != null ? riverEff.roughness : 0);
         body.querySelector("#atlasRiverMasterTension").value = String(riverEff.tension != null ? riverEff.tension : 0.5);
@@ -805,7 +803,6 @@
           ["atlasRiverMasterBank", "bankColor", "color"],
           ["atlasRiverMasterBankW", "bankWidth", "num"],
           ["atlasRiverMasterEdgeW", "edgeWidth", "num"],
-          ["atlasRiverMasterSourceW", "sourceWidth", "num"],
           ["atlasRiverMasterMouthW", "mouthWidth", "num"],
           ["atlasRiverMasterRough", "roughness", "num"],
           ["atlasRiverMasterTension", "tension", "num"],
@@ -982,7 +979,6 @@
         '</div>' +
         '<div id="atlasFeatureRiverRow">' +
         '<div class="atlas-form-row">' +
-        '<label class="atlas-form-field"><span>Source width</span><input id="atlasRiverSourceW" type="number" min="0" step="0.2" title="0 = the river tapers to a single outline at the source" /></label>' +
         '<label class="atlas-form-field"><span>Mouth width</span><input id="atlasRiverMouthW" type="number" min="0.2" step="0.2" /></label>' +
         '</div>' +
         '<div class="atlas-form-row">' +
@@ -1027,7 +1023,6 @@
       var brushRow = host.querySelector("#atlasFeatureBrushRow");
       var riverRow = host.querySelector("#atlasFeatureRiverRow");
       var riverFlipRow = host.querySelector("#atlasRiverFlipRow");
-      var riverSourceEl = host.querySelector("#atlasRiverSourceW");
       var riverMouthEl = host.querySelector("#atlasRiverMouthW");
       var riverFadeEl = host.querySelector("#atlasRiverFade");
       var layerEl = host.querySelector("#atlasFeatureLayer");
@@ -1057,8 +1052,6 @@
       if (isRiver) {
         // Effective widths = feature style over preset defaults.
         var riverStyle = f.style || {};
-        riverSourceEl.value = String(riverStyle.sourceWidth != null ? riverStyle.sourceWidth :
-          (baseRiver.sourceWidth != null ? baseRiver.sourceWidth : 0.4));
         riverMouthEl.value = String(riverStyle.mouthWidth != null ? riverStyle.mouthWidth :
           (baseRiver.mouthWidth != null ? baseRiver.mouthWidth : 4.5));
         riverFadeEl.value = String(riverStyle.mouthFade != null ? riverStyle.mouthFade :
@@ -1116,13 +1109,12 @@
           f.geometry.params.rotation = Number(rotationEl.value) || 0;
         }
         if (isRiver) {
-          // The taper widths are STYLE - style swaps never touch
-          // geometry or measured lengths.
+          // The taper is STYLE - style swaps never touch geometry or
+          // measured lengths. The SOURCE is always the hairline 0
+          // (single outline) - only the mouth end is styled here; a
+          // flipped flow writes the widths swapped and nothing here
+          // overrides it.
           f.style = f.style ? JSON.parse(JSON.stringify(f.style)) : {};
-          // 0 is meaningful for the source (a single outline) - never
-          // fall through like a half-typed number.
-          var srcV = Number(riverSourceEl.value);
-          f.style.sourceWidth = isFinite(srcV) && srcV >= 0 ? srcV : 0.4;
           f.style.mouthWidth = Number(riverMouthEl.value) || 4.5;
           // 0 is meaningful here (a hard mouth) - never fall through.
           var fadeV = Number(riverFadeEl.value);
@@ -1173,16 +1165,20 @@
           atlasSetStatus_("Could not save the feature: " + ((err && err.message) || err));
         });
       }
-      [nameEl, roughEl, seedEl, scaleEl, rotationEl, riverSourceEl, riverMouthEl, layerEl].forEach(function (elm) {
+      [nameEl, roughEl, seedEl, scaleEl, rotationEl, riverMouthEl, layerEl].forEach(function (elm) {
         elm.addEventListener("input", liveFeatureEdit_);
         elm.addEventListener("change", saveFeatureFields);
       });
       if (isRiver) {
         // Flip which end is the mouth: pure style (the drawn
-        // direction stays as stored - geometry never moves).
+        // direction stays as stored - geometry never moves). The
+        // source width is written here only - the taper always starts
+        // at the hairline 0 unless a flip swaps the ends.
         host.querySelector("#atlasRiverFlip").addEventListener("click", function () {
           var flipped = atlasRiverFlipWidths_(f.style, baseRiver);
-          riverSourceEl.value = String(flipped.sourceWidth);
+          f.style = f.style ? JSON.parse(JSON.stringify(f.style)) : {};
+          f.style.sourceWidth = flipped.sourceWidth;
+          f.style.mouthWidth = flipped.mouthWidth;
           riverMouthEl.value = String(flipped.mouthWidth);
           saveFeatureFields();
         });

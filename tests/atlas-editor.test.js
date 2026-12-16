@@ -227,7 +227,7 @@ function sourcePins() {
 
   log("roads and rivers paint their derived curve (control points -> smooth path)",
     /case "road":[\s\S]*?atlasRoadGroup\(map, coords,[\s\S]*?shape: g\.params \|\| \{\}/.test(canvasSrc) &&
-    /case "river":[\s\S]*?atlasRiverGroup\(map, coords,[\s\S]*?shape: atlasRiverShape_\(atlasCanvas\.record, g\.params \|\| \{\}\)/.test(canvasSrc));
+    /case "river":[\s\S]*?riverOpts = \{[\s\S]*?shape: atlasRiverShape_\(atlasCanvas\.record, g\.params \|\| \{\}\)[\s\S]*?atlasRiverGroup\(map, coords,[\s\S]*?riverOpts\)\)/.test(canvasSrc));
 
   log("a double click commits through one dispatcher for every drawing tool",
     /function atlasEditorCommitDrawing_\(\)/.test(editorSrc) &&
@@ -294,8 +294,9 @@ function sourcePins() {
     /atlasRiverMouth_\(mouthAt, mouthPrev, features, atlasCanvas\.record, f\.id\)/.test(canvasSrc) &&
     /mouthExtension: mouth \? mouth\.extension : 0/.test(canvasSrc) &&
     /mouthKind: mouth \? mouth\.kind : null/.test(canvasSrc) &&
-    /inkJunctions: \(function \(\)/.test(canvasSrc) &&
+    /inkJunctions: jn \? \[jn\.left, jn\.right\] : null/.test(canvasSrc) &&
     /mouthFadeLead: mouth && mouth\.kind === "river" \? 4 : 0/.test(canvasSrc) &&
+    /riverOpts\.mouthWidth = jn\.joinWidth/.test(canvasSrc) &&
     /atlasRiverJunction_\(f, landF, atlasCanvas\.record\)/.test(canvasSrc) &&
     /\[jn\.left, jn\.right\]/.test(canvasSrc) &&
     /atlasDefoldPolyline_\(atlasRiverCut_\(edge, bodyCount, jn\.at\)\)/.test(renderSrc) &&
@@ -320,13 +321,13 @@ function sourcePins() {
     /function setLandMaster\(key, value\)/.test(workspaceSrc) &&
     /record\.style_overrides\.land = land;/.test(workspaceSrc));
 
-  log("river widths and flow direction are editable style (geometry never moves)",
-    /id="atlasRiverSourceW"/.test(workspaceSrc) &&
+  log("the taper is 0 at the source and a styled width at the mouth (flip swaps the ends)",
     /id="atlasRiverMouthW"/.test(workspaceSrc) &&
     /id="atlasRiverFlip"/.test(workspaceSrc) &&
     /atlasRiverFlipWidths_\(f\.style, baseRiver\)/.test(workspaceSrc) &&
-    /srcV = Number\(riverSourceEl\.value\)/.test(workspaceSrc) &&
-    /f\.style\.sourceWidth = isFinite\(srcV\) && srcV >= 0 \? srcV : 0\.4;/.test(workspaceSrc));
+    /f\.style\.sourceWidth = flipped\.sourceWidth;/.test(workspaceSrc) &&
+    !/id="atlasRiverSourceW"/.test(workspaceSrc) &&
+    !/id="atlasRiverMasterSourceW"/.test(workspaceSrc));
 
   log("stamps store placement params only - the artwork source is never copied (spec 6.5)",
     /function atlasEditorCommitStamp_\(at\)/.test(editorSrc) &&

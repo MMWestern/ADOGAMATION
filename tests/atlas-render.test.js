@@ -549,6 +549,20 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("a confluence joins flush - no fade across the other river's water",
     /out\[key\] = \{ at: at \};/.test(renderSrc) &&
     /Number\(opts\.mouthExtension\) > 0 && opts\.mouthKind !== "river"/.test(renderSrc));
+
+  log("the mouth side is the SAME width as the river it joins (one shared width at the merge)",
+    isFinite(jn.joinWidth) && Math.abs(jn.joinWidth - 5.2) < 0.4,
+    "joinWidth=" + (jn.joinWidth != null ? Number(jn.joinWidth).toFixed(2) : "none"));
+
+  log("the source is always the hairline 0 (single outline; only the mouth end is styled)",
+    api.atlasRiverStyle_({ style_preset: "natural" }, null).sourceWidth === 0 &&
+    api.atlasRiverStyle_({ style_preset: "parchment" }, null).sourceWidth === 0);
+
+  const nearTail = api.atlasRiverMouth_({ x: 100, y: -4 }, { x: 100, y: -30 }, [main, trib], { style_preset: "natural" }, 22);
+  log("a tributary joins anywhere across the other's water band (not just its centreline)",
+    !!nearTail && nearTail.kind === "river" && nearTail.landId === 21 &&
+    api.atlasRiverMouth_({ x: 100, y: -20 }, { x: 100, y: -40 }, [main, trib], { style_preset: "natural" }, 22) === null,
+    JSON.stringify(nearTail));
 }
 
 // ---- behavioral: the land master (edge stroke + sea bands) ----
