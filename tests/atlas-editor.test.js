@@ -133,15 +133,18 @@ function loadPointEditEnv(feature) {
   const history = [];
   const calls = [];
   const statuses = [];
+  const rafQueue = [];
   const map = {
     latLngToContainerPoint: function (latlng) { return { x: latlng.lng, y: latlng.lat }; }
   };
   const load = new Function(
     "atlasWorkspace", "atlasCanvas", "el", "atlasCall_", "atlasHistoryPush_",
-    "atlasPaintFeatures_", "atlasSetStatus_", "atlasCalibrationOf", "L",
+    "atlasPaintFeatures_", "atlasSetStatus_", "atlasCalibrationOf", "requestAnimationFrame", "L",
     coreSrc + "\n" + assetsSrc + "\n" + renderSrc + "\n" + editorSrc +
     "\nreturn { atlasEditor: atlasEditor, atlasEditorInsertVertexAt_: atlasEditorInsertVertexAt_," +
-    " atlasEditorDeleteVertex_: atlasEditorDeleteVertex_ };"
+    " atlasEditorDeleteVertex_: atlasEditorDeleteVertex_," +
+    " atlasEditorSuppressNextClick_: atlasEditorSuppressNextClick_," +
+    " atlasEditorShouldSelectMapClick_: atlasEditorShouldSelectMapClick_ };"
   );
   const api = load(world, { map: map, record: { style_preset: "natural" } }, {},
     function (method, args) {
@@ -157,8 +160,9 @@ function loadPointEditEnv(feature) {
     function () {},
     function (message) { statuses.push(message); },
     function () { return { scale: null, unit: "map" }; },
+    function (callback) { rafQueue.push(callback); },
     { latLng: function (lat, lng) { return { lat: lat, lng: lng }; } });
-  return { api: api, world: world, history: history, calls: calls, statuses: statuses };
+  return { api: api, world: world, history: history, calls: calls, statuses: statuses, rafQueue: rafQueue };
 }
 
 function riverEndPins() {
@@ -237,6 +241,12 @@ async function pointEditPins() {
   log("a path cannot lose its last two points or accidentally delete the feature",
     minEnv.world.features[0].geometry.coordinates.length === 2 &&
     minEnv.calls.length === 0 && minEnv.statuses.length === 1);
+
+  env.api.atlasEditorSuppressNextClick_();
+  const ignoredReleaseClick = !env.api.atlasEditorShouldSelectMapClick_();
+  const nextIntentionalClick = env.api.atlasEditorShouldSelectMapClick_();
+  log("releasing a dragged vertex consumes its click without changing feature selection",
+    ignoredReleaseClick && nextIntentionalClick && env.rafQueue.length === 1);
 }
 
 function sourcePins() {
@@ -330,6 +340,11 @@ function sourcePins() {
     /function atlasEditorCommitDrawing_\(\)/.test(editorSrc) &&
     /map\.on\("dblclick", function \(ev\) \{[\s\S]*?atlasEditorInsertVertexAt_[\s\S]*?atlasEditorCommitDrawing_\(\);/.test(editorSrc) &&
     /function atlasEditorPushPoint_\(at\)/.test(editorSrc));
+
+  log("a vertex drag release suppresses the map click that would auto-select another feature",
+    /atlasEditorSuppressNextClick_\(\)/.test(editorSrc) &&
+    /if \(!atlasEditorShouldSelectMapClick_\(\)\) return;/.test(editorSrc) &&
+    /requestAnimationFrame\(function \(\) \{ atlasEditor\.suppressNextClick = false; \}\)/.test(editorSrc));
 
   log("rivers auto-end at meetings and commit themselves",
     /function atlasEditorRiverEndAt_\(p1, p2\)/.test(editorSrc) &&

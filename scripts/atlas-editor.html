@@ -17,6 +17,7 @@
       selectedFeatureId: null,
       selectedVertexIndex: null,
       drag: null,                // { featureId, index } while dragging a handle
+      suppressNextClick: false,
       previewLayer: null,
       highlightLayer: null,
       handleLayer: null
@@ -100,6 +101,7 @@
       map.on("click", function (ev) {
         var at = atlasFromLeaflet(ev.latlng);
         if (atlasEditor.tool === "select") {
+          if (!atlasEditorShouldSelectMapClick_()) return;
           atlasEditorSelectAt_(at);
         } else if (atlasEditor.tool === "stamp") {
           atlasEditorCommitStamp_(at);
@@ -170,6 +172,7 @@
           atlasEditorCommitRing_("landmass", "freehand");
           return;
         }
+        atlasEditorSuppressNextClick_();
         if (!drag.moved) {
           atlasEditor.selectedVertexIndex = drag.index;
           atlasEditorRenderSelection_();
@@ -192,6 +195,20 @@
           }).catch(function () {});
         }
       });
+    }
+
+    // Leaflet may emit a click after mouseup even though vertex dragging
+    // disabled map panning. Consume that synthetic click so releasing a
+    // handle near another feature cannot change the active selection.
+    function atlasEditorSuppressNextClick_() {
+      atlasEditor.suppressNextClick = true;
+      requestAnimationFrame(function () { atlasEditor.suppressNextClick = false; });
+    }
+
+    function atlasEditorShouldSelectMapClick_() {
+      if (!atlasEditor.suppressNextClick) return true;
+      atlasEditor.suppressNextClick = false;
+      return false;
     }
 
     var atlasEditorRepaintQueued_ = false;
