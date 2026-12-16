@@ -149,7 +149,8 @@
         widths.push(w0 + (w1 - w0) * (walked / total));
       }
       var sides = atlasRiverSides_(center, widths);
-      return sides.left.concat(sides.right.reverse());
+      // Same quad-union contract as the painter: never a balloon.
+      return atlasRiverQuadRings_(sides.left, sides.right);
     }
 
     // Slice a river into paintable parts. The tail of the water
@@ -909,6 +910,42 @@
       return e;
     }
 
+    // The painted band as CONVEX QUADS - one per path span, plus a
+    // closing sliver when the two cut sides end at different places
+    // (the coast chord). Many same-oriented rings in ONE nonzero path
+    // fill as their UNION: exactly the swept water band, always.
+    //
+    // A single left+right ring BALLOONS instead: when the ribbon
+    // folds (a point dragged far) or wraps a tight bend the ring
+    // self-intersects and the enclosed lobes fill solid - giant blobs
+    // where the river should be. Every quad is individually simple,
+    // so the fill can never balloon, never hole, and where the ribbon
+    // doubles over itself the water stays solid. Pure geometry;
+    // bodyLeft/bodyRight are never mutated.
+    function atlasRiverQuadRings_(bodyLeft, bodyRight) {
+      var rings = [];
+      var mL = (bodyLeft || []).length;
+      var mR = (bodyRight || []).length;
+      if (mL < 2 || mR < 2) return rings;
+      var k = Math.min(mL, mR);
+      for (var i = 0; i < k - 1; i++) {
+        rings.push([bodyLeft[i], bodyLeft[i + 1], bodyRight[i + 1], bodyRight[i]]);
+      }
+      // one side runs past the other (trimmed/extended at its own
+      // crossing): close the leftover with a single sliver ring -
+      // left forward, right back, the chord included.
+      if (mL > mR) {
+        var sliverL = bodyLeft.slice(k - 1);
+        sliverL.push(bodyRight[mR - 1]);
+        rings.push(sliverL);
+      } else if (mR > mL) {
+        var sliverR = bodyLeft.slice(mL - 1);
+        for (var t = mR - 1; t >= mL - 1; t--) sliverR.push(bodyRight[t]);
+        rings.push(sliverR);
+      }
+      return rings;
+    }
+
     // The ink must trace the TRUE OUTER CONTOUR of the ribbon: where
     // an offset edge folds over itself at a tight bend, its loop runs
     // UNDER the water and must never be stroked over it. Each
@@ -1000,32 +1037,38 @@
         var bankSides = atlasRiverSides_(bankPts, bankPts.map(function (p) { return p.width; }));
         var bankLeft = chord ? atlasRiverCut_(bankSides.left, bodyCount, jnL.at) : bankSides.left;
         var bankRight = chord ? atlasRiverCut_(bankSides.right, bodyCount, jnR.at) : bankSides.right;
-        L.polygon(bankLeft.concat(bankRight.reverse()).map(atlasToLeaflet), {
+        var bankRings = atlasRiverQuadRings_(bankLeft, bankRight);
+        if (bankRings.length) {
+          L.polygon(bankRings.map(function (ring) { return ring.map(atlasToLeaflet); }), {
+            stroke: false,
+            fillColor: opts.bankColor || "#d5c9a4",
+            fillOpacity: 1,
+            // Same-oriented quad rings fill as their UNION - the swept
+            // band exactly, however the ribbon folds.
+            fillRule: "nonzero",
+            interactive: false,
+            pmIgnore: true,
+            noClip: true
+          }).addTo(group);
+        }
+      }
+
+      // 2. the opaque water body, up to the coast chord (or the fade
+      //    start on a confluence / inland end) - the same quad union
+      //    as the bank: a folded or over-wide ribbon can never fill
+      //    as a balloon, and doubled-over water stays solid.
+      var bodyRings = atlasRiverQuadRings_(bodyLeft, bodyRight);
+      if (bodyRings.length) {
+        L.polygon(bodyRings.map(function (ring) { return ring.map(atlasToLeaflet); }), {
           stroke: false,
-          fillColor: opts.bankColor || "#d5c9a4",
+          fillColor: opts.color || "#8fb9cc",
           fillOpacity: 1,
-          // A ribbon that folds at a tight bend must stay SOLID -
-          // even-odd would punch holes showing the land through it.
           fillRule: "nonzero",
           interactive: false,
           pmIgnore: true,
           noClip: true
         }).addTo(group);
       }
-
-      // 2. the opaque water body, up to the coast chord (or the fade
-      //    start on a confluence / inland end).
-      L.polygon(
-        bodyLeft.concat(bodyRight.reverse()).map(atlasToLeaflet), {
-          stroke: false,
-          fillColor: opts.color || "#8fb9cc",
-          fillOpacity: 1,
-          // Same rule as the bank: folded corners never hole out.
-          fillRule: "nonzero",
-          interactive: false,
-          pmIgnore: true,
-          noClip: true
-        }).addTo(group);
 
       // 3. THE DISSOLVE: stacked slices with falling opacity - the
       //    water blends into the edge stroke's sea half and caps, the

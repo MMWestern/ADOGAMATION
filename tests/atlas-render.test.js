@@ -27,7 +27,7 @@ function log(name, ok, detail) {
 const api = new Function(
   "var L = { layerGroup: function () { return { addTo: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
-  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_," +
+  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_, atlasRiverQuadRings_," +
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
   " atlasRiverCut_, atlasRiverFadeQuads_, atlasDefoldPolyline_," +
@@ -93,19 +93,20 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   const src = [{ x: 0, y: 0 }, { x: 100, y: 0 }];
   const snap = JSON.stringify(src);
   const ribbon = api.atlasRiverRibbon(src, { segments: 4, tension: 0.5 }, { sourceWidth: 2, mouthWidth: 8 });
-  const n = ribbon.length / 2;
   const cap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const first = ribbon[0];
+  const last = ribbon[ribbon.length - 1];
 
   log("a river ribbon is narrow at the source and widens toward the mouth",
-    ribbon.length === 2 * n && n > 4 &&
-    Math.abs(cap(ribbon[0], ribbon[ribbon.length - 1]) - 2) < 0.01 &&
-    Math.abs(cap(ribbon[n - 1], ribbon[n]) - 8) < 0.01,
-    "start=" + cap(ribbon[0], ribbon[ribbon.length - 1]).toFixed(2) +
-    " end=" + cap(ribbon[n - 1], ribbon[n]).toFixed(2));
+    ribbon.length > 3 &&
+    Math.abs(cap(first[0], first[3]) - 2) < 0.01 &&
+    Math.abs(cap(last[1], last[2]) - 8) < 0.01,
+    "start=" + cap(first[0], first[3]).toFixed(2) +
+    " end=" + cap(last[1], last[2]).toFixed(2));
 
   log("the ribbon hugs the drawn curve (its midpoint rides the centerline)",
-    Math.abs(ribbon[0].y - 1) < 0.01 && Math.abs(ribbon[ribbon.length - 1].y + 1) < 0.01 &&
-    Math.abs(ribbon[n - 1].y - 4) < 0.01);
+    Math.abs(first[0].y - 1) < 0.01 && Math.abs(first[3].y + 1) < 0.01 &&
+    Math.abs(last[1].y - 4) < 0.01);
 
   log("the ribbon is pure derivation - deterministic, originals untouched",
     JSON.stringify(src) === snap &&
@@ -126,9 +127,10 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
         typeof r.bankColor === "string" && r.bankWidth > 0;
     }));
 
-  log("a ribbon that folds at a tight bend stays SOLID (no holes showing the bank through the water)",
+  log("a ribbon that folds at a tight bend stays SOLID (no holes, no balloon - the band is a quad union)",
     (renderSrc.match(/fillRule: "nonzero"/g) || []).length >= 3 &&
-    /A ribbon that folds at a tight bend must stay SOLID/.test(renderSrc));
+    /CONVEX QUADS/.test(renderSrc) &&
+    /the fill can never balloon, never hole/.test(renderSrc));
 
   log("the river cuts away from the landmass (a bank band that hugs the water, fading out at the mouth)",
     /function atlasRiverGroup[\s\S]*?THE CUT: a pale bank band/.test(renderSrc) &&
@@ -562,9 +564,9 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     { segments: 1, tension: 0, closed: false },
     { sourceWidth: 0, mouthWidth: 4.5 });
   log("the source tapers to a single outline (the two ink edges meet at the tip)",
-    ribbon.length >= 4 &&
-    Math.hypot(ribbon[0].x - ribbon[ribbon.length - 1].x, ribbon[0].y - ribbon[ribbon.length - 1].y) < 0.001,
-    JSON.stringify([ribbon[0], ribbon[ribbon.length - 1]]));
+    ribbon.length >= 2 &&
+    Math.hypot(ribbon[0][0].x - ribbon[0][3].x, ribbon[0][0].y - ribbon[0][3].y) < 0.001,
+    JSON.stringify([ribbon[0][0], ribbon[0][3]]));
 
   // a tributary joining a wider main river
   const main = {
@@ -605,6 +607,43 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     !!nearTail && nearTail.kind === "river" && nearTail.landId === 21 &&
     api.atlasRiverMouth_({ x: 100, y: -20 }, { x: 100, y: -40 }, [main, trib], { style_preset: "natural" }, 22) === null,
     JSON.stringify(nearTail));
+}
+
+// ---- behavioral: the painted band is a QUAD UNION - it can never
+// balloon into blobs, however the ribbon folds or widens ----
+{
+  // the band as the painter builds it: left/right cut sides -> rings
+  const quads = api.atlasRiverQuadRings_(
+    [{ x: 0, y: 1 }, { x: 10, y: 1 }, { x: 20, y: 1 }],
+    [{ x: 0, y: -1 }, { x: 10, y: -1 }, { x: 20, y: -1 }]);
+  log("the band paints as convex quads - one per span, one ring per quad",
+    quads.length === 2 && quads.every(function (r) { return r.length === 4; }),
+    "rings=" + quads.length);
+
+  // a folded ribbon's quads stay simple: every ring is its own small
+  // quad, so no enclosed lobe can fill solid (the balloon bug)
+  const folded = api.atlasRiverQuadRings_(
+    [{ x: 0, y: 5 }, { x: 40, y: 5 }, { x: 4, y: 6 }, { x: 4, y: 30 }],
+    [{ x: 0, y: -5 }, { x: 40, y: -5 }, { x: 4, y: -4 }, { x: 4, y: 20 }]);
+  const ringArea = function (r) {
+    var a = 0;
+    for (var i = 1; i < r.length; i++) a += r[i - 1].x * r[i].y - r[i].x * r[i - 1].y;
+    if (r.length) a += r[r.length - 1].x * r[0].y - r[0].x * r[r.length - 1].y;
+    return Math.abs(a) / 2;
+  };
+  const totalArea = folded.reduce(function (s, r) { return s + ringArea(r); }, 0);
+  log("a folded band stays the swept ribbon - no lobe, no balloon (quad union)",
+    folded.length > 2 && totalArea < 4000,
+    "rings=" + folded.length + " area=" + Math.round(totalArea));
+
+  // the sliver: sides cut at different crossings still close exactly
+  const sliver = api.atlasRiverQuadRings_(
+    [{ x: 0, y: 5 }, { x: 40, y: 5 }, { x: 42, y: 5 }],
+    [{ x: 0, y: -5 }, { x: 40, y: -5 }]);
+  log("sides cut at their own crossings close with one sliver ring (the chord)",
+    sliver.length === 2 && sliver[1].length === 3 &&
+    sliver[1][sliver[1].length - 1].x === 40 && sliver[1][sliver[1].length - 1].y === -5,
+    JSON.stringify(sliver[1]));
 }
 
 // ---- behavioral: the land master (edge stroke + sea bands) ----
