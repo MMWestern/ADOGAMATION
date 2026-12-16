@@ -114,10 +114,46 @@ log("stored features paint through the render stack (landmass/road/river/asset/l
   /atlasRiverGroup\(map, coords/.test(canvasSrc) &&
   /entry\.stampLayer\.render\(\{\s*stamps: entry\.stamps,\s*labels: entry\.labels/.test(canvasSrc));
 
-log("style presets change only the look - geometry is repainted untouched",
-  /function atlasApplyStylePreset_\(presetName\)/.test(canvasSrc) &&
-  /atlasMountMap_\(atlasCanvas\.record, atlasCanvas\.features, atlasWorkspace\.layers\)/.test(canvasSrc) &&
-  /ATLAS_STYLE_PRESETS\[atlasCanvas\.presetName\]/.test(canvasSrc));
+const presetSwitchSource = canvasSrc.match(/function atlasApplyStylePreset_\(presetName\) \{[\s\S]*?\n    \}/);
+const presetTestCenter = { lat: -245, lng: 510 };
+const presetTestMap = {
+  center: presetTestCenter,
+  zoom: 1.75,
+  container: { style: {} },
+  getContainer: function () { return this.container; }
+};
+const presetTestCanvas = {
+  record: { style_preset: "natural" },
+  presetName: "natural",
+  map: presetTestMap,
+  features: []
+};
+const presetTestStage = { className: "" };
+let presetPaintCalls = 0;
+let presetSelectionCalls = 0;
+let applyTestPreset = null;
+try {
+  applyTestPreset = new Function("atlasCanvas", "ATLAS_STYLE_PRESETS", "el",
+    "atlasPaintFeatures_", "atlasEditorRenderSelection_",
+    presetSwitchSource[0] + "\nreturn atlasApplyStylePreset_;")(
+    presetTestCanvas,
+    {
+      natural: { styleClass: "atlas-style-natural", sea: "#aabbcc" },
+      parchment: { styleClass: "atlas-style-parchment", sea: "#ddcbaa" }
+    },
+    { atlasMapStage: presetTestStage },
+    function () { presetPaintCalls++; },
+    function () { presetSelectionCalls++; }
+  );
+  applyTestPreset("parchment");
+} catch (e) {}
+log("style presets repaint in place and preserve map zoom, center, and selection",
+  !!applyTestPreset && !/atlasMountMap_/.test(presetSwitchSource[0]) &&
+  presetTestCanvas.map === presetTestMap && presetTestMap.center === presetTestCenter && presetTestMap.zoom === 1.75 &&
+  presetTestCanvas.record.style_preset === "parchment" && presetTestCanvas.presetName === "parchment" &&
+  presetTestMap.container.style.background === "#ddcbaa" &&
+  presetTestStage.className === "atlas-map-stage atlas-style-parchment" &&
+  presetPaintCalls === 1 && presetSelectionCalls === 1);
 
 log("map CRUD is wired end to end (create/rename/duplicate/archive/restore)",
   /function atlasCreateMapFromForm_\(\)/.test(workspaceSrc) &&

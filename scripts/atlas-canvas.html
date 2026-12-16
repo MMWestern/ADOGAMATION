@@ -366,11 +366,20 @@
     }
 
     // Style preset switch (proves style/geometry separation: only the
-    // look changes, never coordinates, distances or Codex links).
+    // look changes, never coordinates, distances or Codex links. Repaint
+    // the existing map in place so its center, zoom and editor state stay.
     function atlasApplyStylePreset_(presetName) {
       if (!atlasCanvas.record) return;
-      atlasCanvas.record.style_preset = ATLAS_STYLE_PRESETS[presetName] ? presetName : "natural";
-      atlasMountMap_(atlasCanvas.record, atlasCanvas.features, atlasWorkspace.layers);
+      presetName = ATLAS_STYLE_PRESETS[presetName] ? presetName : "natural";
+      var preset = ATLAS_STYLE_PRESETS[presetName];
+      atlasCanvas.record.style_preset = presetName;
+      atlasCanvas.presetName = presetName;
+      if (el.atlasMapStage) el.atlasMapStage.className = "atlas-map-stage " + preset.styleClass;
+      if (atlasCanvas.map) {
+        atlasCanvas.map.getContainer().style.background = preset.sea;
+        atlasPaintFeatures_(atlasCanvas.features);
+        if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
+      }
     }
 
     // Background underlay aligned to the coordinate bounds (spec:

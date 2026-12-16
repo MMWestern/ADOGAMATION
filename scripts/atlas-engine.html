@@ -19,9 +19,10 @@
         crs: L.CRS.Simple,
         minZoom: opts.minZoom != null ? opts.minZoom : -2,
         maxZoom: opts.maxZoom != null ? opts.maxZoom : 4,
-        zoomSnap: opts.zoomSnap != null ? opts.zoomSnap : 0.25,
-        zoomDelta: opts.zoomDelta != null ? opts.zoomDelta : 0.5,
-        wheelPxPerZoomLevel: opts.wheelPxPerZoomLevel || 90,
+        zoomSnap: opts.zoomSnap != null ? opts.zoomSnap : 0.125,
+        zoomDelta: opts.zoomDelta != null ? opts.zoomDelta : 0.25,
+        wheelPxPerZoomLevel: opts.wheelPxPerZoomLevel || 120,
+        wheelDebounceTime: opts.wheelDebounceTime != null ? opts.wheelDebounceTime : 50,
         attributionControl: false
       });
       map.fitBounds(bounds, { padding: [24, 24] });
@@ -37,7 +38,7 @@
     // Diagnosis against the vendored Leaflet 1.9.4 source (pinned):
     // 1. Map._tryAnimatedZoom answers "handled" WITHOUT DOING ANYTHING
     //    when a zoom animation is already running - every zoom request
-    //    landing inside the 250ms transition window (wheel notches,
+    //    landing inside the zoom transition window (wheel notches,
     //    repeated +/- clicks) is silently dropped. That is exactly why
     //    the map felt frozen until the zoom ended.
     // 2. Map._animateZoom schedules its transition-end timer without
@@ -85,7 +86,7 @@
           this._tempFireZoomEvent = this._tempFireZoomEvent || (this._zoom !== this._animateToZoom);
           this._move(this._animateToCenter, this._animateToZoom, undefined, true);
           clearTimeout(this._atlasZoomEndTimer);
-          this._atlasZoomEndTimer = setTimeout(this._onZoomTransitionEnd.bind(this), 250);
+          this._atlasZoomEndTimer = setTimeout(this._onZoomTransitionEnd.bind(this), ATLAS_ZOOM_ANIMATION_MS);
         };
 
         // A zoom request during an animation RETARGETS the running CSS
@@ -166,7 +167,10 @@
       style.id = "atlasLiveInteractionCss";
       style.textContent =
         "/* Atlas live interaction (atlasEnableLiveInteraction_): */\n" +
-        ".leaflet-map-pane, .leaflet-zoom-animated { will-change: transform; }";
+        ".leaflet-map-pane, .leaflet-zoom-animated { will-change: transform; }\n" +
+        ".leaflet-zoom-anim .leaflet-zoom-animated { -webkit-transition-duration: " +
+        (ATLAS_ZOOM_ANIMATION_MS / 1000) + "s; transition-duration: " +
+        (ATLAS_ZOOM_ANIMATION_MS / 1000) + "s; }";
       document.head.appendChild(style);
     }
 
@@ -181,6 +185,7 @@
     // re-centers the drawn extent BEFORE a gesture can reveal undrawn
     // world: on pan (the move hook above) and on every zoom target,
     // chained retargets included.
+    var ATLAS_ZOOM_ANIMATION_MS = 350;   // gentler wheel/trackpad and button zoom easing
     var ATLAS_RENDER_PADDING = 0.25;     // base drawn margin, each side
     var ATLAS_EXTENT_KEEP_AHEAD = 0.2;   // act this far before the edge
     var ATLAS_EXTENT_REFILL = 0.6;       // runway per recenter (pan)

@@ -93,7 +93,8 @@ function makeEnv() {
   const load = new Function(
     "L", "document", "setTimeout", "clearTimeout",
     engineSrc + "\nreturn { atlasEnableLiveInteraction_: atlasEnableLiveInteraction_," +
-      " atlasEnsureExtent_: atlasEnsureExtent_, atlasEnsureZoomExtent_: atlasEnsureZoomExtent_ };"
+      " atlasEnsureExtent_: atlasEnsureExtent_, atlasEnsureZoomExtent_: atlasEnsureZoomExtent_," +
+      " atlasZoomAnimationMs: ATLAS_ZOOM_ANIMATION_MS };"
   );
   const api = load(L, documentStub, fakeSetTimeout, fakeClearTimeout);
 
@@ -166,6 +167,9 @@ function makeEnv() {
     "cleared=" + JSON.stringify(env.state.cleared) + " live=" + env.state.timers.size);
   log("every retarget re-aims the animate-to target the commit will land on",
     map._animateToZoom === 3 && map._zoom === 3 && env.state.moves.length === 3);
+  log("the retarget timer matches the gentler CSS zoom duration",
+    env.api.atlasZoomAnimationMs === 350 &&
+    Array.from(env.state.timers.values())[0].ms === env.api.atlasZoomAnimationMs);
 }
 
 // 4. Instant view changes (reset / fitBounds during an animation) must
@@ -203,6 +207,13 @@ log("transformed map layers are compositor-promoted (paint every frame while int
   /\.leaflet-map-pane, \.leaflet-zoom-animated \{ will-change: transform; \}/.test(engineSrc) &&
   /map\._mapPane\.style\.willChange = "transform"/.test(engineSrc));
 
+log("wheel and button zoom use finer steps at a gentler speed",
+  /zoomSnap: opts\.zoomSnap != null \? opts\.zoomSnap : 0\.125/.test(engineSrc) &&
+  /zoomDelta: opts\.zoomDelta != null \? opts\.zoomDelta : 0\.25/.test(engineSrc) &&
+  /wheelPxPerZoomLevel: opts\.wheelPxPerZoomLevel \|\| 120/.test(engineSrc) &&
+  /wheelDebounceTime: opts\.wheelDebounceTime != null \? opts\.wheelDebounceTime : 50/.test(engineSrc) &&
+  /var ATLAS_ZOOM_ANIMATION_MS = 350/.test(engineSrc));
+
 {
   const env = makeEnv();
   const first = env.makeMap();
@@ -213,6 +224,8 @@ log("transformed map layers are compositor-promoted (paint every frame while int
     env.state.styles.length === 1 &&
     first._mapPane.style.willChange === "transform" &&
     second._mapPane.style.willChange === "transform");
+  log("zoom transitions ease over the same duration as their completion timer",
+    /-webkit-transition-duration: 0\.35s; transition-duration: 0\.35s;/.test(env.state.styles[0].textContent));
 }
 
 // 7. The patches are pinned to the vendored Leaflet version - they
