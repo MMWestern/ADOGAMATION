@@ -325,7 +325,8 @@ function sourcePins() {
     /id="atlasRiverMouthW"/.test(workspaceSrc) &&
     /id="atlasRiverFlip"/.test(workspaceSrc) &&
     /atlasRiverFlipWidths_\(f\.style, baseRiver\)/.test(workspaceSrc) &&
-    /f\.style\.sourceWidth = Number\(riverSourceEl\.value\)/.test(workspaceSrc));
+    /srcV = Number\(riverSourceEl\.value\)/.test(workspaceSrc) &&
+    /f\.style\.sourceWidth = isFinite\(srcV\) && srcV >= 0 \? srcV : 0\.4;/.test(workspaceSrc));
 
   log("stamps store placement params only - the artwork source is never copied (spec 6.5)",
     /function atlasEditorCommitStamp_\(at\)/.test(editorSrc) &&

@@ -130,9 +130,9 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     (renderSrc.match(/fillRule: "nonzero"/g) || []).length >= 3 &&
     /A ribbon that folds at a tight bend must stay SOLID/.test(renderSrc));
 
-  log("the river cuts away from the landmass (a bank band that fades out at the mouth)",
+  log("the river cuts away from the landmass (a bank band that hugs the water, fading out at the mouth)",
     /function atlasRiverGroup[\s\S]*?THE CUT: a pale bank band/.test(renderSrc) &&
-    /p\.width \+ bank \* 2 \* \(1 - p\.t\)/.test(renderSrc) &&
+    /p\.width \+ bank \* 2 \* \(1 - p\.t\) \* \(p\.width \/ mouthW\)/.test(renderSrc) &&
     /stroke: false,[\s\S]*?fillColor: opts\.bankColor/.test(renderSrc));
 
   log("the sea end dissolves - no hard cut, no outlined cap (the stroke shows through)",
@@ -511,6 +511,44 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("the scale-linked derivation is pure (deterministic, controls untouched)",
     JSON.stringify(api.atlasLineDerived([{ x: 0, y: 0 }, { x: 10, y: 0 }], { segments: 8, tension: 0.5, roughness: 0.4, seed: 5 })) ===
       JSON.stringify(api.atlasLineDerived([{ x: 0, y: 0 }, { x: 10, y: 0 }], { segments: 8, tension: 0.5, roughness: 0.4, seed: 5 })));
+}
+
+// ---- behavioral: the source tapers to a single outline; a
+// confluence joins flush with no fade ----
+{
+  const ribbon = api.atlasRiverRibbon([{ x: 0, y: 0 }, { x: 100, y: 0 }],
+    { segments: 1, tension: 0, closed: false },
+    { sourceWidth: 0, mouthWidth: 4.5 });
+  log("the source tapers to a single outline (the two ink edges meet at the tip)",
+    ribbon.length >= 4 &&
+    Math.hypot(ribbon[0].x - ribbon[ribbon.length - 1].x, ribbon[0].y - ribbon[ribbon.length - 1].y) < 0.001,
+    JSON.stringify([ribbon[0], ribbon[ribbon.length - 1]]));
+
+  // a tributary joining a wider main river
+  const main = {
+    id: 21, feature_type: "river",
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[0, 0], [200, 0]], params: { segments: 1, tension: 0, closed: false } },
+    style: { sourceWidth: 0.4, mouthWidth: 10 }
+  };
+  const trib = {
+    id: 22, feature_type: "river",
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[100, -60], [100, -2]], params: { segments: 1, tension: 0, closed: false } },
+    style: { sourceWidth: 0.4, mouthWidth: 4.5 }
+  };
+  const jn = api.atlasRiverJunction_(trib, main, { style_preset: "natural" });
+  log("a confluence cuts at the other river's NEAR bank (both banks, flush)",
+    !!jn.left && !!jn.right &&
+    jn.left.at.y > -3.5 && jn.left.at.y < -1.5 &&
+    jn.right.at.y > -3.5 && jn.right.at.y < -1.5 &&
+    Math.abs(jn.left.at.x - jn.right.at.x) > 2,
+    JSON.stringify(jn));
+
+  log("a confluence has no stroke target - the ink simply ends at the bank",
+    !!jn.left && !!jn.right && !jn.left.target && !jn.right.target);
+
+  log("a confluence joins flush - no fade across the other river's water",
+    /out\[key\] = \{ at: at \};/.test(renderSrc) &&
+    /Number\(opts\.mouthExtension\) > 0 && opts\.mouthKind !== "river"/.test(renderSrc));
 }
 
 // ---- behavioral: the land master (edge stroke + sea bands) ----

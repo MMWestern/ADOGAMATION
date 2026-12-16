@@ -132,7 +132,7 @@
       var n = center.length;
       if (n < 2) return null;
       var w0 = Number(opts.sourceWidth);
-      if (!isFinite(w0) || w0 <= 0) w0 = 1.6;
+      if (!isFinite(w0) || w0 < 0) w0 = 0.4;
       var w1 = Number(opts.mouthWidth);
       if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
 
@@ -164,7 +164,7 @@
       var n = center.length;
       if (n < 2) return null;
       var w0 = Number(opts.sourceWidth);
-      if (!isFinite(w0) || w0 <= 0) w0 = 1.6;
+      if (!isFinite(w0) || w0 < 0) w0 = 0.4;
       var w1 = Number(opts.mouthWidth);
       if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
       var ext = Number(opts.mouthExtension) || 0;
@@ -277,7 +277,7 @@
     // swap the effective widths.
     function atlasRiverFlipWidths_(style, presetRiver) {
       var base = presetRiver || {};
-      var w0 = style && style.sourceWidth != null ? Number(style.sourceWidth) : (Number(base.sourceWidth) || 1.6);
+      var w0 = style && style.sourceWidth != null ? Number(style.sourceWidth) : (base.sourceWidth != null ? Number(base.sourceWidth) : 0.4);
       var w1 = style && style.mouthWidth != null ? Number(style.mouthWidth) : (Number(base.mouthWidth) || 4.5);
       return { sourceWidth: w1, mouthWidth: w0 };
     }
@@ -411,16 +411,51 @@
         return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
       });
       var line = atlasLineDerived(rcoords, atlasRiverShape_(mapRecord, rg.params || {}));
-      var ring = atlasCoastlineDerived(lcoords, lg.params || {});
-      if (line.length < 2 || ring.length < 2) return out;
+      // WHAT the river meets: a coastline (the stroke junction) or
+      // another river's NEAR BANK line (a confluence joins flush at
+      // it - no fade across the other's water).
+      var isRiver = (landFeature && landFeature.feature_type) === "river";
+      var ring = null;
+      var coastW = 0;
+      if (isRiver) {
+        var oStyle = atlasRiverStyle_(mapRecord, landFeature.style);
+        var ow0 = Number(oStyle.sourceWidth);
+        if (!isFinite(ow0) || ow0 < 0) ow0 = 0;
+        var ow1 = Number(oStyle.mouthWidth);
+        if (!isFinite(ow1) || ow1 <= 0) ow1 = 4.5;
+        var oline = atlasLineDerived(lcoords, atlasRiverShape_(mapRecord, lg.params || {}));
+        if (oline.length >= 2) {
+          var oTotal = atlasPathLength(oline, 1) || 1;
+          var oWalked = 0;
+          var oPts = [];
+          for (var oi = 0; oi < oline.length; oi++) {
+            if (oi > 0) oWalked += atlasDistance(oline[oi - 1], oline[oi], 1);
+            oPts.push({ x: oline[oi].x, y: oline[oi].y, width: ow0 + (ow1 - ow0) * (oWalked / oTotal) });
+          }
+          var oSides = atlasRiverSides_(oPts, oPts.map(function (p) { return p.width; }));
+          var tail = rcoords[rcoords.length - 1] || { x: 0, y: 0 };
+          var nearDist = function (poly) {
+            var bestD = Infinity;
+            for (var s = 1; s < poly.length; s++) {
+              var dd = atlasDistanceToSegment(tail, poly[s - 1], poly[s]);
+              if (dd < bestD) bestD = dd;
+            }
+            return bestD;
+          };
+          ring = nearDist(oSides.left) <= nearDist(oSides.right) ? oSides.left : oSides.right;
+        }
+      } else {
+        ring = atlasCoastlineDerived(lcoords, lg.params || {});
+        var land = atlasLandStyle_(mapRecord, landFeature.style, landFeature.feature_type === "lake" ? "lake" : "land");
+        coastW = Number(land.coastWidth);
+        if (!isFinite(coastW) || coastW < 0) coastW = 1.6;
+      }
+      if (line.length < 2 || !ring || ring.length < 2) return out;
       var rStyle = atlasRiverStyle_(mapRecord, riverFeature.style);
       var w0 = Number(rStyle.sourceWidth);
-      if (!isFinite(w0) || w0 <= 0) w0 = 1.6;
+      if (!isFinite(w0) || w0 < 0) w0 = 0;
       var w1 = Number(rStyle.mouthWidth);
       if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
-      var land = atlasLandStyle_(mapRecord, landFeature.style, landFeature.feature_type === "lake" ? "lake" : "land");
-      var coastW = Number(land.coastWidth);
-      if (!isFinite(coastW) || coastW < 0) coastW = 1.6;
 
       // The painter's own geometry: the width-profiled body and its
       // two bank lines.
@@ -468,6 +503,11 @@
         var blen = Math.hypot(bdx, bdy) || 1;
         var rlen = Math.hypot(rdx, rdy) || 1;
         var sinPhi = Math.abs(bdx * rdy - bdy * rdx) / (blen * rlen);
+        if (isRiver) {
+          // a confluence: the ink simply ENDS at the other's bank
+          out[key] = { at: at };
+          return;
+        }
         var ext = (coastW / 2) / Math.max(0.22, sinPhi);
         out[key] = { at: at, target: { x: at.x + bdx / blen * ext, y: at.y + bdy / blen * ext } };
       });
@@ -531,7 +571,7 @@
           var line = atlasLineDerived(coords, atlasRiverShape_(mapRecord, g.params || {}));
           for (var j = 1; j < line.length; j++) {
             if (atlasDistanceToSegment(at, line[j - 1], line[j]) <= 2.5) {
-              if (!best || 6 < best.extension) best = { extension: 6, kind: "river" };
+              if (!best || 6 < best.extension) best = { extension: 6, kind: "river", landId: f.id };
               break;
             }
           }
@@ -922,7 +962,10 @@
       if (!isFinite(bank) || bank < 0) bank = 1.2;
       if (bank > 0) {
         var bankPts = pts.slice(0, bodyCount).map(function (p) {
-          return { x: p.x, y: p.y, width: p.width + bank * 2 * (1 - p.t) };
+          // The bank band hugs the water: around a hairline source it
+          // is a hairline too (never a sand blob on the headwaters).
+          var mouthW = Number(opts.mouthWidth) || 4.5;
+          return { x: p.x, y: p.y, width: p.width + bank * 2 * (1 - p.t) * (p.width / mouthW) };
         });
         var bankSides = atlasRiverSides_(bankPts, bankPts.map(function (p) { return p.width; }));
         var bankLeft = chord ? atlasRiverCut_(bankSides.left, bodyCount, jnL.at) : bankSides.left;
@@ -961,9 +1004,11 @@
       //
       // mouthFade = how long the mouth dissolves, in MULTIPLES of the
       // mouth width (0 = a hard mouth). It always reaches at least
-      // the sea-band depth so the water merges into open sea.
+      // the sea-band depth so the water merges into open sea. A
+      // CONFLUENCE never fades - the tributary joins the other river
+      // flush at its bank.
       var fadeQuads = [];
-      if (Number(opts.mouthExtension) > 0) {
+      if (Number(opts.mouthExtension) > 0 && opts.mouthKind !== "river") {
         var fadeMul = Number(opts.mouthFade);
         if (!isFinite(fadeMul) || fadeMul < 0) fadeMul = 3;
         var fadeLen = fadeMul > 0
@@ -1113,7 +1158,7 @@
         },
         river: {
           color: "#8fb9cc", edgeColor: "#4c7488",
-          sourceWidth: 1.6, mouthWidth: 4.5, edgeWidth: 0.7,
+          sourceWidth: 0.4, mouthWidth: 4.5, edgeWidth: 0.7,
           bankColor: "#d5c9a4", bankWidth: 1.2, mouthFade: 3
         },
         road: { color: "#d9b98a", casingColor: "#6b4a2f", weight: 6 },
@@ -1145,7 +1190,7 @@
         },
         river: {
           color: "#7fa9c2", edgeColor: "#3f6277",
-          sourceWidth: 1.8, mouthWidth: 5, edgeWidth: 0.8,
+          sourceWidth: 0.5, mouthWidth: 5, edgeWidth: 0.8,
           bankColor: "#efe4c1", bankWidth: 1.4, mouthFade: 3
         },
         road: { color: "#8a6a45", casingColor: "#5f4326", weight: 2, dashArray: "6 4" },

@@ -631,7 +631,7 @@
         '</div>' +
         '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Ink width</span><input id="atlasRiverMasterEdgeW" type="number" min="0" step="0.1" /></label>' +
-        '<label class="atlas-form-field"><span>Source width</span><input id="atlasRiverMasterSourceW" type="number" min="0.2" step="0.2" /></label>' +
+        '<label class="atlas-form-field"><span>Source width</span><input id="atlasRiverMasterSourceW" type="number" min="0" step="0.2" title="0 = the river tapers to a single outline at the source" /></label>' +
         '</div>' +
         '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Mouth width</span><input id="atlasRiverMasterMouthW" type="number" min="0.2" step="0.2" /></label>' +
@@ -982,7 +982,7 @@
         '</div>' +
         '<div id="atlasFeatureRiverRow">' +
         '<div class="atlas-form-row">' +
-        '<label class="atlas-form-field"><span>Source width</span><input id="atlasRiverSourceW" type="number" min="0.2" step="0.2" /></label>' +
+        '<label class="atlas-form-field"><span>Source width</span><input id="atlasRiverSourceW" type="number" min="0" step="0.2" title="0 = the river tapers to a single outline at the source" /></label>' +
         '<label class="atlas-form-field"><span>Mouth width</span><input id="atlasRiverMouthW" type="number" min="0.2" step="0.2" /></label>' +
         '</div>' +
         '<div class="atlas-form-row">' +
@@ -1058,7 +1058,7 @@
         // Effective widths = feature style over preset defaults.
         var riverStyle = f.style || {};
         riverSourceEl.value = String(riverStyle.sourceWidth != null ? riverStyle.sourceWidth :
-          (baseRiver.sourceWidth != null ? baseRiver.sourceWidth : 1.6));
+          (baseRiver.sourceWidth != null ? baseRiver.sourceWidth : 0.4));
         riverMouthEl.value = String(riverStyle.mouthWidth != null ? riverStyle.mouthWidth :
           (baseRiver.mouthWidth != null ? baseRiver.mouthWidth : 4.5));
         riverFadeEl.value = String(riverStyle.mouthFade != null ? riverStyle.mouthFade :
@@ -1119,7 +1119,10 @@
           // The taper widths are STYLE - style swaps never touch
           // geometry or measured lengths.
           f.style = f.style ? JSON.parse(JSON.stringify(f.style)) : {};
-          f.style.sourceWidth = Number(riverSourceEl.value) || 1.6;
+          // 0 is meaningful for the source (a single outline) - never
+          // fall through like a half-typed number.
+          var srcV = Number(riverSourceEl.value);
+          f.style.sourceWidth = isFinite(srcV) && srcV >= 0 ? srcV : 0.4;
           f.style.mouthWidth = Number(riverMouthEl.value) || 4.5;
           // 0 is meaningful here (a hard mouth) - never fall through.
           var fadeV = Number(riverFadeEl.value);
