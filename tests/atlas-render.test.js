@@ -31,7 +31,7 @@ const api = new Function(
   " polygon: function (latlngs, opts) { __riverPolygonCalls.push({ latlngs: latlngs, opts: opts });" +
   " return { addTo: function () { return this; }, setStyle: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
-  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRoughenPathEndSection_, atlasRiverThinSection_, atlasRiverSourceOpacity_, atlasRiverFillOpacities_, atlasRiverRibbon, atlasRiverFlipWidths_, atlasRiverQuadRings_, atlasRiverFillRings_," +
+  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRoughenPathEndSection_, atlasRiverThinSection_, atlasRiverRibbon, atlasRiverFlipWidths_, atlasRiverQuadRings_, atlasRiverFillRings_," +
   " atlasRiverPolygonCalls_: function () { return __riverPolygonCalls; }," +
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasRiverSides_, atlasDistance, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
@@ -144,10 +144,6 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     /var bodySides = atlasRiverBodySides_\(sides, parts, opts\)/.test(renderSrc) &&
     /if \(bodySides\.joinQuad\) bodyRings\.push\(bodySides\.joinQuad\)/.test(renderSrc));
 
-  log("source fade controls fill opacity along the thin section (not roughness amplitude)",
-    /atlasRiverFillOpacities_\(bodyRings, pts, opts\.sourceWidth, opts\.mouthWidth, sourceFade\)/.test(renderSrc) &&
-    /atlasRiverSourceOpacity_\(\(ta \+ tb\) \/ 2, sourceWidth, mouthWidth, sourceFade\)/.test(renderSrc));
-
   log("junction cuts use the crossing nearest the river endpoint (not the last ring hit)",
     /atlasRiverNearestIntersection_\(polyExt, ring, line\[line\.length - 1\]\)/.test(renderSrc) &&
     !/a >= cross\.a/.test(renderSrc));
@@ -190,14 +186,7 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("wiggliness is a master derivation control (stored params stay, closed stays false)",
     shape.roughness === 3 && shape.sourceRoughness === 0.25 &&
     shape.sourceWidth === 0 && shape.mouthWidth === 10 &&
-    shape.sourceFade === true &&
     shape.segments === 8 && shape.tension === 0.5 && shape.closed === false);
-
-  const noSourceFadeShape = api.atlasRiverShape_({
-    style_preset: "natural", style_overrides: { river: { sourceRoughness: 0.4, sourceFade: false } }
-  }, {}, { sourceWidth: 0, mouthWidth: 10 });
-  log("the River master can disable the thin-end fade without disabling wiggle",
-    noSourceFadeShape.sourceRoughness === 0.4 && noSourceFadeShape.sourceFade === false);
 
   const plain = api.atlasLineDerived(path2, { segments: 8, tension: 0.5, closed: false });
   const wiggly = api.atlasLineDerived(path2, shape);
@@ -583,29 +572,6 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     mouthOnly[0].x === 0 && mouthOnly[mouthOnly.length - 1].x === 100 && mouthBoundary >= 0 &&
     JSON.stringify(mouthOnly.slice(0, mouthBoundary + 1)) === JSON.stringify([{ x: 0, y: 0 }, { x: 50, y: 0 }]),
     "points=" + mouthOnly.length);
-  const sourceFadeOpacity = [
-    api.atlasRiverSourceOpacity_(0, 0, 10, true),
-    api.atlasRiverSourceOpacity_(0.25, 0, 10, true),
-    api.atlasRiverSourceOpacity_(0.5, 0, 10, true),
-    api.atlasRiverSourceOpacity_(0, 0, 10, false)
-  ];
-  const flippedFadeOpacity = [
-    api.atlasRiverSourceOpacity_(1, 10, 0, true),
-    api.atlasRiverSourceOpacity_(0.75, 10, 0, true),
-    api.atlasRiverSourceOpacity_(0.5, 10, 0, true)
-  ];
-  log("opacity fades to transparent at the thin tip and reaches full by the half-width boundary",
-    sourceFadeOpacity[0] === 0 && sourceFadeOpacity[1] > 0 && sourceFadeOpacity[1] < 1 &&
-    sourceFadeOpacity[2] === 1 && sourceFadeOpacity[3] === 1 &&
-    flippedFadeOpacity[0] === 0 && flippedFadeOpacity[1] > 0 && flippedFadeOpacity[1] < 1 && flippedFadeOpacity[2] === 1,
-    JSON.stringify({ source: sourceFadeOpacity, flipped: flippedFadeOpacity }));
-  const fillAlpha = api.atlasRiverFillOpacities_([{}, {}, {}, {}],
-    [{ t: 0 }, { t: 0.25 }, { t: 0.5 }, { t: 0.75 }, { t: 1 }], 0, 10, true);
-  log("river span fills use the source opacity ramp; fade can be switched off",
-    fillAlpha[0] > 0 && fillAlpha[0] < fillAlpha[1] && fillAlpha[1] < 1 && fillAlpha[2] === 1 &&
-    api.atlasRiverFillOpacities_([{}], [{ t: 0 }, { t: 1 }], 0, 10, false)[0] === 1,
-    JSON.stringify(fillAlpha));
-
   const thinDraw = api.atlasLineDerived(straight, {
     segments: 8, tension: 0.5, roughness: 0, sourceRoughness: 0.4,
     sourceWidth: 0, mouthWidth: 10, seed: 5

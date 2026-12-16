@@ -109,18 +109,6 @@
       return null;
     }
 
-    // Opacity ramps smoothly from transparent at the thin tip to opaque
-    // at the half-width boundary. A flow flip moves the ramp to t=1.
-    function atlasRiverSourceOpacity_(progress, sourceWidth, mouthWidth, enabled) {
-      if (enabled === false) return 1;
-      var thin = atlasRiverThinSection_(sourceWidth, mouthWidth);
-      if (!thin || !(thin.fraction > 0)) return 1;
-      var t = Math.max(0, Math.min(1, Number(progress) || 0));
-      var local = thin.fromStart ? t : 1 - t;
-      var u = Math.max(0, Math.min(1, local / thin.fraction));
-      return u * u * (3 - 2 * u);
-    }
-
     // control points -> smoothed OPEN path (roads, rivers). The drawn
     // curve passes THROUGH every control point and is never closed -
     // same pure-derivation contract as the coastline: the stored
@@ -235,21 +223,14 @@
       var total = atlasPathLength(center, 1) || 1;
       var walked = 0;
       var widths = [];
-      var profile = [];
       for (var i = 0; i < n; i++) {
         if (i > 0) walked += atlasDistance(center[i - 1], center[i], 1);
         var t = walked / total;
         widths.push(w0 + (w1 - w0) * t);
-        profile.push({ x: center[i].x, y: center[i].y, t: t });
       }
       var sides = atlasRiverSides_(center, widths);
       // Same quad-union contract as the painter: never a balloon.
-      var rings = atlasRiverQuadRings_(sides.left, sides.right);
-      var fadeSourceWidth = opts.fadeSourceWidth != null ? Number(opts.fadeSourceWidth) : w0;
-      var fadeMouthWidth = opts.fadeMouthWidth != null ? Number(opts.fadeMouthWidth) : w1;
-      rings.atlasFillOpacities = atlasRiverFillOpacities_(rings, profile,
-        fadeSourceWidth, fadeMouthWidth, opts.sourceFade);
-      return rings;
+      return atlasRiverQuadRings_(sides.left, sides.right);
     }
 
     // Slice a river into paintable parts. The tail of the water
@@ -434,7 +415,7 @@
     function atlasRiverShape_(mapRecord, featureParams, featureStyle) {
       var master = (mapRecord && mapRecord.style_overrides && mapRecord.style_overrides.river) || {};
       var shape = Object.assign({}, featureParams || {});
-      ["segments", "tension", "roughness", "sourceRoughness", "sourceFade", "seed"].forEach(function (k) {
+      ["segments", "tension", "roughness", "sourceRoughness", "seed"].forEach(function (k) {
         if (master[k] != null) shape[k] = master[k];
       });
       var style = atlasRiverStyle_(mapRecord, featureStyle || null);
@@ -443,7 +424,6 @@
       shape.sourceWidth = isFinite(sourceWidth) && sourceWidth >= 0 ? sourceWidth : 0;
       shape.mouthWidth = isFinite(mouthWidth) && mouthWidth >= 0 ? mouthWidth : 4.5;
       if (shape.sourceRoughness == null) shape.sourceRoughness = Number(style.sourceRoughness) || 0;
-      if (shape.sourceFade == null) shape.sourceFade = style.sourceFade !== false;
       shape.closed = false;
       return shape;
     }
@@ -1235,24 +1215,10 @@
     // Paint each span as an independent polygon. A compound path's
     // nonzero winding can change at folds; separate shapes ensure one
     // span never cancels or cuts a distant span.
-    function atlasRiverFillOpacities_(rings, points, sourceWidth, mouthWidth, sourceFade) {
-      var pts = points || [];
-      return (rings || []).map(function (_, i) {
-        if (!pts.length) return 1;
-        var a = pts[Math.min(i, pts.length - 1)];
-        var b = pts[Math.min(i + 1, pts.length - 1)];
-        var ta = a.t != null ? Number(a.t) : (pts.length > 1 ? i / (pts.length - 1) : 1);
-        var tb = b.t != null ? Number(b.t) : (pts.length > 1 ? Math.min(i + 1, pts.length - 1) / (pts.length - 1) : 1);
-        return atlasRiverSourceOpacity_((ta + tb) / 2, sourceWidth, mouthWidth, sourceFade);
-      });
-    }
-
-    function atlasRiverFillRings_(group, rings, style, opacities) {
-      (rings || []).forEach(function (ring, index) {
+    function atlasRiverFillRings_(group, rings, style) {
+      (rings || []).forEach(function (ring) {
         if (!ring || ring.length < 3) return;
-        var polygonStyle = Object.assign({}, style || {});
-        if (opacities && opacities[index] != null) polygonStyle.fillOpacity = opacities[index];
-        L.polygon(ring.map(atlasToLeaflet), Object.assign(polygonStyle, {
+        L.polygon(ring.map(atlasToLeaflet), Object.assign({}, style || {}, {
           stroke: false,
           fillRule: "nonzero",
           interactive: false,
@@ -1526,7 +1492,6 @@
       var chord = bodySides.chord;
       var bodyLeft = bodySides.left;
       var bodyRight = bodySides.right;
-      var sourceFade = !(opts.shape && opts.shape.sourceFade === false);
 
       // 1. THE CUT: a pale bank band, wider near the source, fading
       //    to the water's own width at the mouth. It lives only under
@@ -1538,7 +1503,7 @@
           // The bank band hugs the water: around a hairline source it
           // is a hairline too (never a sand blob on the headwaters).
           var mouthW = Number(opts.mouthWidth) || 4.5;
-          return { x: p.x, y: p.y, width: p.width + bank * 2 * (1 - p.t) * (p.width / mouthW), t: p.t };
+          return { x: p.x, y: p.y, width: p.width + bank * 2 * (1 - p.t) * (p.width / mouthW) };
         });
         var bankSides = atlasRiverSides_(bankPts, bankPts.map(function (p) { return p.width; }));
         var bankLeft = chord ? atlasRiverCut_(bankSides.left, bankCount, jnL.at) : bankSides.left.slice(0, bankCount);
@@ -1547,7 +1512,7 @@
         atlasRiverFillRings_(group, bankRings, {
           fillColor: opts.bankColor || "#d5c9a4",
           fillOpacity: 1
-        }, atlasRiverFillOpacities_(bankRings, bankPts, opts.sourceWidth, opts.mouthWidth, sourceFade));
+        });
       }
 
       // 2. the opaque water body, up to the coast chord (or the fade
@@ -1559,7 +1524,7 @@
       atlasRiverFillRings_(group, bodyRings, {
         fillColor: opts.color || "#8fb9cc",
         fillOpacity: 1
-      }, atlasRiverFillOpacities_(bodyRings, pts, opts.sourceWidth, opts.mouthWidth, sourceFade));
+      });
 
       // 3. THE DISSOLVE: stacked slices with falling opacity - the
       //    water blends into the edge stroke's sea half and caps, the
@@ -1726,7 +1691,7 @@
         },
         river: {
           color: "#8fb9cc", edgeColor: "#4c7488",
-          sourceWidth: 0, mouthWidth: 4.5, edgeWidth: 0.7, sourceRoughness: 0, sourceFade: true,
+          sourceWidth: 0, mouthWidth: 4.5, edgeWidth: 0.7, sourceRoughness: 0,
           bankColor: "#d5c9a4", bankWidth: 1.2, mouthFade: 3
         },
         road: { color: "#d9b98a", casingColor: "#6b4a2f", weight: 6 },
@@ -1758,7 +1723,7 @@
         },
         river: {
           color: "#7fa9c2", edgeColor: "#3f6277",
-          sourceWidth: 0, mouthWidth: 5, edgeWidth: 0.8, sourceRoughness: 0, sourceFade: true,
+          sourceWidth: 0, mouthWidth: 5, edgeWidth: 0.8, sourceRoughness: 0,
           bankColor: "#efe4c1", bankWidth: 1.4, mouthFade: 3
         },
         road: { color: "#8a6a45", casingColor: "#5f4326", weight: 2, dashArray: "6 4" },
