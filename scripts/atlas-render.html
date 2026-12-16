@@ -1763,6 +1763,12 @@
       return "M " + (x - half) + " " + endY + " Q " + x + " " + (y + bend) + " " + (x + half) + " " + endY;
     }
 
+    function atlasLabelShadowOffset_(lightAngle, sizePx) {
+      var radians = (Number(lightAngle) || 0) * Math.PI / 180;
+      var size = Math.max(0, Number(sizePx) || 0);
+      return { dx: -Math.cos(radians) * size, dy: -Math.sin(radians) * size };
+    }
+
     function atlasStampLayer(map) {
       var pane = map.getPane("overlayPane");
       var svgRoot = pane.querySelector("svg");
@@ -1796,6 +1802,8 @@
           if (el.parentNode) el.parentNode.removeChild(el);
           var curvePath = el.__atlas && el.__atlas.curvePath;
           if (curvePath && curvePath.parentNode) curvePath.parentNode.removeChild(curvePath);
+          var shadowFilter = el.__atlas && el.__atlas.shadowFilter;
+          if (shadowFilter && shadowFilter.filter.parentNode) shadowFilter.filter.parentNode.removeChild(shadowFilter.filter);
         });
         elements = [];
       }
@@ -1820,8 +1828,19 @@
         var lp = map.latLngToLayerPoint(atlasToLeaflet(d.at));
         var fontSize = d.fontSize * ppu;
         el.setAttribute("font-size", fontSize);
-        el.setAttribute("stroke-width", fontSize * d.strokeSize);
+        if (d.strokeMode === "off") {
+          el.setAttribute("stroke-width", 0);
+        } else {
+          el.setAttribute("stroke-width", fontSize * d.strokeSize);
+        }
         d.curvePath.setAttribute("d", atlasLabelCurvePath_(lp, d.textWidth * ppu, d.curvature));
+        if (d.shadowFilter) {
+          d.shadowFilter.blur.setAttribute("stdDeviation", fontSize * d.shadow.blur);
+          var offset = atlasLabelShadowOffset_(d.shadow.angle, fontSize * d.shadow.size);
+          d.shadowFilter.offset.setAttribute("dx", offset.dx);
+          d.shadowFilter.offset.setAttribute("dy", offset.dy);
+          d.shadowFilter.flood.setAttribute("flood-opacity", d.shadow.opacity);
+        }
         if (d.rotate) el.setAttribute("transform", "rotate(" + d.rotate + " " + lp.x + " " + lp.y + ")");
         else el.removeAttribute("transform");
       }
@@ -1856,20 +1875,70 @@
         var style = ATLAS_LABEL_STYLES[l.size] || ATLAS_LABEL_STYLES.place;
         var fontSize = Number(l.fontSize);
         var strokeSize = Number(l.strokeSize);
+        var letterSpacing = Number(l.letterSpacing);
+        var strokeMode = l.strokeMode || (l.strokeColor ? "custom" : "preset");
         if (!(fontSize > 0) || !isFinite(fontSize)) fontSize = style.fontSize;
         if (!isFinite(strokeSize) || strokeSize < 0) strokeSize = 0.18;
         strokeSize = Math.min(1, strokeSize);
+        if (!isFinite(letterSpacing)) letterSpacing = Number(style.letterSpacing) || 0;
+        var shadowData = l.shadow && typeof l.shadow === "object" ? l.shadow : {};
+        var shadow = shadowData.enabled === true ? {
+          blur: isFinite(Number(shadowData.blur)) ? Math.max(0, Math.min(0.5, Number(shadowData.blur))) : 0.1,
+          size: isFinite(Number(shadowData.size)) ? Math.max(0, Math.min(1, Number(shadowData.size))) : 0.15,
+          opacity: isFinite(Number(shadowData.opacity)) ? Math.max(0, Math.min(1, Number(shadowData.opacity))) : 0.35,
+          angle: isFinite(Number(shadowData.angle)) ? Math.max(0, Math.min(360, Number(shadowData.angle))) : 315
+        } : null;
         var el = document.createElementNS("http://www.w3.org/2000/svg", "text");
-        var pathId = "atlas-label-path-" + (++ATLAS_LABEL_PATH_SEQ);
+        var labelId = ++ATLAS_LABEL_PATH_SEQ;
+        var pathId = "atlas-label-path-" + labelId;
         var curvePath = document.createElementNS("http://www.w3.org/2000/svg", "path");
         curvePath.setAttribute("id", pathId);
         labelDefs.appendChild(curvePath);
+        var shadowFilter = null;
+        if (shadow) {
+          var filter = document.createElementNS("http://www.w3.org/2000/svg", "filter");
+          filter.setAttribute("id", "atlas-label-shadow-" + labelId);
+          filter.setAttribute("x", "-1000%");
+          filter.setAttribute("y", "-500%");
+          filter.setAttribute("width", "2100%");
+          filter.setAttribute("height", "1100%");
+          var blurEl = document.createElementNS("http://www.w3.org/2000/svg", "feGaussianBlur");
+          blurEl.setAttribute("in", "SourceAlpha");
+          blurEl.setAttribute("stdDeviation", 0);
+          blurEl.setAttribute("result", "label-shadow-blur");
+          var offsetEl = document.createElementNS("http://www.w3.org/2000/svg", "feOffset");
+          offsetEl.setAttribute("in", "label-shadow-blur");
+          offsetEl.setAttribute("result", "label-shadow-offset");
+          var floodEl = document.createElementNS("http://www.w3.org/2000/svg", "feFlood");
+          floodEl.setAttribute("flood-color", "#000000");
+          floodEl.setAttribute("flood-opacity", shadow.opacity);
+          floodEl.setAttribute("result", "label-shadow-color");
+          var compositeEl = document.createElementNS("http://www.w3.org/2000/svg", "feComposite");
+          compositeEl.setAttribute("in", "label-shadow-color");
+          compositeEl.setAttribute("in2", "label-shadow-offset");
+          compositeEl.setAttribute("operator", "in");
+          compositeEl.setAttribute("result", "label-shadow");
+          var mergeEl = document.createElementNS("http://www.w3.org/2000/svg", "feMerge");
+          var shadowNode = document.createElementNS("http://www.w3.org/2000/svg", "feMergeNode");
+          shadowNode.setAttribute("in", "label-shadow");
+          var sourceNode = document.createElementNS("http://www.w3.org/2000/svg", "feMergeNode");
+          sourceNode.setAttribute("in", "SourceGraphic");
+          mergeEl.appendChild(shadowNode);
+          mergeEl.appendChild(sourceNode);
+          filter.appendChild(blurEl);
+          filter.appendChild(offsetEl);
+          filter.appendChild(floodEl);
+          filter.appendChild(compositeEl);
+          filter.appendChild(mergeEl);
+          labelDefs.appendChild(filter);
+          shadowFilter = { filter: filter, blur: blurEl, offset: offsetEl, flood: floodEl };
+        }
         var text = String(l.text || "");
         el.setAttribute("font-size", fontSize * ppu);
         el.setAttribute("font-family", ATLAS_LABEL_FONTS[l.font] || style.family);
         if (style.weight) el.setAttribute("font-weight", style.weight);
         if (style.italic) el.setAttribute("font-style", "italic");
-        if (style.letterSpacing) el.style.letterSpacing = style.letterSpacing + "em";
+        if (letterSpacing) el.style.letterSpacing = letterSpacing + "em";
         if (style.caps) el.style.fontVariant = "small-caps";
         el.textContent = text;
         labelRoot.appendChild(el);
@@ -1885,14 +1954,20 @@
           textWidth: measuredWidth / (ppu || 1),
           curvature: Number(l.curvature) || 0,
           strokeSize: strokeSize,
+          strokeMode: strokeMode,
           curvePath: curvePath
         };
+        el.__atlas.letterSpacing = letterSpacing;
+        el.__atlas.shadow = shadow;
+        el.__atlas.shadowFilter = shadowFilter;
         el.textContent = "";
         el.setAttribute("dominant-baseline", "central");
         if (l.color) el.setAttribute("fill", l.color);
         // Halo via stroke behind the fill: the painted-map equivalent
         // of a text outline (spec 7.5 labels carry outline styling).
-        el.setAttribute("stroke", l.strokeColor || style.halo || "rgba(255,255,255,0.8)");
+        if (strokeMode === "off") el.setAttribute("stroke", "none");
+        else if (strokeMode === "custom") el.setAttribute("stroke", l.strokeColor || style.halo || "rgba(255,255,255,0.8)");
+        else el.setAttribute("stroke", style.halo || "rgba(255,255,255,0.8)");
         el.setAttribute("paint-order", "stroke");
         el.setAttribute("stroke-linejoin", "round");
         el.style.pointerEvents = "none";
@@ -1903,13 +1978,15 @@
         textPath.setAttribute("text-anchor", "middle");
         textPath.textContent = text;
         el.appendChild(textPath);
+        if (shadowFilter) el.setAttribute("filter", "url(#" + shadowFilter.filter.id + ")");
         elements.push(el);
         placeLabel_(el);
       }
 
       // opts: { stamps: [{assetId, at, scale, rotation}],
-      //         labels: [{at, text, size, font, fontSize, color,
-      //                   strokeColor, strokeSize, curvature, rotate}],
+      //         labels: [{at, text, size, font, fontSize, letterSpacing,
+      //                   color, strokeColor, strokeMode, strokeSize,
+      //                   curvature, shadow, rotate}],
       //         filter (e.g. the parchment asset tint),
       //         opacity (layer opacity multiplier) }
       function render(opts) {

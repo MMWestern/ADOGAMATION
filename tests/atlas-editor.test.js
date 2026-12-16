@@ -536,16 +536,28 @@ function sourcePins() {
     /id="atlasFeatureLabelSize"/.test(workspaceSrc) &&
     /id="atlasFeatureLabelFont"/.test(workspaceSrc) &&
     /id="atlasFeatureLabelFontSize"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelLetterSpacing"/.test(workspaceSrc) &&
     /id="atlasFeatureLabelRotation"/.test(workspaceSrc) &&
     /id="atlasFeatureLabelStrokeSize"/.test(workspaceSrc) &&
     /id="atlasFeatureLabelCurvature"/.test(workspaceSrc) &&
     /id="atlasFeatureLabelColor"/.test(workspaceSrc) &&
     /id="atlasFeatureLabelColorMode"/.test(workspaceSrc) &&
     /id="atlasFeatureLabelStrokeColor"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelStrokeColorMode"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelStrokeMode"/.test(workspaceSrc) &&
+    /option value="off">Off<\/option>/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelShadowEnabled"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelShadowBlur"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelShadowSize"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelShadowOpacity"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelShadowAngle"/.test(workspaceSrc) &&
     /label\.text = labelText;[\s\S]*?label\.font = labelFontEl\.value[\s\S]*?label\.fontSize = isFinite\(fontSize\)[\s\S]*?label\.strokeSize = isFinite\(width\)[\s\S]*?label\.curvature = isFinite\(curve\)/.test(workspaceSrc) &&
+    /label\.strokeMode = "off"/.test(workspaceSrc) &&
+    /label\.shadow = \{[\s\S]*?enabled: shadowEnabled,[\s\S]*?blur:[\s\S]*?size:[\s\S]*?opacity:[\s\S]*?angle:/.test(workspaceSrc) &&
     /font: \(f\.label && f\.label\.font\)/.test(canvasSrc) &&
+    /letterSpacing: f\.label && f\.label\.letterSpacing/.test(canvasSrc) &&
+    /strokeMode: f\.label && f\.label\.strokeMode/.test(canvasSrc) &&
     /strokeColor: f\.label && f\.label\.strokeColor/.test(canvasSrc) &&
+    /shadow: f\.label && f\.label\.shadow/.test(canvasSrc) &&
     /curvature: f\.label && f\.label\.curvature/.test(canvasSrc) &&
     /label: draft\.label \|\| null/.test(editorSrc));
 

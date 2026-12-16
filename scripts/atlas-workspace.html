@@ -36,6 +36,17 @@
       return category === "water" || category === "land" || category === "overlay";
     }
 
+    function atlasLabelColorPickerValue_(value, fallback) {
+      var color = String(value || "").trim();
+      if (/^#[0-9a-f]{6}$/i.test(color)) return color;
+      var rgb = color.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i);
+      if (!rgb) return fallback || "#ffffff";
+      return "#" + [rgb[1], rgb[2], rgb[3]].map(function (part) {
+        var hex = Math.max(0, Math.min(255, Number(part))).toString(16);
+        return hex.length < 2 ? "0" + hex : hex;
+      }).join("");
+    }
+
     function atlasFeatureCategoryIsVisible_(featureType) {
       var category = atlasFeatureCategoryForType_(featureType);
       return atlasFeatureCategoryIdIsVisible_(category);
@@ -1290,10 +1301,13 @@
         '</div>' +
         '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Font size (map units)</span><input id="atlasFeatureLabelFontSize" type="number" min="1" max="100" step="1" /></label>' +
-        '<label class="atlas-form-field"><span>Rotation (degrees)</span><input id="atlasFeatureLabelRotation" type="number" min="-360" max="360" step="5" /></label>' +
+        '<label class="atlas-form-field"><span>Letter spacing (em)</span><input id="atlasFeatureLabelLetterSpacing" type="number" min="-0.5" max="2" step="0.01" /></label>' +
         '</div>' +
         '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Stroke width (x font size)</span><input id="atlasFeatureLabelStrokeSize" type="number" min="0" max="1" step="0.01" /></label>' +
+        '<label class="atlas-form-field"><span>Rotation (degrees)</span><input id="atlasFeatureLabelRotation" type="number" min="-360" max="360" step="5" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Curvature (negative bends down)</span><input id="atlasFeatureLabelCurvature" type="range" min="-100" max="100" step="5" /></label>' +
         '</div>' +
         '<div class="tiny muted" id="atlasFeatureLabelCurvatureValue"></div>' +
@@ -1303,10 +1317,22 @@
         '<label class="atlas-form-field"><span>Text colour</span><input id="atlasFeatureLabelColor" type="color" /></label>' +
         '</div>' +
         '<div class="atlas-form-row">' +
-        '<label class="atlas-form-field"><span>Stroke colour source</span><select id="atlasFeatureLabelStrokeColorMode">' +
-        '<option value="preset">Map style</option><option value="custom">Custom</option></select></label>' +
+        '<label class="atlas-form-field"><span>Stroke mode</span><select id="atlasFeatureLabelStrokeMode">' +
+        '<option value="preset">Map style</option><option value="custom">Custom colour</option><option value="off">Off</option></select></label>' +
         '<label class="atlas-form-field"><span>Stroke colour</span><input id="atlasFeatureLabelStrokeColor" type="color" /></label>' +
         '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Shadow</span><select id="atlasFeatureLabelShadowEnabled"><option value="off">Off</option><option value="on">On</option></select></label>' +
+        '<label class="atlas-form-field"><span>Blur (x font size)</span><input id="atlasFeatureLabelShadowBlur" type="number" min="0" max="0.5" step="0.01" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Shadow size (x font size)</span><input id="atlasFeatureLabelShadowSize" type="number" min="0" max="1" step="0.01" /></label>' +
+        '<label class="atlas-form-field"><span>Shadow opacity</span><input id="atlasFeatureLabelShadowOpacity" type="range" min="0" max="100" step="5" /></label>' +
+        '</div>' +
+        '<div class="tiny muted" id="atlasFeatureLabelShadowOpacityValue"></div>' +
+        '<label class="atlas-form-field"><span>Light direction (degrees)</span><input id="atlasFeatureLabelShadowAngle" type="range" min="0" max="360" step="5" /></label>' +
+        '<div class="tiny muted" id="atlasFeatureLabelShadowAngleValue"></div>' +
+        '<div class="tiny muted">Light direction is clockwise from the right; the shadow falls opposite.</div>' +
         '</div>' +
         '<div id="atlasFeatureBrushRow">' +
         '<div class="tiny muted" id="atlasFeatureBrushAsset"></div>' +
@@ -1341,6 +1367,7 @@
       var labelSizeEl = host.querySelector("#atlasFeatureLabelSize");
       var labelFontEl = host.querySelector("#atlasFeatureLabelFont");
       var labelFontSizeEl = host.querySelector("#atlasFeatureLabelFontSize");
+      var labelLetterSpacingEl = host.querySelector("#atlasFeatureLabelLetterSpacing");
       var labelRotationEl = host.querySelector("#atlasFeatureLabelRotation");
       var labelStrokeSizeEl = host.querySelector("#atlasFeatureLabelStrokeSize");
       var labelCurvatureEl = host.querySelector("#atlasFeatureLabelCurvature");
@@ -1348,7 +1375,14 @@
       var labelColorEl = host.querySelector("#atlasFeatureLabelColor");
       var labelColorModeEl = host.querySelector("#atlasFeatureLabelColorMode");
       var labelStrokeColorEl = host.querySelector("#atlasFeatureLabelStrokeColor");
-      var labelStrokeColorModeEl = host.querySelector("#atlasFeatureLabelStrokeColorMode");
+      var labelStrokeModeEl = host.querySelector("#atlasFeatureLabelStrokeMode");
+      var labelShadowEnabledEl = host.querySelector("#atlasFeatureLabelShadowEnabled");
+      var labelShadowBlurEl = host.querySelector("#atlasFeatureLabelShadowBlur");
+      var labelShadowSizeEl = host.querySelector("#atlasFeatureLabelShadowSize");
+      var labelShadowOpacityEl = host.querySelector("#atlasFeatureLabelShadowOpacity");
+      var labelShadowOpacityValueEl = host.querySelector("#atlasFeatureLabelShadowOpacityValue");
+      var labelShadowAngleEl = host.querySelector("#atlasFeatureLabelShadowAngle");
+      var labelShadowAngleValueEl = host.querySelector("#atlasFeatureLabelShadowAngleValue");
       var brushRow = host.querySelector("#atlasFeatureBrushRow");
       var riverRow = host.querySelector("#atlasFeatureRiverRow");
       var riverFlipRow = host.querySelector("#atlasRiverFlipRow");
@@ -1357,13 +1391,28 @@
       var layerEl = host.querySelector("#atlasFeatureLayer");
       var hasLabelFontSizeOverride = false;
       var labelFontSizeChanged = false;
+      var hasLabelLetterSpacingOverride = false;
+      var labelLetterSpacingChanged = false;
       var labelTextColorChanged = false;
       var labelStrokeColorChanged = false;
+      var labelStrokeColorUsePreset = true;
+      var hasLabelShadowData = false;
+      var labelShadowSettingsChanged = false;
       function updateLabelCurvatureReadout_() {
         var value = Number(labelCurvatureEl.value) || 0;
         labelCurvatureValueEl.textContent = value === 0
           ? "Straight baseline"
           : ((value > 0 ? "Bends up " : "Bends down ") + Math.abs(value) + "% of text width");
+      }
+      function updateLabelShadowReadouts_() {
+        labelShadowOpacityValueEl.textContent = String(Number(labelShadowOpacityEl.value) || 0) + "%";
+        labelShadowAngleValueEl.textContent = String(Number(labelShadowAngleEl.value) || 0) + "° clockwise from right";
+      }
+      function setLabelShadowControlsDisabled_() {
+        var disabled = labelShadowEnabledEl.value !== "on";
+        [labelShadowBlurEl, labelShadowSizeEl, labelShadowOpacityEl, labelShadowAngleEl].forEach(function (field) {
+          field.disabled = disabled;
+        });
       }
       nameLabelEl.textContent = isLabel ? "Text on map" : "Name";
       nameEl.value = String((isLabel && labelData.text) || f.name || "");
@@ -1393,6 +1442,11 @@
         var storedFontSize = Number(labelData.fontSize);
         hasLabelFontSizeOverride = labelData.fontSize != null && isFinite(storedFontSize) && storedFontSize > 0;
         labelFontSizeEl.value = String(hasLabelFontSizeOverride ? storedFontSize : presetLabelStyle.fontSize);
+        var storedLetterSpacing = Number(labelData.letterSpacing);
+        hasLabelLetterSpacingOverride = labelData.letterSpacing != null && isFinite(storedLetterSpacing);
+        labelLetterSpacingEl.value = String(hasLabelLetterSpacingOverride
+          ? storedLetterSpacing
+          : (Number(presetLabelStyle.letterSpacing) || 0));
         var labelRotation = Number(labelData.rotate);
         labelRotationEl.value = String(isFinite(labelRotation) ? labelRotation : 0);
         var strokeSize = Number(labelData.strokeSize);
@@ -1407,10 +1461,23 @@
         labelColorEl.value = storedColorIsHex ? storedColor : "#334455";
         labelColorEl.disabled = !storedColor;
         var storedStrokeColor = String(labelData.strokeColor || "");
-        var storedStrokeColorIsHex = /^#[0-9a-f]{6}$/i.test(storedStrokeColor);
-        labelStrokeColorModeEl.value = storedStrokeColor ? "custom" : "preset";
-        labelStrokeColorEl.value = storedStrokeColorIsHex ? storedStrokeColor : "#ffffff";
-        labelStrokeColorEl.disabled = !storedStrokeColor;
+        var storedStrokeMode = String(labelData.strokeMode || (storedStrokeColor ? "custom" : "preset"));
+        labelStrokeModeEl.value = ["preset", "custom", "off"].indexOf(storedStrokeMode) >= 0 ? storedStrokeMode : "preset";
+        labelStrokeColorUsePreset = labelStrokeModeEl.value === "preset";
+        labelStrokeColorEl.value = atlasLabelColorPickerValue_(storedStrokeColor || presetLabelStyle.halo, "#ffffff");
+        var shadow = labelData.shadow && typeof labelData.shadow === "object" ? labelData.shadow : {};
+        hasLabelShadowData = !!(labelData.shadow && typeof labelData.shadow === "object");
+        labelShadowEnabledEl.value = shadow.enabled === true ? "on" : "off";
+        var shadowBlur = Number(shadow.blur);
+        var shadowSize = Number(shadow.size);
+        var shadowOpacity = Number(shadow.opacity);
+        var shadowAngle = Number(shadow.angle);
+        labelShadowBlurEl.value = String(isFinite(shadowBlur) && shadowBlur >= 0 ? Math.min(shadowBlur, 0.5) : 0.1);
+        labelShadowSizeEl.value = String(isFinite(shadowSize) && shadowSize >= 0 ? Math.min(shadowSize, 1) : 0.15);
+        labelShadowOpacityEl.value = String(isFinite(shadowOpacity) ? Math.round(Math.max(0, Math.min(1, shadowOpacity)) * 100) : 35);
+        labelShadowAngleEl.value = String(isFinite(shadowAngle) ? Math.max(0, Math.min(360, shadowAngle)) : 315);
+        updateLabelShadowReadouts_();
+        setLabelShadowControlsDisabled_();
       }
       var isRiver = f.feature_type === "river";
       var baseRiver = typeof atlasRiverStyle_ === "function"
@@ -1511,6 +1578,12 @@
             var fontSize = Number(labelFontSizeEl.value);
             label.fontSize = isFinite(fontSize) && fontSize > 0 ? Math.min(fontSize, 100) : 13;
           } else delete label.fontSize;
+          if (labelLetterSpacingChanged || hasLabelLetterSpacingOverride) {
+            var letterSpacing = Number(labelLetterSpacingEl.value);
+            label.letterSpacing = isFinite(letterSpacing)
+              ? Math.max(-0.5, Math.min(2, letterSpacing))
+              : (Number(presetLabelStyle.letterSpacing) || 0);
+          } else delete label.letterSpacing;
           var rotation = Number(labelRotationEl.value);
           label.rotate = isFinite(rotation) ? rotation : 0;
           var width = Number(labelStrokeSizeEl.value);
@@ -1519,8 +1592,29 @@
           label.curvature = isFinite(curve) ? Math.max(-100, Math.min(100, curve)) : 0;
           if (labelColorModeEl.value === "preset") delete label.color;
           else if (labelTextColorChanged || !label.color) label.color = labelColorEl.value;
-          if (labelStrokeColorModeEl.value === "preset") delete label.strokeColor;
-          else if (labelStrokeColorChanged || !label.strokeColor) label.strokeColor = labelStrokeColorEl.value;
+          if (labelStrokeModeEl.value === "preset") {
+            delete label.strokeMode;
+            delete label.strokeColor;
+          } else if (labelStrokeModeEl.value === "off") {
+            label.strokeMode = "off";
+          } else {
+            label.strokeMode = "custom";
+            if (labelStrokeColorChanged || !label.strokeColor) label.strokeColor = labelStrokeColorEl.value;
+          }
+          var shadowEnabled = labelShadowEnabledEl.value === "on";
+          var shadowBlur = Number(labelShadowBlurEl.value);
+          var shadowSize = Number(labelShadowSizeEl.value);
+          var shadowOpacity = Number(labelShadowOpacityEl.value) / 100;
+          var shadowAngle = Number(labelShadowAngleEl.value);
+          if (shadowEnabled || hasLabelShadowData || labelShadowSettingsChanged) {
+            label.shadow = {
+              enabled: shadowEnabled,
+              blur: isFinite(shadowBlur) ? Math.max(0, Math.min(0.5, shadowBlur)) : 0.1,
+              size: isFinite(shadowSize) ? Math.max(0, Math.min(1, shadowSize)) : 0.15,
+              opacity: isFinite(shadowOpacity) ? Math.max(0, Math.min(1, shadowOpacity)) : 0.35,
+              angle: isFinite(shadowAngle) ? Math.max(0, Math.min(360, shadowAngle)) : 315
+            };
+          } else delete label.shadow;
           f.label = label;
         }
         f.layer_id = layerEl.value ? Number(layerEl.value) : null;
@@ -1565,11 +1659,18 @@
         elm.addEventListener("change", saveFeatureFields);
       });
       function refreshLabelSizeDefault_() {
-        if (hasLabelFontSizeOverride || labelFontSizeChanged) return;
         var preset = typeof ATLAS_LABEL_STYLES !== "undefined"
           ? (ATLAS_LABEL_STYLES[labelSizeEl.value] || ATLAS_LABEL_STYLES.place)
           : { fontSize: 13 };
-        labelFontSizeEl.value = String(preset.fontSize);
+        if (!hasLabelFontSizeOverride && !labelFontSizeChanged) {
+          labelFontSizeEl.value = String(preset.fontSize);
+        }
+        if (!hasLabelLetterSpacingOverride && !labelLetterSpacingChanged) {
+          labelLetterSpacingEl.value = String(Number(preset.letterSpacing) || 0);
+        }
+        if (labelStrokeColorUsePreset) {
+          labelStrokeColorEl.value = atlasLabelColorPickerValue_(preset.halo, "#ffffff");
+        }
       }
       labelSizeEl.addEventListener("input", function () {
         refreshLabelSizeDefault_();
@@ -1587,6 +1688,14 @@
         labelFontSizeChanged = true;
         saveFeatureFields();
       });
+      labelLetterSpacingEl.addEventListener("input", function () {
+        labelLetterSpacingChanged = true;
+        liveFeatureEdit_();
+      });
+      labelLetterSpacingEl.addEventListener("change", function () {
+        labelLetterSpacingChanged = true;
+        saveFeatureFields();
+      });
       labelCurvatureEl.addEventListener("input", updateLabelCurvatureReadout_);
       labelColorEl.addEventListener("input", function () {
         labelTextColorChanged = true;
@@ -1602,17 +1711,38 @@
         saveFeatureFields();
       });
       labelStrokeColorEl.addEventListener("input", function () {
+        labelStrokeModeEl.value = "custom";
+        labelStrokeColorUsePreset = false;
         labelStrokeColorChanged = true;
         liveFeatureEdit_();
       });
       labelStrokeColorEl.addEventListener("change", function () {
+        labelStrokeModeEl.value = "custom";
+        labelStrokeColorUsePreset = false;
         labelStrokeColorChanged = true;
         saveFeatureFields();
       });
-      labelStrokeColorModeEl.addEventListener("change", function () {
-        labelStrokeColorChanged = true;
-        labelStrokeColorEl.disabled = labelStrokeColorModeEl.value !== "custom";
+      labelStrokeModeEl.addEventListener("change", function () {
+        labelStrokeColorUsePreset = labelStrokeModeEl.value === "preset";
+        if (labelStrokeColorUsePreset) refreshLabelSizeDefault_();
         saveFeatureFields();
+      });
+      labelShadowEnabledEl.addEventListener("change", function () {
+        labelShadowSettingsChanged = true;
+        setLabelShadowControlsDisabled_();
+        saveFeatureFields();
+      });
+      [labelShadowBlurEl, labelShadowSizeEl, labelShadowOpacityEl, labelShadowAngleEl].forEach(function (field) {
+        field.addEventListener("input", function () {
+          labelShadowSettingsChanged = true;
+          updateLabelShadowReadouts_();
+          liveFeatureEdit_();
+        });
+        field.addEventListener("change", function () {
+          labelShadowSettingsChanged = true;
+          updateLabelShadowReadouts_();
+          saveFeatureFields();
+        });
       });
       if (isRiver) {
         // Flip which end is the mouth: pure style (the drawn

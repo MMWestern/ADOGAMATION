@@ -41,6 +41,7 @@ const api = new Function(
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
   " atlasLabelCurvePath_," +
+  " atlasLabelShadowOffset_," +
   " atlasRegisterUserAssets_, atlasAssetById_, atlasAssetSrc_," +
   " ATLAS_ASSETS, ATLAS_TEXTURE_DEFS, ATLAS_STYLE_PRESETS, ATLAS_ASSET_PACKS," +
   " atlasAssetPackId, atlasAssetPackSummary, atlasSmoothPath, atlasRoughenPath };"
@@ -1085,6 +1086,8 @@ log("painted labels scale in map units with stroke halos (spec 7.5)",
   /paint-order/.test(renderSrc) &&
   /fontSize: fontSize/.test(renderSrc) &&
   /var fontSize = d\.fontSize \* ppu/.test(renderSrc) &&
+  /d\.strokeMode === "off"/.test(renderSrc) &&
+  /el\.setAttribute\("stroke-width", 0\)/.test(renderSrc) &&
   /el\.setAttribute\("stroke-width", fontSize \* d\.strokeSize\)/.test(renderSrc));
 
 log("curved labels center on their anchor and bend in either direction",
@@ -1096,9 +1099,20 @@ log("curved labels center on their anchor and bend in either direction",
 log("label text paths render with selectable font families and custom outline colours",
   /ATLAS_LABEL_FONTS/.test(renderSrc) &&
   /font-family", ATLAS_LABEL_FONTS\[l\.font\] \|\| style\.family/.test(renderSrc) &&
-  /el\.setAttribute\("stroke", l\.strokeColor \|\| style\.halo/.test(renderSrc) &&
+  /strokeMode === "off"\) el\.setAttribute\("stroke", "none"\)/.test(renderSrc) &&
+  /strokeMode === "custom"\) el\.setAttribute\("stroke", l\.strokeColor/.test(renderSrc) &&
   /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "textPath"\)/.test(renderSrc) &&
   /textPath\.setAttribute\("startOffset", "50%"\)/.test(renderSrc));
+
+log("label shadows scale with text and follow the adjustable light angle",
+  /function atlasLabelShadowOffset_\(lightAngle, sizePx\)/.test(renderSrc) &&
+  /feGaussianBlur/.test(renderSrc) && /feOffset/.test(renderSrc) &&
+  /flood-opacity/.test(renderSrc) && /feMerge/.test(renderSrc) &&
+  /d\.shadowFilter\.blur\.setAttribute\("stdDeviation", fontSize \* d\.shadow\.blur\)/.test(renderSrc) &&
+  Math.abs(api.atlasLabelShadowOffset_(0, 10).dx + 10) < 1e-8 &&
+  Math.abs(api.atlasLabelShadowOffset_(0, 10).dy) < 1e-8 &&
+  Math.abs(api.atlasLabelShadowOffset_(90, 10).dx) < 1e-8 &&
+  Math.abs(api.atlasLabelShadowOffset_(90, 10).dy + 10) < 1e-8);
 
 log("the paint layer keeps sizes exact after zoom animations",
   /map\.on\("zoomend viewreset atlasreproject"/.test(renderSrc));
