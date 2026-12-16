@@ -434,8 +434,6 @@
       renderAtlasMapList();
       atlasRenderFeatureCategoryList_();
       atlasRefreshCategoryTools_();
-      if (atlasWorkspace.activeFeatureCategory === "symbols" && atlasWorkspace.leftSelectionMode === "types" &&
-          atlasFeatureCategoryIdIsVisible_("symbols") && atlasWorkspace.activeMap) renderAtlasAssetSection_();
       renderAtlasLayerList();
       renderAtlasInspector();
     }
@@ -532,9 +530,6 @@
       if (el.atlasCategoryToolTitle) el.atlasCategoryToolTitle.textContent = isProject ? "Project settings" : group.label + " tools";
       if (el.atlasActiveCategoryTitle) el.atlasActiveCategoryTitle.textContent = isProject ? "Project" : group.label;
       if (el.atlasProjectToolsMessage) el.atlasProjectToolsMessage.hidden = !isProject;
-      if (el.atlasSymbolLibrary) {
-        el.atlasSymbolLibrary.hidden = isProject || group.id !== "symbols" || !visible || !atlasWorkspace.activeMap;
-      }
       var buttons = {
         select: el.atlasToolSelect,
         landmass: el.atlasToolLandmass,
@@ -578,9 +573,6 @@
       }
       atlasRenderFeatureCategoryList_();
       atlasRefreshCategoryTools_();
-      if (id === "symbols" && atlasWorkspace.activeMap && atlasFeatureCategoryIdIsVisible_("symbols")) {
-        renderAtlasAssetSection_();
-      }
       if (typeof atlasRefreshToolButtons_ === "function") atlasRefreshToolButtons_();
       if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
       renderAtlasInspector();
@@ -626,9 +618,6 @@
       }
       atlasRenderFeatureCategoryList_();
       atlasRefreshCategoryTools_();
-      if (id === "symbols" && atlasWorkspace.categoryVisibility[id] && atlasWorkspace.activeMap) {
-        renderAtlasAssetSection_();
-      }
       if (atlasCanvas.map) atlasPaintFeatures_(atlasWorkspace.features);
       if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
       renderAtlasInspector();
@@ -779,6 +768,12 @@
 
     function renderAtlasInspector() {
       if (!el.atlasInspectorBody) return;
+      renderAtlasInspectorContent_();
+      atlasRenderSymbolLibrary_();
+    }
+
+    function renderAtlasInspectorContent_() {
+      if (!el.atlasInspectorBody) return;
       if (atlasWorkspace.creating) {
         if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Map properties";
         renderAtlasMapForm_(null, true);
@@ -834,6 +829,27 @@
       if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = (group ? group.label : "Feature") + " properties";
       el.atlasInspectorBody.innerHTML = '<div class="atlas-empty-state"><div class="atlas-empty-title">Nothing selected</div>' +
         '<div class="tiny muted">Select or create a ' + (group ? group.label.toLowerCase() : "feature") + ' item to see its properties. Map settings are in Project.</div></div>';
+    }
+
+    function atlasRenderSymbolLibrary_() {
+      var body = el.atlasInspectorBody;
+      if (!body) return;
+      var shouldShow = !!atlasWorkspace.activeMap && !atlasWorkspace.creating &&
+        atlasWorkspace.leftSelectionMode !== "project" &&
+        atlasWorkspace.activeFeatureCategory === "symbols" &&
+        atlasFeatureCategoryIdIsVisible_("symbols");
+      var host = body.querySelector("#atlasSymbolLibrary");
+      if (!shouldShow) {
+        if (host) host.parentNode.removeChild(host);
+        return;
+      }
+      if (!host) {
+        host = document.createElement("div");
+        host.id = "atlasSymbolLibrary";
+        host.className = "atlas-symbol-library";
+        body.appendChild(host);
+      }
+      renderAtlasAssetSection_();
     }
 
     // The map settings form (create + edit share it). Static structure
@@ -1475,7 +1491,7 @@
     // file, reused across every placement - spec 6.5).
 
     function renderAtlasAssetSection_() {
-      var host = el.atlasSymbolLibrary;
+      var host = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasSymbolLibrary");
       if (!host) return;
       var assets = atlasWorkspace.assets || [];
       var categories = [];
