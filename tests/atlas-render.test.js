@@ -33,7 +33,7 @@ const api = new Function(
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
   "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_, atlasRiverQuadRings_, atlasRiverFillRings_," +
   " atlasRiverPolygonCalls_: function () { return __riverPolygonCalls; }," +
-  " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
+  " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasRiverSides_, atlasDistance, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
   " atlasRiverCut_, atlasRiverFadeQuads_, atlasDefoldPolyline_," +
   " atlasRiverNearestIntersection_, atlasRiverGapRuns_, atlasRiverBodySides_, atlasRiverCutSidesAt_," +
@@ -254,9 +254,9 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
 
   const conf = api.atlasRiverParts_(src, { segments: 8, tension: 0.5 },
     { sourceWidth: 2, mouthWidth: 8, mouthExtension: 6, mouthKind: "river", mouthFadeLead: 4 });
-  log("a confluence's ink stops at the fade start (no stubs across the other river)",
-    conf.points[conf.inkEnd].x < 100 &&
-    conf.points[conf.points.length - 1].x > 100);
+  log("a confluence keeps original path samples; the junction renderer owns the bank cut",
+    conf.bodyCount === conf.points.length && conf.points.length === api.atlasLineDerived(src, { segments: 8, tension: 0.5 }).length &&
+    conf.bankCount < conf.bodyCount && conf.inkEnd === conf.bankCount - 1);
 
   const inland = api.atlasRiverParts_(src, { segments: 8, tension: 0.5 },
     { sourceWidth: 2, mouthWidth: 8, mouthExtension: 0 });
@@ -658,7 +658,7 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     left: [{ x: 0, y: 1 }, { x: 1, y: 1 }, { x: 2, y: 1 }, { x: 3, y: 1 }, { x: 4, y: 1 }],
     right: [{ x: 0, y: -1 }, { x: 1, y: -1 }, { x: 2, y: -1 }, { x: 3, y: -1 }, { x: 4, y: -1 }]
   };
-  const testParts = { points: [{}, {}, {}, {}, {}], bodyCount: 3 };
+  const testParts = { points: [{}, {}, {}, {}, {}], bodyCount: 5, bankCount: 3 };
   const confluenceBody = api.atlasRiverBodySides_(testSides, testParts, {
     mouthKind: "river", mouthExtension: 6,
     centerJunction: { a: 3, t: 0.5, probe: 6 },
@@ -689,10 +689,41 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   };
   const overrunMouth = api.atlasRiverMouth_({ x: 100, y: 30 }, { x: 100, y: -60 }, [main, overrunTrib], { style_preset: "natural" }, 24);
   const overrunJunction = api.atlasRiverJunction_(overrunTrib, main, { style_preset: "natural" });
+  const overrunShape = api.atlasRiverShape_({ style_preset: "natural" }, overrunTrib.geometry.params);
+  const overrunLine = api.atlasLineDerived(
+    overrunTrib.geometry.coordinates.map(function (p) { return { x: p[0], y: p[1] }; }), overrunShape);
+  const overrunTotal = api.atlasPathLength(overrunLine, 1) || 1;
+  var overrunWalked = 0;
+  const overrunPts = overrunLine.map(function (p, i) {
+    if (i > 0) overrunWalked += api.atlasDistance(overrunLine[i - 1], p, 1);
+    return { x: p.x, y: p.y, width: overrunJunction.joinWidth * (overrunWalked / overrunTotal) };
+  });
+  const overrunSides = api.atlasRiverSides_(overrunPts, overrunPts.map(function (p) { return p.width; }));
+  const overrunParts = api.atlasRiverParts_(
+    overrunTrib.geometry.coordinates.map(function (p) { return { x: p[0], y: p[1] }; }),
+    overrunShape,
+    { sourceWidth: 0, mouthWidth: overrunJunction.joinWidth, mouthExtension: 6, mouthKind: "river", mouthFadeLead: 4 });
+  const overrunBody = api.atlasRiverBodySides_(overrunSides, overrunParts, {
+    mouthKind: overrunMouth.kind,
+    mouthExtension: 6,
+    centerJunction: overrunJunction.centerAt,
+    inkJunctions: [overrunJunction.left, overrunJunction.right]
+  });
   log("a mouth dragged beyond the receiver is still detected at the final-span crossing",
     !!overrunMouth && overrunMouth.kind === "river" && overrunMouth.landId === 21 &&
     !!overrunJunction.centerAt && overrunJunction.centerAt.y < 0,
     JSON.stringify({ mouth: overrunMouth, centerAt: overrunJunction.centerAt }));
+  log("confluence parts preserve original path indices for the centerline cutoff",
+    overrunParts.points.length === overrunLine.length &&
+    overrunParts.bodyCount === overrunLine.length &&
+    overrunParts.bankCount < overrunParts.bodyCount,
+    JSON.stringify({ parts: overrunParts.points.length, line: overrunLine.length, bank: overrunParts.bankCount }));
+  log("the overrun fixture's painted fill ends at the near bank, not at the dragged endpoint",
+    overrunBody.left[overrunBody.left.length - 1].y < 0 &&
+    overrunBody.right[overrunBody.right.length - 1].y < 0 &&
+    overrunBody.left[overrunBody.left.length - 1].y < 5 &&
+    overrunBody.right[overrunBody.right.length - 1].y < 5,
+    JSON.stringify({ leftEnd: overrunBody.left[overrunBody.left.length - 1], rightEnd: overrunBody.right[overrunBody.right.length - 1] }));
 }
 
 // ---- behavioral: the painted band is a QUAD UNION - it can never

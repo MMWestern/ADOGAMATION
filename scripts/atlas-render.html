@@ -185,17 +185,46 @@
       }
       var mouthIndex = n - 1;
 
+      // A river-to-river mouth has no dissolve. Keep the original
+      // centerline samples intact so the junction's shared fill-cut
+      // station indexes the same path. Only the pale bank wash stops
+      // short; replacing the last path samples with fade samples shifts
+      // the station and lets the fill overshoot at some join angles.
+      if (opts.mouthKind === "river") {
+        var confluenceLead = Number(opts.mouthFadeLead);
+        if (!isFinite(confluenceLead) || confluenceLead < 0) confluenceLead = 0;
+        var confluenceBankCount = n;
+        var confluenceBack = 0;
+        for (var cj = n - 1; cj > 0 && confluenceBack < confluenceLead; cj--) {
+          var cseg = atlasDistance(center[cj - 1], center[cj], 1);
+          if (confluenceBack + cseg >= confluenceLead) {
+            // Exclude the sample whose span contains the lead point;
+            // the bank wash must not stick into the receiving river.
+            confluenceBankCount = Math.max(1, cj);
+            break;
+          }
+          confluenceBack += cseg;
+        }
+        return {
+          points: points,
+          bodyCount: n,
+          bankCount: confluenceBankCount,
+          inkEnd: confluenceBankCount - 1,
+          mouthIndex: mouthIndex
+        };
+      }
+
       if (!(ext > 0)) {
         // An inland end: no dissolve - the painter closes the tip.
-        return { points: points, bodyCount: n, inkEnd: n - 1, mouthIndex: mouthIndex };
+        return { points: points, bodyCount: n, bankCount: n, inkEnd: n - 1, mouthIndex: mouthIndex };
       }
 
       // The fade start: `lead` map units back along the path. The
       // default is 0 - the opaque water REACHES the coastline and
       // the dissolve happens only seaward of it (revealing the edge
       // stroke's sea half, the sea bands or the sea - never the
-      // landmass under the water). A confluence passes a short lead
-      // so the ink stops short of the other river's water.
+      // landmass under the water). Confluences return above with their
+      // original samples and use the explicit junction cut instead.
       var lead = Number(opts.mouthFadeLead);
       if (!isFinite(lead) || lead < 0) lead = 0;
       var fadeStart = null;
@@ -272,6 +301,7 @@
       return {
         points: body.concat(fade.slice(1)),
         bodyCount: bodyCount,
+        bankCount: bodyCount,
         fadeCount: K,
         inkEnd: bodyCount - 1
       };
@@ -1088,7 +1118,7 @@
     function atlasRiverBodySides_(sides, parts, opts) {
       opts = opts || {};
       var isConfluence = opts.mouthKind === "river";
-      var bodyCount = isConfluence ? parts.points.length : parts.bodyCount;
+      var bodyCount = parts.bodyCount;
       var junctions = opts.inkJunctions || [];
       var jnL = junctions[0] && junctions[0].at ? junctions[0] : null;
       var jnR = junctions[1] && junctions[1].at ? junctions[1] : null;
@@ -1302,7 +1332,7 @@
       });
       if (!parts) return group;
       var pts = parts.points;
-      var bankCount = parts.bodyCount;
+      var bankCount = parts.bankCount != null ? parts.bankCount : parts.bodyCount;
       var widths = pts.map(function (p) { return p.width; });
       var sides = atlasRiverSides_(pts, widths);
 
