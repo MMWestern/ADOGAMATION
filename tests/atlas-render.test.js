@@ -126,6 +126,10 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
         typeof r.bankColor === "string" && r.bankWidth > 0;
     }));
 
+  log("a ribbon that folds at a tight bend stays SOLID (no holes showing the bank through the water)",
+    (renderSrc.match(/fillRule: "nonzero"/g) || []).length >= 3 &&
+    /A ribbon that folds at a tight bend must stay SOLID/.test(renderSrc));
+
   log("the river cuts away from the landmass (a bank band that fades out at the mouth)",
     /function atlasRiverGroup[\s\S]*?THE CUT: a pale bank band/.test(renderSrc) &&
     /p\.width \+ bank \* 2 \* \(1 - p\.t\)/.test(renderSrc) &&
