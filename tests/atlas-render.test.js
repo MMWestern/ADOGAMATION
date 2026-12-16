@@ -30,7 +30,7 @@ const api = new Function(
   "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_," +
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
-  " atlasRiverCut_, atlasRiverFadeQuads_," +
+  " atlasRiverCut_, atlasRiverFadeQuads_, atlasDefoldPolyline_," +
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
@@ -140,7 +140,7 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     /fadeMul = Number\(opts\.mouthFade\)/.test(renderSrc) &&
     /fadeLen = fadeMul > 0/.test(renderSrc) &&
     /fillOpacity: q\.opacity/.test(renderSrc) &&
-    /edgePts = jn[\s\S]*?atlasRiverCut_\(edge, bodyCount, jn\.at\)/.test(renderSrc) &&
+    /edgePts = atlasDefoldPolyline_\(atlasRiverCut_\(edge, bodyCount, jn\.at\)\)/.test(renderSrc) &&
     /if \(!\(Number\(opts\.mouthExtension\) > 0\)\) \{[\s\S]*?atlasWorldStroke_\(map, tip/.test(renderSrc) &&
     /stroke: false,[\s\S]*?fillColor: opts\.color \|\| "#8fb9cc"/.test(renderSrc));
 }
@@ -429,6 +429,46 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
       api.atlasRiverStyle_({ style_preset: "natural", style_overrides: { river: { mouthFade: 6 } } }, null).mouthFade,
       api.atlasRiverStyle_({ style_preset: "natural", style_overrides: { river: { mouthFade: 6 } } }, { mouthFade: 0 }).mouthFade
     ]));
+}
+
+// ---- behavioral: the ink traces the true outer contour ----
+{
+  const cross = (a1, a2, b1, b2) => {
+    const dax = a2.x - a1.x, day = a2.y - a1.y;
+    const dbx = b2.x - b1.x, dby = b2.y - b1.y;
+    const den = dax * dby - day * dbx;
+    if (!den) return false;
+    const t = ((b1.x - a1.x) * dby - (b1.y - a1.y) * dbx) / den;
+    const u = ((b1.x - a1.x) * day - (b1.y - a1.y) * dax) / den;
+    return t > 0.002 && t < 0.998 && u > 0.002 && u < 0.998;
+  };
+  const selfCrosses = (pts) => {
+    for (let i = 1; i < pts.length - 1; i++) {
+      for (let j = i + 1; j < pts.length - 1; j++) {
+        if (cross(pts[i - 1], pts[i], pts[j], pts[j + 1])) return true;
+      }
+    }
+    return false;
+  };
+
+  // a bowtie: two segments crossing at (5,5) = one fold loop
+  const bow = [{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 10, y: 0 }, { x: 0, y: 10 }];
+  const flat = api.atlasDefoldPolyline_(bow);
+  log("a fold loop is spliced out of the ink (it runs under the water)",
+    !selfCrosses(flat) && flat.length < bow.length,
+    JSON.stringify(flat));
+
+  log("the ink's ends never move (the mouth junction point survives)",
+    flat[0].x === 0 && flat[0].y === 0 &&
+    flat[flat.length - 1].x === 0 && flat[flat.length - 1].y === 10);
+
+  const clean = [{ x: 0, y: 0 }, { x: 5, y: 1 }, { x: 10, y: 0 }, { x: 15, y: 2 }];
+  log("a clean edge is untouched (no fold, no change)",
+    JSON.stringify(api.atlasDefoldPolyline_(clean)) === JSON.stringify(clean));
+
+  log("the defold is pure derivation (deterministic, the edge untouched)",
+    JSON.stringify(bow) === JSON.stringify([{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 10, y: 0 }, { x: 0, y: 10 }]) &&
+    JSON.stringify(api.atlasDefoldPolyline_(bow)) === JSON.stringify(flat));
 }
 
 // ---- behavioral: the land master (edge stroke + sea bands) ----

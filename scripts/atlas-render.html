@@ -810,6 +810,32 @@
       return e;
     }
 
+    // The ink must trace the TRUE OUTER CONTOUR of the ribbon: where
+    // an offset edge folds over itself at a tight bend, its loop runs
+    // UNDER the water and must never be stroked over it. Each
+    // transversal self-crossing closes exactly one fold loop - the
+    // loop is spliced out at the crossing. The two ends never move.
+    // Pure geometry; `points` is never mutated.
+    function atlasDefoldPolyline_(points) {
+      var out = (points || []).map(function (p) { return { x: p.x, y: p.y }; });
+      for (var guard = 0; guard < 24 && out.length > 3; guard++) {
+        var cut = null;
+        for (var i = 1; i < out.length - 1 && !cut; i++) {
+          for (var j = i + 1; j < out.length - 1; j++) {
+            var hit = atlasSegmentIntersection(out[i - 1], out[i], out[j], out[j + 1]);
+            // only a REAL crossing counts - a shared corner or a
+            // tangential touch is not a fold.
+            if (!hit || hit.t <= 0.002 || hit.t >= 0.998 || hit.u <= 0.002 || hit.u >= 0.998) continue;
+            cut = { i: i, j: j, at: hit };
+            break;
+          }
+        }
+        if (!cut) break;
+        out = out.slice(0, cut.i).concat([{ x: cut.at.x, y: cut.at.y }], out.slice(cut.j + 1));
+      }
+      return out;
+    }
+
     // The mouth dissolve as quads from the COAST CHORD (the two bank
     // crossings) out to the extension end - so the water dissolves
     // only over the edge stroke's sea half, the sea bands or the sea,
@@ -964,11 +990,16 @@
         // A shore mouth runs through its OWN exact coast crossing -
         // the identical point where the coast stroke's gap ends (the
         // two strokes MEET) - then out to the stroke's OUTER edge at
-        // that crossing's own angle: a rotated river reaches it
-        // sooner on one side than the other.
-        var edgePts = jn
-          ? atlasRiverCut_(edge, bodyCount, jn.at).concat(jn.target ? [{ x: jn.target.x, y: jn.target.y }] : [])
-          : edge.slice(0, parts.inkEnd + 1);
+        // that crossing's own angle. The ink traces the TRUE OUTER
+        // CONTOUR: folded loops at tight bends are spliced out - they
+        // run under the water and must never cross it.
+        var edgePts;
+        if (jn) {
+          edgePts = atlasDefoldPolyline_(atlasRiverCut_(edge, bodyCount, jn.at));
+          if (jn.target) edgePts.push({ x: jn.target.x, y: jn.target.y });
+        } else {
+          edgePts = atlasDefoldPolyline_(edge.slice(0, parts.inkEnd + 1));
+        }
         var ink = L.polyline(edgePts.map(atlasToLeaflet), inkStyle).addTo(group);
         atlasWorldStroke_(map, ink, opts.edgeWidth || 0.7);
       });

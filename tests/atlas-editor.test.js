@@ -297,7 +297,7 @@ function sourcePins() {
     /mouthFadeLead: mouth && mouth\.kind === "river" \? 4 : 0/.test(canvasSrc) &&
     /atlasRiverJunction_\(f, landF, atlasCanvas\.record\)/.test(canvasSrc) &&
     /\[jn\.left, jn\.right\]/.test(canvasSrc) &&
-    /atlasRiverCut_\(edge, bodyCount, jn\.at\)\.concat\(jn\.target \? \[\{ x: jn\.target\.x, y: jn\.target\.y \}\] : \[\]\)/.test(renderSrc) &&
+    /atlasDefoldPolyline_\(atlasRiverCut_\(edge, bodyCount, jn\.at\)\)/.test(renderSrc) &&
     /var chord = !!\(jnL && jnR && Number\(opts\.mouthExtension\) > 0\)/.test(renderSrc) &&
     /fadeLen = fadeMul > 0[\s\S]*?\(Number\(opts\.mouthWidth\) \|\| 4\.5\) \* fadeMul/.test(renderSrc) &&
     /atlasRiverFadeQuads_\(fromL, fromR, endL, endR, parts\.fadeCount\)/.test(renderSrc));
