@@ -306,6 +306,8 @@ function sourcePins() {
     /riverOpts\.mouthWidth = jn\.joinWidth/.test(canvasSrc) &&
     /atlasRiverJunction_\(f, landF, atlasCanvas\.record\)/.test(canvasSrc) &&
     /\[jn\.left, jn\.right\]/.test(canvasSrc) &&
+    /centerJunction: jn && jn\.centerAt \? jn\.centerAt : null/.test(canvasSrc) &&
+    /atlasRiverCutSidesAt_\(sides, opts\.centerJunction\)/.test(renderSrc) &&
     /atlasDefoldPolyline_\(atlasRiverCut_\(edge, bodyCount, jn\.at\)\)/.test(renderSrc) &&
     /var chord = !isConfluence && !!\(jnL && jnR && Number\(opts\.mouthExtension\) > 0\)/.test(renderSrc) &&
     /fadeLen = fadeMul > 0[\s\S]*?\(Number\(opts\.mouthWidth\) \|\| 4\.5\) \* fadeMul/.test(renderSrc) &&

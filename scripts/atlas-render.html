@@ -490,6 +490,30 @@
       // other's bank exactly as wide as the merge.
       if (isRiver && joinWidth > 0) w1 = joinWidth;
 
+      if (isRiver) {
+        // One centerline station is used to terminate the fill on both
+        // sides. Extend by the same probe used for the bank edges so a
+        // mouth point just shy of the near bank still joins cleanly.
+        var centerProbe = Math.max(w1, 6);
+        var centerLast = line[line.length - 1];
+        var centerPrev = line[line.length - 2] || centerLast;
+        var centerDx = centerLast.x - centerPrev.x;
+        var centerDy = centerLast.y - centerPrev.y;
+        var centerLen = Math.hypot(centerDx, centerDy) || 1;
+        var centerExt = line.concat([{
+          x: centerLast.x + centerDx / centerLen * centerProbe,
+          y: centerLast.y + centerDy / centerLen * centerProbe
+        }]);
+        var centerCross = atlasRiverNearestIntersection_(centerExt, ring, centerLast);
+        if (centerCross) out.centerAt = {
+          x: centerCross.x,
+          y: centerCross.y,
+          a: centerCross.a,
+          t: centerCross.t,
+          probe: centerProbe
+        };
+      }
+
       // The painter's own geometry: the width-profiled body and its
       // two bank lines.
       var total = atlasPathLength(line, 1) || 1;
@@ -532,13 +556,50 @@
         var sinPhi = Math.abs(bdx * rdy - bdy * rdx) / (blen * rlen);
         if (isRiver) {
           // a confluence: the ink simply ENDS at the other's bank
-          out[key] = { at: at };
+          out[key] = {
+            at: at,
+            station: { a: cross.a, t: cross.t, probe: Math.max(w1, 6) }
+          };
           return;
         }
         var ext = (coastW / 2) / Math.max(0.22, sinPhi);
         out[key] = { at: at, target: { x: at.x + bdx / blen * ext, y: at.y + bdy / blen * ext } };
       });
       if (isRiver && joinWidth > 0) {
+        // A centerline can run parallel to a curved bank while its two
+        // offset edges still cross it. In that case use the mean of the
+        // two edge stations for one common fill cutoff.
+        if (!out.centerAt) {
+          var ls = out.left && out.left.station;
+          var rs = out.right && out.right.station;
+          var stationPos = function (s) { return s.a - 1 + s.t; };
+          var pos = ls && rs ? (stationPos(ls) + stationPos(rs)) / 2
+            : (ls ? stationPos(ls) : (rs ? stationPos(rs) : null));
+          if (pos != null) {
+            var ca = Math.max(1, Math.min(line.length, Math.ceil(pos)));
+            var ct = Math.max(0, Math.min(1, pos - (ca - 1)));
+            var c0 = line[Math.max(0, ca - 1)];
+            var c1 = line[ca];
+            if (!c1) {
+              var fallbackPrev = line[line.length - 2];
+              var fallbackLast = line[line.length - 1];
+              var fallbackDx = fallbackLast.x - fallbackPrev.x;
+              var fallbackDy = fallbackLast.y - fallbackPrev.y;
+              var fallbackLen = Math.hypot(fallbackDx, fallbackDy) || 1;
+              c1 = {
+                x: fallbackLast.x + fallbackDx / fallbackLen * centerProbe,
+                y: fallbackLast.y + fallbackDy / fallbackLen * centerProbe
+              };
+            }
+            out.centerAt = {
+              x: c0.x + (c1.x - c0.x) * ct,
+              y: c0.y + (c1.y - c0.y) * ct,
+              a: ca,
+              t: ct,
+              probe: centerProbe
+            };
+          }
+        }
         out.joinWidth = joinWidth;
         out.joinBank = joinBank;
       }
@@ -967,12 +1028,11 @@
       return group;
     }
 
-    // At a river confluence, keep the full water ribbon through the
-    // mouth. The receiving river covers the overlap (same water fill),
-    // so there is no cross-river chord to close. Cutting the two sides
+    // At a river confluence, cut both fill edges at one shared
+    // centerline station on the entry bank. Cutting the sides
     // independently at an oblique bank and joining their leftover
-    // samples creates a long triangular sliver. Shore mouths still cut
-    // exactly to their coastline chord.
+    // samples creates a long triangular sliver or overshoot. Shore
+    // mouths still cut exactly to their coastline chord.
     function atlasRiverBodySides_(sides, parts, opts) {
       opts = opts || {};
       var isConfluence = opts.mouthKind === "river";
@@ -981,13 +1041,52 @@
       var jnL = junctions[0] && junctions[0].at ? junctions[0] : null;
       var jnR = junctions[1] && junctions[1].at ? junctions[1] : null;
       var chord = !isConfluence && !!(jnL && jnR && Number(opts.mouthExtension) > 0);
+      var confluenceCut = isConfluence && opts.centerJunction
+        ? atlasRiverCutSidesAt_(sides, opts.centerJunction)
+        : null;
       return {
         bodyCount: bodyCount,
         bankCount: parts.bodyCount,
         chord: chord,
-        left: chord ? atlasRiverCut_(sides.left, bodyCount, jnL.at) : sides.left.slice(0, bodyCount),
-        right: chord ? atlasRiverCut_(sides.right, bodyCount, jnR.at) : sides.right.slice(0, bodyCount)
+        left: chord ? atlasRiverCut_(sides.left, bodyCount, jnL.at)
+          : (confluenceCut ? confluenceCut.left : sides.left.slice(0, bodyCount)),
+        right: chord ? atlasRiverCut_(sides.right, bodyCount, jnR.at)
+          : (confluenceCut ? confluenceCut.right : sides.right.slice(0, bodyCount))
       };
+    }
+
+    // Cut both ribbon edges at one shared centerline station. This
+    // gives a short, clean cross-section at a confluence instead of
+    // closing two independently chosen bank crossings with a long
+    // angle-dependent fill sliver.
+    function atlasRiverCutSidesAt_(sides, station) {
+      if (!sides || !station || !isFinite(Number(station.a)) || !isFinite(Number(station.t))) return null;
+      var a = Math.max(1, Math.floor(Number(station.a)));
+      var t = Math.max(0, Math.min(1, Number(station.t)));
+      var probe = Math.max(0, Number(station.probe) || 0);
+      var cutEdge = function (edge) {
+        if (!edge || edge.length < 2 || a > edge.length) return (edge || []).slice();
+        var p0 = edge[a - 1];
+        var p1;
+        if (a < edge.length) {
+          p1 = edge[a];
+        } else {
+          var prev = edge[edge.length - 2];
+          var last = edge[edge.length - 1];
+          var dx = last.x - prev.x;
+          var dy = last.y - prev.y;
+          var len = Math.hypot(dx, dy) || 1;
+          p1 = { x: last.x + dx / len * probe, y: last.y + dy / len * probe };
+        }
+        var at = {
+          x: p0.x + (p1.x - p0.x) * t,
+          y: p0.y + (p1.y - p0.y) * t
+        };
+        return edge.slice(0, a).concat([at]);
+      };
+      var left = cutEdge(sides.left);
+      var right = cutEdge(sides.right);
+      return left.length === right.length ? { left: left, right: right } : null;
     }
 
     // A folded/over-dragged bank edge can intersect a coastline (or a

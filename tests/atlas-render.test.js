@@ -36,7 +36,7 @@ const api = new Function(
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
   " atlasRiverCut_, atlasRiverFadeQuads_, atlasDefoldPolyline_," +
-  " atlasRiverNearestIntersection_, atlasRiverGapRuns_, atlasRiverBodySides_," +
+  " atlasRiverNearestIntersection_, atlasRiverGapRuns_, atlasRiverBodySides_, atlasRiverCutSidesAt_," +
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
@@ -621,6 +621,8 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("a confluence cuts at the other river's NEAR bank (both banks, flush)",
     !!jn.left && !!jn.right &&
     jn.joinBank === "right" &&
+    !!jn.centerAt && Math.abs(jn.centerAt.x - 100) < 0.1 &&
+    jn.centerAt.y < 0 &&
     jn.left.at.y > -3.5 && jn.left.at.y < -1.5 &&
     jn.right.at.y > -3.5 && jn.right.at.y < -1.5 &&
     Math.abs(jn.left.at.x - jn.right.at.x) > 2,
@@ -630,7 +632,7 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     !!jn.left && !!jn.right && !jn.left.target && !jn.right.target);
 
   log("a confluence joins flush - no fade across the other river's water",
-    /out\[key\] = \{ at: at \};/.test(renderSrc) &&
+    /out\[key\] = \{[\s\S]*?at: at,[\s\S]*?station: \{ a: cross\.a, t: cross\.t/.test(renderSrc) &&
     /Number\(opts\.mouthExtension\) > 0 && opts\.mouthKind !== "river"/.test(renderSrc));
 
   log("the mouth side is the SAME width as the river it joins (one shared width at the merge)",
@@ -659,13 +661,20 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   const testParts = { points: [{}, {}, {}, {}, {}], bodyCount: 3 };
   const confluenceBody = api.atlasRiverBodySides_(testSides, testParts, {
     mouthKind: "river", mouthExtension: 6,
+    centerJunction: { a: 3, t: 0.5, probe: 6 },
     inkJunctions: [{ at: { x: 2, y: 1 } }, { at: { x: 2, y: -1 } }]
   });
-  log("a confluence keeps the full ribbon overlap and cannot create an angle-dependent closing wedge",
+  log("a confluence cuts both fill sides at one shared centerline station (no angle-dependent wedge)",
     confluenceBody.bodyCount === 5 && !confluenceBody.chord &&
-    confluenceBody.left.length === 5 && confluenceBody.right.length === 5 &&
-    confluenceBody.left[4].x === 4 && confluenceBody.right[4].x === 4,
-    JSON.stringify({ count: confluenceBody.bodyCount, chord: confluenceBody.chord }));
+    confluenceBody.left.length === 4 && confluenceBody.right.length === 4 &&
+    confluenceBody.left[3].x === 2.5 && confluenceBody.right[3].x === 2.5,
+    JSON.stringify({ count: confluenceBody.bodyCount, chord: confluenceBody.chord, leftEnd: confluenceBody.left[3] }));
+
+  const extendedCut = api.atlasRiverCutSidesAt_(testSides, { a: 5, t: 0.5, probe: 6 });
+  log("a near-bank crossing just past the endpoint extends both fill edges by the same station",
+    extendedCut.left.length === 6 && extendedCut.right.length === 6 &&
+    extendedCut.left[5].x === 7 && extendedCut.right[5].x === 7,
+    JSON.stringify(extendedCut.left[5]));
 
   const nearTail = api.atlasRiverMouth_({ x: 100, y: -4 }, { x: 100, y: -30 }, [main, trib], { style_preset: "natural" }, 22);
   log("a tributary joins anywhere across the other's water band (not just its centreline)",
