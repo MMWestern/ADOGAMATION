@@ -55,7 +55,6 @@
       activeFeatureCategory: "water",
       categoryVisibility: { water: true, land: true, paths: true, symbols: true, regions: true, labels: true, overlay: true },
       leftSelectionMode: "project",
-      showMapProperties: false,
       loading: false,
       creating: false,
       status: "",
@@ -83,16 +82,9 @@
             atlasSetProjectMode_();
           });
         }
-        if (el.atlasInspectorMapSettings) {
-          bindUiOnce(el.atlasInspectorMapSettings, "atlas-inspector-map-settings", "click", function () {
-            atlasWorkspace.showMapProperties = !atlasWorkspace.showMapProperties;
-            renderAtlasInspector();
-          });
-        }
         if (el.atlasToolBackground) {
           bindUiOnce(el.atlasToolBackground, "atlas-tool-background", "click", function () {
-            atlasWorkspace.showMapProperties = true;
-            renderAtlasInspector();
+            atlasSetProjectMode_();
             var background = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasBackgroundSection");
             if (background && background.scrollIntoView) background.scrollIntoView({ block: "start" });
           });
@@ -560,7 +552,6 @@
       if (!group) return;
       atlasWorkspace.activeFeatureCategory = id;
       atlasWorkspace.leftSelectionMode = "types";
-      atlasWorkspace.showMapProperties = false;
       var selected = typeof atlasEditorFeatureById_ === "function"
         ? atlasEditorFeatureById_(atlasEditor && atlasEditor.selectedFeatureId)
         : null;
@@ -585,7 +576,6 @@
 
     function atlasSetProjectMode_() {
       atlasWorkspace.leftSelectionMode = "project";
-      atlasWorkspace.showMapProperties = true;
       if (typeof atlasEditor !== "undefined") {
         atlasEditorCancelDrawing_();
         atlasEditor.tool = "select";
@@ -774,6 +764,11 @@
 
     function renderAtlasInspector() {
       if (!el.atlasInspectorBody) return;
+      if (atlasWorkspace.creating) {
+        if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Map properties";
+        renderAtlasMapForm_(null, true);
+        return;
+      }
       var selectedFeature = typeof atlasEditorFeatureById_ === "function"
         ? atlasEditorFeatureById_(atlasEditor && atlasEditor.selectedFeatureId)
         : null;
@@ -787,18 +782,8 @@
         atlasEditor.selectedVertexIndex = null;
         if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
       }
-      if (el.atlasInspectorMapSettings) {
-        el.atlasInspectorMapSettings.hidden = !selectedFeature;
-        el.atlasInspectorMapSettings.textContent = atlasWorkspace.showMapProperties ? "Feature properties" : "Map settings";
-      }
-      if (atlasWorkspace.creating) {
-        if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Map properties";
-        renderAtlasMapForm_(null, true);
-        return;
-      }
       if (!atlasWorkspace.activeMap) {
         if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Properties";
-        if (el.atlasInspectorMapSettings) el.atlasInspectorMapSettings.hidden = true;
         el.atlasInspectorBody.innerHTML =
           '<div class="atlas-empty-state">' +
           '<div class="atlas-empty-title">Nothing selected</div>' +
@@ -807,7 +792,7 @@
           '</div>';
         return;
       }
-      if (selectedFeature && !atlasWorkspace.showMapProperties) {
+      if (selectedFeature) {
         var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === atlasWorkspace.activeFeatureCategory; })[0];
         if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = (group ? group.label : "Feature") + " properties";
         el.atlasInspectorBody.innerHTML = '<div id="atlasFeatureSection"></div><div id="atlasAssetSection"></div>';
@@ -815,11 +800,21 @@
         renderAtlasAssetSection_();
         return;
       }
-      if (el.atlasInspectorTitle) {
-        el.atlasInspectorTitle.textContent = selectedFeature ? "Map settings"
-          : (atlasWorkspace.leftSelectionMode === "project" ? "Project settings" : "Map settings");
+      if (atlasWorkspace.leftSelectionMode === "project") {
+        if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Project settings";
+        renderAtlasMapForm_(atlasWorkspace.activeMap, false, false, false);
+        return;
       }
-      renderAtlasMapForm_(atlasWorkspace.activeMap, false, false, !!atlasWorkspace.selectedLayerId && !selectedFeature);
+      if (atlasWorkspace.selectedLayerId) {
+        if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Saved layer properties";
+        el.atlasInspectorBody.innerHTML = '<div id="atlasLayerSection"></div>';
+        renderAtlasLayerSection_();
+        return;
+      }
+      var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === atlasWorkspace.activeFeatureCategory; })[0];
+      if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = (group ? group.label : "Feature") + " properties";
+      el.atlasInspectorBody.innerHTML = '<div class="atlas-empty-state"><div class="atlas-empty-title">Nothing selected</div>' +
+        '<div class="tiny muted">Select or create a ' + (group ? group.label.toLowerCase() : "feature") + ' item to see its properties. Map settings are in Project.</div></div>';
     }
 
     // The map settings form (create + edit share it). Static structure

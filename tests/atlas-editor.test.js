@@ -269,10 +269,11 @@ function sourcePins() {
     /leftSelectionMode: "project"/.test(workspaceSrc) &&
     /atlasWorkspace\.leftSelectionMode !== "project"/.test(editorSrc));
 
-  log("properties are contextual to the active category with a map-settings switch",
-    /selectedFeature && !atlasWorkspace\.showMapProperties/.test(workspaceSrc) &&
-    /atlasInspectorMapSettings/.test(indexSrc) &&
-    /atlasWorkspace\.showMapProperties = !atlasWorkspace\.showMapProperties/.test(workspaceSrc) &&
+  log("Project owns map settings; category inspectors show only feature or saved-layer properties",
+    /if \(atlasWorkspace\.leftSelectionMode === "project"\)[\s\S]*?renderAtlasMapForm_\(atlasWorkspace\.activeMap, false, false, false\)/.test(workspaceSrc) &&
+    /if \(selectedFeature\) \{[\s\S]*?renderAtlasFeatureSection_\(\)/.test(workspaceSrc) &&
+    /Map settings are in Project/.test(workspaceSrc) &&
+    !/atlasInspectorMapSettings/.test(indexSrc) &&
     /data-atlas-property-category="water"/.test(workspaceSrc) &&
     /data-atlas-property-category="land regions"/.test(workspaceSrc) &&
     /data-atlas-property-category="overlay"/.test(workspaceSrc) &&
