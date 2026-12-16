@@ -48,52 +48,7 @@
     // Add seeded point-scale roughness to only one end section of an
     // open path. The section boundary and both path endpoints remain
     // fixed; the remaining points are returned unchanged.
-    function atlasRoughenPathTapered_(points, amplitude, seed, levels) {
-      var pts = (Array.isArray(points) ? points : []).map(function (p) { return { x: p.x, y: p.y }; });
-      var amp = Number(amplitude) || 0;
-      var depth = Math.max(0, Math.floor(levels != null ? levels : 2));
-      if (pts.length < 2 || amp <= 0 || depth === 0) return pts;
-      var progress = [];
-      var total = atlasPathLength(pts, 1) || 1;
-      var walked = 0;
-      progress.push(0);
-      for (var p = 1; p < pts.length; p++) {
-        walked += atlasDistance(pts[p - 1], pts[p], 1);
-        progress.push(walked / total);
-      }
-      var rnd = atlasSeededRandom(seed);
-      for (var lvl = 0; lvl < depth; lvl++) {
-        var next = [];
-        var nextProgress = [];
-        for (var i = 0; i < pts.length - 1; i++) {
-          var a = pts[i];
-          var b = pts[i + 1];
-          var u0 = progress[i];
-          var u1 = progress[i + 1];
-          var u = (u0 + u1) / 2;
-          var fade = u * u * (3 - 2 * u); // smoothstep: no wiggle at the thin tip
-          var dx = b.x - a.x;
-          var dy = b.y - a.y;
-          var len = Math.hypot(dx, dy) || 1;
-          var offset = (rnd() * 2 - 1) * amp * fade;
-          next.push(a);
-          nextProgress.push(u0);
-          next.push({
-            x: (a.x + b.x) / 2 + (-dy / len) * offset,
-            y: (a.y + b.y) / 2 + (dx / len) * offset
-          });
-          nextProgress.push(u);
-        }
-        next.push(pts[pts.length - 1]);
-        nextProgress.push(1);
-        pts = next;
-        progress = nextProgress;
-        amp *= 0.55;
-      }
-      return pts;
-    }
-
-    function atlasRoughenPathEndSection_(points, amplitude, seed, fraction, fromStart, fadeAtThinEnd) {
+    function atlasRoughenPathEndSection_(points, amplitude, seed, fraction, fromStart) {
       var source = (Array.isArray(points) ? points : []).map(function (p) { return { x: p.x, y: p.y }; });
       var amp = Number(amplitude) || 0;
       var part = Math.max(0, Math.min(1, Number(fraction) || 0));
@@ -130,9 +85,7 @@
           section = ordered.slice(0, i).concat([boundary]);
           remainder = [boundary].concat(ordered.slice(i));
         }
-        var roughSection = fadeAtThinEnd
-          ? atlasRoughenPathTapered_(section, amp, seed, 2)
-          : atlasRoughenPath(section, amp, seed, { levels: 2, closed: false });
+        var roughSection = atlasRoughenPath(section, amp, seed, { levels: 2, closed: false });
         var result = roughSection.slice(0, -1).concat(remainder);
         return fromStart === false ? result.reverse() : result;
       }
@@ -154,6 +107,18 @@
         return { fraction: (source - limit) / (source - mouth), fromStart: false };
       }
       return null;
+    }
+
+    // Opacity ramps smoothly from transparent at the thin tip to opaque
+    // at the half-width boundary. A flow flip moves the ramp to t=1.
+    function atlasRiverSourceOpacity_(progress, sourceWidth, mouthWidth, enabled) {
+      if (enabled === false) return 1;
+      var thin = atlasRiverThinSection_(sourceWidth, mouthWidth);
+      if (!thin || !(thin.fraction > 0)) return 1;
+      var t = Math.max(0, Math.min(1, Number(progress) || 0));
+      var local = thin.fromStart ? t : 1 - t;
+      var u = Math.max(0, Math.min(1, local / thin.fraction));
+      return u * u * (3 - 2 * u);
     }
 
     // control points -> smoothed OPEN path (roads, rivers). The drawn
@@ -203,7 +168,7 @@
       if (sourceRough > 0 && thinSection && thinSection.fraction > 0) {
         var thinSeed = String(params.seed != null ? params.seed : 0) + "|thin-end";
         shaped = atlasRoughenPathEndSection_(shaped, sourceRough * spacing, thinSeed,
-          thinSection.fraction, thinSection.fromStart, params.sourceFade !== false);
+          thinSection.fraction, thinSection.fromStart);
       }
 
       // Curve detail = samples per point spacing (uniform density
@@ -270,13 +235,21 @@
       var total = atlasPathLength(center, 1) || 1;
       var walked = 0;
       var widths = [];
+      var profile = [];
       for (var i = 0; i < n; i++) {
         if (i > 0) walked += atlasDistance(center[i - 1], center[i], 1);
-        widths.push(w0 + (w1 - w0) * (walked / total));
+        var t = walked / total;
+        widths.push(w0 + (w1 - w0) * t);
+        profile.push({ x: center[i].x, y: center[i].y, t: t });
       }
       var sides = atlasRiverSides_(center, widths);
       // Same quad-union contract as the painter: never a balloon.
-      return atlasRiverQuadRings_(sides.left, sides.right);
+      var rings = atlasRiverQuadRings_(sides.left, sides.right);
+      var fadeSourceWidth = opts.fadeSourceWidth != null ? Number(opts.fadeSourceWidth) : w0;
+      var fadeMouthWidth = opts.fadeMouthWidth != null ? Number(opts.fadeMouthWidth) : w1;
+      rings.atlasFillOpacities = atlasRiverFillOpacities_(rings, profile,
+        fadeSourceWidth, fadeMouthWidth, opts.sourceFade);
+      return rings;
     }
 
     // Slice a river into paintable parts. The tail of the water
@@ -1262,10 +1235,24 @@
     // Paint each span as an independent polygon. A compound path's
     // nonzero winding can change at folds; separate shapes ensure one
     // span never cancels or cuts a distant span.
-    function atlasRiverFillRings_(group, rings, style) {
-      (rings || []).forEach(function (ring) {
+    function atlasRiverFillOpacities_(rings, points, sourceWidth, mouthWidth, sourceFade) {
+      var pts = points || [];
+      return (rings || []).map(function (_, i) {
+        if (!pts.length) return 1;
+        var a = pts[Math.min(i, pts.length - 1)];
+        var b = pts[Math.min(i + 1, pts.length - 1)];
+        var ta = a.t != null ? Number(a.t) : (pts.length > 1 ? i / (pts.length - 1) : 1);
+        var tb = b.t != null ? Number(b.t) : (pts.length > 1 ? Math.min(i + 1, pts.length - 1) / (pts.length - 1) : 1);
+        return atlasRiverSourceOpacity_((ta + tb) / 2, sourceWidth, mouthWidth, sourceFade);
+      });
+    }
+
+    function atlasRiverFillRings_(group, rings, style, opacities) {
+      (rings || []).forEach(function (ring, index) {
         if (!ring || ring.length < 3) return;
-        L.polygon(ring.map(atlasToLeaflet), Object.assign({}, style || {}, {
+        var polygonStyle = Object.assign({}, style || {});
+        if (opacities && opacities[index] != null) polygonStyle.fillOpacity = opacities[index];
+        L.polygon(ring.map(atlasToLeaflet), Object.assign(polygonStyle, {
           stroke: false,
           fillRule: "nonzero",
           interactive: false,
@@ -1539,6 +1526,7 @@
       var chord = bodySides.chord;
       var bodyLeft = bodySides.left;
       var bodyRight = bodySides.right;
+      var sourceFade = !(opts.shape && opts.shape.sourceFade === false);
 
       // 1. THE CUT: a pale bank band, wider near the source, fading
       //    to the water's own width at the mouth. It lives only under
@@ -1550,7 +1538,7 @@
           // The bank band hugs the water: around a hairline source it
           // is a hairline too (never a sand blob on the headwaters).
           var mouthW = Number(opts.mouthWidth) || 4.5;
-          return { x: p.x, y: p.y, width: p.width + bank * 2 * (1 - p.t) * (p.width / mouthW) };
+          return { x: p.x, y: p.y, width: p.width + bank * 2 * (1 - p.t) * (p.width / mouthW), t: p.t };
         });
         var bankSides = atlasRiverSides_(bankPts, bankPts.map(function (p) { return p.width; }));
         var bankLeft = chord ? atlasRiverCut_(bankSides.left, bankCount, jnL.at) : bankSides.left.slice(0, bankCount);
@@ -1559,7 +1547,7 @@
         atlasRiverFillRings_(group, bankRings, {
           fillColor: opts.bankColor || "#d5c9a4",
           fillOpacity: 1
-        });
+        }, atlasRiverFillOpacities_(bankRings, bankPts, opts.sourceWidth, opts.mouthWidth, sourceFade));
       }
 
       // 2. the opaque water body, up to the coast chord (or the fade
@@ -1571,7 +1559,7 @@
       atlasRiverFillRings_(group, bodyRings, {
         fillColor: opts.color || "#8fb9cc",
         fillOpacity: 1
-      });
+      }, atlasRiverFillOpacities_(bodyRings, pts, opts.sourceWidth, opts.mouthWidth, sourceFade));
 
       // 3. THE DISSOLVE: stacked slices with falling opacity - the
       //    water blends into the edge stroke's sea half and caps, the
