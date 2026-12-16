@@ -256,6 +256,18 @@ function sourcePins() {
     /function atlasEditorDistanceToPath_\(at, pts\)/.test(editorSrc) &&
     !/interactive: true/.test(editorSrc));
 
+  log("feature categories scope selection and creation while visibility eyes only hide their group",
+    /id: "water", label: "Water", types: \["river", "lake"\]/.test(workspaceSrc) &&
+    /id: "symbols", label: "Symbols", types: \["asset", "scatter"\]/.test(workspaceSrc) &&
+    /if \(!atlasEditorFeatureAllowedInCategory_\(f\)\) continue;/.test(editorSrc) &&
+    /atlasFeatureCategoryIsVisible_\(f\.feature_type\)/.test(canvasSrc) &&
+    /function atlasSetFeatureCategory_\(id, fromTool\)/.test(workspaceSrc));
+
+  log("properties are contextual to the active category with a map-settings switch",
+    /selectedFeature && !atlasWorkspace\.showMapProperties/.test(workspaceSrc) &&
+    /atlasInspectorMapSettings/.test(indexSrc) &&
+    /atlasWorkspace\.showMapProperties = !atlasWorkspace\.showMapProperties/.test(workspaceSrc));
+
   log("vertex handles edit the stored CONTROL points (originals preserved, spec p8)",
     /function atlasEditorHandleAt_\(at, containerPoint\)/.test(editorSrc) &&
     /atlasEditorHandleAt_\(at, ev\.containerPoint\)/.test(editorSrc) &&

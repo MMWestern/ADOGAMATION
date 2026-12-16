@@ -30,6 +30,19 @@
 
     function atlasEditorSetTool_(tool) {
       atlasEditorCancelDrawing_();
+      var toolCategory = typeof atlasFeatureCategoryForTool_ === "function"
+        ? atlasFeatureCategoryForTool_(tool)
+        : null;
+      if (toolCategory && typeof atlasFeatureCategoryIdIsVisible_ === "function" &&
+          !atlasFeatureCategoryIdIsVisible_(toolCategory)) {
+        atlasEditor.tool = "select";
+        if (typeof atlasRefreshToolButtons_ === "function") atlasRefreshToolButtons_();
+        return;
+      }
+      if (toolCategory && atlasWorkspace.activeFeatureCategory !== toolCategory &&
+          typeof atlasSetFeatureCategory_ === "function") {
+        atlasSetFeatureCategory_(toolCategory, true);
+      }
       atlasEditor.tool = tool || "select";
       if (atlasCanvas.map) {
         // Double-click inserts a point in select mode; map zoom buttons
@@ -50,6 +63,8 @@
     // two clicks at the same spot before it commits - the tolerance
     // drops the duplicate so no tool plants a doubled control point.
     function atlasEditorPushPoint_(at) {
+      if (atlasWorkspace.activeFeatureCategory && typeof atlasFeatureCategoryIdIsVisible_ === "function" &&
+          !atlasFeatureCategoryIdIsVisible_(atlasWorkspace.activeFeatureCategory)) return;
       var last = atlasEditor.drawing[atlasEditor.drawing.length - 1];
       if (last && atlasDistance(last, at, 1) <= 2) return;
       // Rivers END where they meet the network: the segment that
@@ -260,6 +275,7 @@
       // Topmost first (painted last wins), like the eye sees it.
       for (var i = features.length - 1; i >= 0; i--) {
         var f = features[i];
+        if (!atlasEditorFeatureAllowedInCategory_(f)) continue;
         var pts = atlasEditorDrawnPoints_(f);
         if (!pts.length) continue;
         if (f.feature_type === "asset" || f.feature_type === "label") {
@@ -295,7 +311,12 @@
 
     function atlasEditorSelectFeature_(featureId) {
       var nextId = Number(featureId) || null;
+      if (nextId) {
+        var nextFeature = atlasEditorFeatureById_(nextId);
+        if (nextFeature && !atlasEditorFeatureAllowedInCategory_(nextFeature)) nextId = null;
+      }
       if (nextId !== atlasEditor.selectedFeatureId) atlasEditor.selectedVertexIndex = null;
+      if (nextId) atlasWorkspace.showMapProperties = false;
       atlasEditor.selectedFeatureId = nextId;
       atlasEditorRenderSelection_();
       if (typeof renderAtlasInspector === "function") renderAtlasInspector();
@@ -376,7 +397,7 @@
     // circleMarker size at every zoom level.
     function atlasEditorHandleAt_(at, containerPoint) {
       var f = atlasEditorFeatureById_(atlasEditor.selectedFeatureId);
-      if (!f) return null;
+      if (!f || !atlasEditorFeatureAllowedInCategory_(f)) return null;
       var map = atlasCanvas.map;
       if (!map) return null;
       var coords = f.geometry.coordinates || [];
@@ -398,6 +419,13 @@
       };
       atlasEditor.drag.before = JSON.parse(JSON.stringify(f));
       return atlasEditor.drag;
+    }
+
+    function atlasEditorFeatureAllowedInCategory_(feature) {
+      if (!feature || !atlasWorkspace || !atlasWorkspace.activeFeatureCategory ||
+          typeof atlasFeatureCategoryForType_ !== "function") return true;
+      return atlasFeatureCategoryForType_(feature.feature_type) === atlasWorkspace.activeFeatureCategory &&
+        (typeof atlasFeatureCategoryIsVisible_ !== "function" || atlasFeatureCategoryIsVisible_(feature.feature_type));
     }
 
     function atlasEditorNearestPathPoint_(at, pts) {

@@ -7,6 +7,40 @@
     // saveManager "atlas" channel and revision-checked writes.
     // ============================================================
 
+    var ATLAS_FEATURE_GROUPS = [
+      { id: "water", label: "Water", types: ["river", "lake"], tools: ["select", "river", "lake"] },
+      { id: "land", label: "Land", types: ["landmass"], tools: ["select", "landmass", "freehand"] },
+      { id: "paths", label: "Paths", types: ["road"], tools: ["select", "road"] },
+      { id: "symbols", label: "Symbols", types: ["asset", "scatter"], tools: ["select", "stamp", "scatter"] },
+      { id: "regions", label: "Regions", types: ["region", "field"], tools: ["select", "region"] },
+      { id: "labels", label: "Labels", types: ["label"], tools: ["select", "label"] },
+      { id: "overlay", label: "Overlay", types: ["overlay"], tools: ["select", "background"] }
+    ];
+
+    function atlasFeatureCategoryForType_(featureType) {
+      for (var i = 0; i < ATLAS_FEATURE_GROUPS.length; i++) {
+        if (ATLAS_FEATURE_GROUPS[i].types.indexOf(featureType) >= 0) return ATLAS_FEATURE_GROUPS[i].id;
+      }
+      return "overlay";
+    }
+
+    function atlasFeatureCategoryForTool_(tool) {
+      if (!tool || tool === "select") return null;
+      for (var i = 0; i < ATLAS_FEATURE_GROUPS.length; i++) {
+        if (ATLAS_FEATURE_GROUPS[i].tools.indexOf(tool) >= 0) return ATLAS_FEATURE_GROUPS[i].id;
+      }
+      return null;
+    }
+
+    function atlasFeatureCategoryIsVisible_(featureType) {
+      var category = atlasFeatureCategoryForType_(featureType);
+      return atlasFeatureCategoryIdIsVisible_(category);
+    }
+
+    function atlasFeatureCategoryIdIsVisible_(category) {
+      return !atlasWorkspace.categoryVisibility || atlasWorkspace.categoryVisibility[category] !== false;
+    }
+
     var atlasWorkspace = {
       maps: [],
       archivedMaps: [],
@@ -18,6 +52,9 @@
       assetFilter: "",
       assetCategory: "",
       selectedLayerId: null,
+      activeFeatureCategory: "water",
+      categoryVisibility: { water: true, land: true, paths: true, symbols: true, regions: true, labels: true, overlay: true },
+      showMapProperties: false,
       loading: false,
       creating: false,
       status: "",
@@ -38,6 +75,20 @@
         if (el.atlasLayerNew) {
           bindUiOnce(el.atlasLayerNew, "atlas-layer-new", "click", function () {
             atlasLayerCreate_();
+          });
+        }
+        if (el.atlasInspectorMapSettings) {
+          bindUiOnce(el.atlasInspectorMapSettings, "atlas-inspector-map-settings", "click", function () {
+            atlasWorkspace.showMapProperties = !atlasWorkspace.showMapProperties;
+            renderAtlasInspector();
+          });
+        }
+        if (el.atlasToolBackground) {
+          bindUiOnce(el.atlasToolBackground, "atlas-tool-background", "click", function () {
+            atlasWorkspace.showMapProperties = true;
+            renderAtlasInspector();
+            var background = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasBackgroundSection");
+            if (background && background.scrollIntoView) background.scrollIntoView({ block: "start" });
           });
         }
         if (el.atlasToolSelect) {
@@ -66,6 +117,7 @@
             atlasRedo_().catch(function () {});
           });
           atlasRefreshToolButtons_();
+          atlasRefreshCategoryTools_();
           atlasRefreshHistoryButtons_();
           atlasEditorBindKeys_();
         }
@@ -378,6 +430,8 @@
 
     function renderAtlasWorkspace() {
       renderAtlasMapList();
+      atlasRenderFeatureCategoryList_();
+      atlasRefreshCategoryTools_();
       renderAtlasLayerList();
       renderAtlasInspector();
     }
@@ -433,6 +487,119 @@
           atlasRestoreMap_(m.id);
         });
       });
+    }
+
+    function atlasRenderFeatureCategoryList_() {
+      var host = el.atlasFeatureCategoryList;
+      if (!host) return;
+      host.innerHTML = ATLAS_FEATURE_GROUPS.map(function (group) {
+        return '<div class="atlas-feature-category-row" data-atlas-category="' + group.id + '">' +
+          '<button type="button" class="atlas-category-select" data-category="' + group.id + '"></button>' +
+          '<button type="button" class="atlas-category-visibility" data-category-eye="' + group.id + '"></button>' +
+          '</div>';
+      }).join("");
+      Array.prototype.forEach.call(host.querySelectorAll(".atlas-feature-category-row"), function (row) {
+        var id = row.getAttribute("data-atlas-category");
+        var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === id; })[0];
+        var visible = !atlasWorkspace.categoryVisibility || atlasWorkspace.categoryVisibility[id] !== false;
+        var select = row.querySelector(".atlas-category-select");
+        var eye = row.querySelector(".atlas-category-visibility");
+        row.classList.toggle("is-active", id === atlasWorkspace.activeFeatureCategory);
+        select.textContent = group ? group.label : id;
+        select.setAttribute("aria-pressed", id === atlasWorkspace.activeFeatureCategory ? "true" : "false");
+        select.title = "Limit selection and editing to " + (group ? group.label : id) + " features";
+        eye.textContent = visible ? "◉" : "○";
+        eye.classList.toggle("is-hidden", !visible);
+        eye.setAttribute("aria-label", (visible ? "Hide " : "Show ") + (group ? group.label : id));
+        eye.title = (visible ? "Hide " : "Show ") + (group ? group.label : id);
+        select.addEventListener("click", function () { atlasSetFeatureCategory_(id, false); });
+        eye.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          atlasToggleFeatureCategoryVisibility_(id);
+        });
+      });
+    }
+
+    function atlasRefreshCategoryTools_() {
+      var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === atlasWorkspace.activeFeatureCategory; })[0] || ATLAS_FEATURE_GROUPS[0];
+      if (el.atlasCategoryToolTitle) el.atlasCategoryToolTitle.textContent = group.label + " tools";
+      if (el.atlasActiveCategoryTitle) el.atlasActiveCategoryTitle.textContent = group.label;
+      var buttons = {
+        select: el.atlasToolSelect,
+        landmass: el.atlasToolLandmass,
+        freehand: el.atlasToolFreehand,
+        lake: el.atlasToolLake,
+        region: el.atlasToolRegion,
+        road: el.atlasToolRoad,
+        river: el.atlasToolRiver,
+        stamp: el.atlasToolStamp,
+        scatter: el.atlasToolScatter,
+        label: el.atlasToolLabel,
+        background: el.atlasToolBackground
+      };
+      var visible = !atlasWorkspace.categoryVisibility || atlasWorkspace.categoryVisibility[group.id] !== false;
+      Object.keys(buttons).forEach(function (tool) {
+        var button = buttons[tool];
+        if (!button) return;
+        button.hidden = group.tools.indexOf(tool) < 0;
+        button.disabled = !atlasWorkspace.activeMap || !visible || (tool === "label");
+      });
+    }
+
+    function atlasSetFeatureCategory_(id, fromTool) {
+      var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === id; })[0];
+      if (!group) return;
+      atlasWorkspace.activeFeatureCategory = id;
+      atlasWorkspace.showMapProperties = false;
+      var selected = typeof atlasEditorFeatureById_ === "function"
+        ? atlasEditorFeatureById_(atlasEditor && atlasEditor.selectedFeatureId)
+        : null;
+      if (selected && (atlasFeatureCategoryForType_(selected.feature_type) !== id ||
+          !atlasFeatureCategoryIsVisible_(selected.feature_type))) {
+        atlasEditor.selectedFeatureId = null;
+        atlasEditor.selectedVertexIndex = null;
+      }
+      if (!fromTool && typeof atlasEditor !== "undefined") {
+        var toolCategory = atlasFeatureCategoryForTool_(atlasEditor.tool);
+        if (toolCategory && toolCategory !== id) {
+          atlasEditorCancelDrawing_();
+          atlasEditor.tool = "select";
+        }
+      }
+      atlasRenderFeatureCategoryList_();
+      atlasRefreshCategoryTools_();
+      if (typeof atlasRefreshToolButtons_ === "function") atlasRefreshToolButtons_();
+      if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
+      renderAtlasInspector();
+    }
+
+    function atlasToggleFeatureCategoryVisibility_(id) {
+      if (!atlasWorkspace.categoryVisibility) atlasWorkspace.categoryVisibility = {};
+      atlasWorkspace.categoryVisibility[id] = atlasWorkspace.categoryVisibility[id] === false;
+      if (atlasWorkspace.categoryVisibility[id] === false && typeof atlasEditor !== "undefined") {
+        var selected = atlasEditorFeatureById_(atlasEditor.selectedFeatureId);
+        if (selected && atlasFeatureCategoryForType_(selected.feature_type) === id) {
+          atlasEditor.selectedFeatureId = null;
+          atlasEditor.selectedVertexIndex = null;
+        }
+        if (atlasFeatureCategoryForTool_(atlasEditor.tool) === id) {
+          atlasEditorCancelDrawing_();
+          atlasEditor.tool = "select";
+          atlasRefreshToolButtons_();
+        }
+      }
+      if (id === "overlay" && atlasCanvas.map && atlasCanvas.backgroundLayer) {
+        if (atlasWorkspace.categoryVisibility[id] && !atlasCanvas.map.hasLayer(atlasCanvas.backgroundLayer)) {
+          atlasCanvas.map.addLayer(atlasCanvas.backgroundLayer);
+        } else if (!atlasWorkspace.categoryVisibility[id] && atlasCanvas.map.hasLayer(atlasCanvas.backgroundLayer)) {
+          atlasCanvas.map.removeLayer(atlasCanvas.backgroundLayer);
+        }
+      }
+      atlasRenderFeatureCategoryList_();
+      atlasRefreshCategoryTools_();
+      if (atlasCanvas.map) atlasPaintFeatures_(atlasWorkspace.features);
+      if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
+      renderAtlasInspector();
     }
 
     // ---- layer stack (spec p11: name/type/order/visibility/lock;
@@ -580,11 +747,30 @@
 
     function renderAtlasInspector() {
       if (!el.atlasInspectorBody) return;
+      var selectedFeature = typeof atlasEditorFeatureById_ === "function"
+        ? atlasEditorFeatureById_(atlasEditor && atlasEditor.selectedFeatureId)
+        : null;
+      if (selectedFeature && atlasFeatureCategoryForType_(selectedFeature.feature_type) !== atlasWorkspace.activeFeatureCategory) {
+        selectedFeature = null;
+      }
+      if (selectedFeature && !atlasFeatureCategoryIsVisible_(selectedFeature.feature_type)) selectedFeature = null;
+      if (!selectedFeature && typeof atlasEditor !== "undefined" && atlasEditor.selectedFeatureId) {
+        atlasEditor.selectedFeatureId = null;
+        atlasEditor.selectedVertexIndex = null;
+        if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
+      }
+      if (el.atlasInspectorMapSettings) {
+        el.atlasInspectorMapSettings.hidden = !selectedFeature;
+        el.atlasInspectorMapSettings.textContent = atlasWorkspace.showMapProperties ? "Feature properties" : "Map settings";
+      }
       if (atlasWorkspace.creating) {
+        if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Map properties";
         renderAtlasMapForm_(null, true);
         return;
       }
       if (!atlasWorkspace.activeMap) {
+        if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Properties";
+        if (el.atlasInspectorMapSettings) el.atlasInspectorMapSettings.hidden = true;
         el.atlasInspectorBody.innerHTML =
           '<div class="atlas-empty-state">' +
           '<div class="atlas-empty-title">Nothing selected</div>' +
@@ -593,12 +779,21 @@
           '</div>';
         return;
       }
-      renderAtlasMapForm_(atlasWorkspace.activeMap, false);
+      if (selectedFeature && !atlasWorkspace.showMapProperties) {
+        var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === atlasWorkspace.activeFeatureCategory; })[0];
+        if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = (group ? group.label : "Feature") + " properties";
+        el.atlasInspectorBody.innerHTML = '<div id="atlasFeatureSection"></div><div id="atlasAssetSection"></div>';
+        renderAtlasFeatureSection_();
+        renderAtlasAssetSection_();
+        return;
+      }
+      if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = selectedFeature ? "Map settings" : "Properties";
+      renderAtlasMapForm_(atlasWorkspace.activeMap, false, false, !!atlasWorkspace.selectedLayerId && !selectedFeature);
     }
 
     // The map settings form (create + edit share it). Static structure
     // via innerHTML; values are assigned through the DOM afterwards.
-    function renderAtlasMapForm_(record, isCreate) {
+    function renderAtlasMapForm_(record, isCreate, includeFeatureSections, includeLayerSection) {
       var body = el.atlasInspectorBody;
       body.innerHTML =
         '<div class="atlas-form-title">' + (isCreate ? "New map" : "Map settings") + '</div>' +
@@ -953,9 +1148,13 @@
       actions.appendChild(archiveBtn);
 
       renderAtlasBackgroundSection_();
-      renderAtlasLayerSection_();
-      renderAtlasFeatureSection_();
-      renderAtlasAssetSection_();
+      if (includeFeatureSections !== false) {
+        renderAtlasLayerSection_();
+        renderAtlasFeatureSection_();
+        renderAtlasAssetSection_();
+      } else if (includeLayerSection) {
+        renderAtlasLayerSection_();
+      }
     }
 
     // ---- selected feature (Phase 2 editing) ----
