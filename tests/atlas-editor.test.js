@@ -263,6 +263,12 @@ function sourcePins() {
     /atlasFeatureCategoryIsVisible_\(f\.feature_type\)/.test(canvasSrc) &&
     /function atlasSetFeatureCategory_\(id, fromTool\)/.test(workspaceSrc));
 
+  log("Project is a separate left-nav mode for map settings, not feature editing",
+    /id="atlasProjectTab"/.test(indexSrc) &&
+    /function atlasSetProjectMode_\(\)/.test(workspaceSrc) &&
+    /leftSelectionMode: "project"/.test(workspaceSrc) &&
+    /atlasWorkspace\.leftSelectionMode !== "project"/.test(editorSrc));
+
   log("properties are contextual to the active category with a map-settings switch",
     /selectedFeature && !atlasWorkspace\.showMapProperties/.test(workspaceSrc) &&
     /atlasInspectorMapSettings/.test(indexSrc) &&

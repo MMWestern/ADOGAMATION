@@ -54,6 +54,7 @@
       selectedLayerId: null,
       activeFeatureCategory: "water",
       categoryVisibility: { water: true, land: true, paths: true, symbols: true, regions: true, labels: true, overlay: true },
+      leftSelectionMode: "project",
       showMapProperties: false,
       loading: false,
       creating: false,
@@ -75,6 +76,11 @@
         if (el.atlasLayerNew) {
           bindUiOnce(el.atlasLayerNew, "atlas-layer-new", "click", function () {
             atlasLayerCreate_();
+          });
+        }
+        if (el.atlasProjectTab) {
+          bindUiOnce(el.atlasProjectTab, "atlas-project-tab", "click", function () {
+            atlasSetProjectMode_();
           });
         }
         if (el.atlasInspectorMapSettings) {
@@ -492,6 +498,7 @@
     function atlasRenderFeatureCategoryList_() {
       var host = el.atlasFeatureCategoryList;
       if (!host) return;
+      if (el.atlasProjectTab) el.atlasProjectTab.classList.toggle("is-active", atlasWorkspace.leftSelectionMode === "project");
       host.innerHTML = ATLAS_FEATURE_GROUPS.map(function (group) {
         return '<div class="atlas-feature-category-row" data-atlas-category="' + group.id + '">' +
           '<button type="button" class="atlas-category-select" data-category="' + group.id + '"></button>' +
@@ -504,7 +511,7 @@
         var visible = !atlasWorkspace.categoryVisibility || atlasWorkspace.categoryVisibility[id] !== false;
         var select = row.querySelector(".atlas-category-select");
         var eye = row.querySelector(".atlas-category-visibility");
-        row.classList.toggle("is-active", id === atlasWorkspace.activeFeatureCategory);
+        row.classList.toggle("is-active", atlasWorkspace.leftSelectionMode !== "project" && id === atlasWorkspace.activeFeatureCategory);
         select.textContent = group ? group.label : id;
         select.setAttribute("aria-pressed", id === atlasWorkspace.activeFeatureCategory ? "true" : "false");
         select.title = "Limit selection and editing to " + (group ? group.label : id) + " features";
@@ -522,8 +529,10 @@
 
     function atlasRefreshCategoryTools_() {
       var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === atlasWorkspace.activeFeatureCategory; })[0] || ATLAS_FEATURE_GROUPS[0];
-      if (el.atlasCategoryToolTitle) el.atlasCategoryToolTitle.textContent = group.label + " tools";
-      if (el.atlasActiveCategoryTitle) el.atlasActiveCategoryTitle.textContent = group.label;
+      var isProject = atlasWorkspace.leftSelectionMode === "project";
+      if (el.atlasCategoryToolTitle) el.atlasCategoryToolTitle.textContent = isProject ? "Project settings" : group.label + " tools";
+      if (el.atlasActiveCategoryTitle) el.atlasActiveCategoryTitle.textContent = isProject ? "Project" : group.label;
+      if (el.atlasProjectToolsMessage) el.atlasProjectToolsMessage.hidden = !isProject;
       var buttons = {
         select: el.atlasToolSelect,
         landmass: el.atlasToolLandmass,
@@ -541,8 +550,8 @@
       Object.keys(buttons).forEach(function (tool) {
         var button = buttons[tool];
         if (!button) return;
-        button.hidden = group.tools.indexOf(tool) < 0;
-        button.disabled = !atlasWorkspace.activeMap || !visible || (tool === "label");
+        button.hidden = isProject || group.tools.indexOf(tool) < 0;
+        button.disabled = isProject || !atlasWorkspace.activeMap || !visible || (tool === "label");
       });
     }
 
@@ -550,6 +559,7 @@
       var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === id; })[0];
       if (!group) return;
       atlasWorkspace.activeFeatureCategory = id;
+      atlasWorkspace.leftSelectionMode = "types";
       atlasWorkspace.showMapProperties = false;
       var selected = typeof atlasEditorFeatureById_ === "function"
         ? atlasEditorFeatureById_(atlasEditor && atlasEditor.selectedFeatureId)
@@ -565,6 +575,23 @@
           atlasEditorCancelDrawing_();
           atlasEditor.tool = "select";
         }
+      }
+      atlasRenderFeatureCategoryList_();
+      atlasRefreshCategoryTools_();
+      if (typeof atlasRefreshToolButtons_ === "function") atlasRefreshToolButtons_();
+      if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
+      renderAtlasInspector();
+    }
+
+    function atlasSetProjectMode_() {
+      atlasWorkspace.leftSelectionMode = "project";
+      atlasWorkspace.showMapProperties = true;
+      if (typeof atlasEditor !== "undefined") {
+        atlasEditorCancelDrawing_();
+        atlasEditor.tool = "select";
+        atlasEditor.selectedFeatureId = null;
+        atlasEditor.selectedVertexIndex = null;
+        atlasEditor.drag = null;
       }
       atlasRenderFeatureCategoryList_();
       atlasRefreshCategoryTools_();
@@ -750,7 +777,8 @@
       var selectedFeature = typeof atlasEditorFeatureById_ === "function"
         ? atlasEditorFeatureById_(atlasEditor && atlasEditor.selectedFeatureId)
         : null;
-      if (selectedFeature && atlasFeatureCategoryForType_(selectedFeature.feature_type) !== atlasWorkspace.activeFeatureCategory) {
+      if (selectedFeature && (atlasWorkspace.leftSelectionMode === "project" ||
+          atlasFeatureCategoryForType_(selectedFeature.feature_type) !== atlasWorkspace.activeFeatureCategory)) {
         selectedFeature = null;
       }
       if (selectedFeature && !atlasFeatureCategoryIsVisible_(selectedFeature.feature_type)) selectedFeature = null;
@@ -787,7 +815,10 @@
         renderAtlasAssetSection_();
         return;
       }
-      if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = selectedFeature ? "Map settings" : "Properties";
+      if (el.atlasInspectorTitle) {
+        el.atlasInspectorTitle.textContent = selectedFeature ? "Map settings"
+          : (atlasWorkspace.leftSelectionMode === "project" ? "Project settings" : "Map settings");
+      }
       renderAtlasMapForm_(atlasWorkspace.activeMap, false, false, !!atlasWorkspace.selectedLayerId && !selectedFeature);
     }
 
@@ -1162,9 +1193,10 @@
       var body = el.atlasInspectorBody;
       if (!body) return;
       var category = atlasWorkspace.activeFeatureCategory || "water";
+      var isProject = atlasWorkspace.leftSelectionMode === "project";
       Array.prototype.forEach.call(body.querySelectorAll("[data-atlas-property-category]"), function (section) {
         var groups = String(section.getAttribute("data-atlas-property-category") || "").split(/\s+/);
-        section.hidden = groups.indexOf(category) < 0;
+        section.hidden = !isProject && groups.indexOf(category) < 0;
       });
     }
 
