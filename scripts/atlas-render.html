@@ -48,7 +48,52 @@
     // Add seeded point-scale roughness to only one end section of an
     // open path. The section boundary and both path endpoints remain
     // fixed; the remaining points are returned unchanged.
-    function atlasRoughenPathEndSection_(points, amplitude, seed, fraction, fromStart) {
+    function atlasRoughenPathTapered_(points, amplitude, seed, levels) {
+      var pts = (Array.isArray(points) ? points : []).map(function (p) { return { x: p.x, y: p.y }; });
+      var amp = Number(amplitude) || 0;
+      var depth = Math.max(0, Math.floor(levels != null ? levels : 2));
+      if (pts.length < 2 || amp <= 0 || depth === 0) return pts;
+      var progress = [];
+      var total = atlasPathLength(pts, 1) || 1;
+      var walked = 0;
+      progress.push(0);
+      for (var p = 1; p < pts.length; p++) {
+        walked += atlasDistance(pts[p - 1], pts[p], 1);
+        progress.push(walked / total);
+      }
+      var rnd = atlasSeededRandom(seed);
+      for (var lvl = 0; lvl < depth; lvl++) {
+        var next = [];
+        var nextProgress = [];
+        for (var i = 0; i < pts.length - 1; i++) {
+          var a = pts[i];
+          var b = pts[i + 1];
+          var u0 = progress[i];
+          var u1 = progress[i + 1];
+          var u = (u0 + u1) / 2;
+          var fade = u * u * (3 - 2 * u); // smoothstep: no wiggle at the thin tip
+          var dx = b.x - a.x;
+          var dy = b.y - a.y;
+          var len = Math.hypot(dx, dy) || 1;
+          var offset = (rnd() * 2 - 1) * amp * fade;
+          next.push(a);
+          nextProgress.push(u0);
+          next.push({
+            x: (a.x + b.x) / 2 + (-dy / len) * offset,
+            y: (a.y + b.y) / 2 + (dx / len) * offset
+          });
+          nextProgress.push(u);
+        }
+        next.push(pts[pts.length - 1]);
+        nextProgress.push(1);
+        pts = next;
+        progress = nextProgress;
+        amp *= 0.55;
+      }
+      return pts;
+    }
+
+    function atlasRoughenPathEndSection_(points, amplitude, seed, fraction, fromStart, fadeAtThinEnd) {
       var source = (Array.isArray(points) ? points : []).map(function (p) { return { x: p.x, y: p.y }; });
       var amp = Number(amplitude) || 0;
       var part = Math.max(0, Math.min(1, Number(fraction) || 0));
@@ -85,7 +130,9 @@
           section = ordered.slice(0, i).concat([boundary]);
           remainder = [boundary].concat(ordered.slice(i));
         }
-        var roughSection = atlasRoughenPath(section, amp, seed, { levels: 2, closed: false });
+        var roughSection = fadeAtThinEnd
+          ? atlasRoughenPathTapered_(section, amp, seed, 2)
+          : atlasRoughenPath(section, amp, seed, { levels: 2, closed: false });
         var result = roughSection.slice(0, -1).concat(remainder);
         return fromStart === false ? result.reverse() : result;
       }
@@ -156,7 +203,7 @@
       if (sourceRough > 0 && thinSection && thinSection.fraction > 0) {
         var thinSeed = String(params.seed != null ? params.seed : 0) + "|thin-end";
         shaped = atlasRoughenPathEndSection_(shaped, sourceRough * spacing, thinSeed,
-          thinSection.fraction, thinSection.fromStart);
+          thinSection.fraction, thinSection.fromStart, params.sourceFade !== false);
       }
 
       // Curve detail = samples per point spacing (uniform density
@@ -414,7 +461,7 @@
     function atlasRiverShape_(mapRecord, featureParams, featureStyle) {
       var master = (mapRecord && mapRecord.style_overrides && mapRecord.style_overrides.river) || {};
       var shape = Object.assign({}, featureParams || {});
-      ["segments", "tension", "roughness", "sourceRoughness", "seed"].forEach(function (k) {
+      ["segments", "tension", "roughness", "sourceRoughness", "sourceFade", "seed"].forEach(function (k) {
         if (master[k] != null) shape[k] = master[k];
       });
       var style = atlasRiverStyle_(mapRecord, featureStyle || null);
@@ -423,6 +470,7 @@
       shape.sourceWidth = isFinite(sourceWidth) && sourceWidth >= 0 ? sourceWidth : 0;
       shape.mouthWidth = isFinite(mouthWidth) && mouthWidth >= 0 ? mouthWidth : 4.5;
       if (shape.sourceRoughness == null) shape.sourceRoughness = Number(style.sourceRoughness) || 0;
+      if (shape.sourceFade == null) shape.sourceFade = style.sourceFade !== false;
       shape.closed = false;
       return shape;
     }
@@ -1690,7 +1738,7 @@
         },
         river: {
           color: "#8fb9cc", edgeColor: "#4c7488",
-          sourceWidth: 0, mouthWidth: 4.5, edgeWidth: 0.7, sourceRoughness: 0,
+          sourceWidth: 0, mouthWidth: 4.5, edgeWidth: 0.7, sourceRoughness: 0, sourceFade: true,
           bankColor: "#d5c9a4", bankWidth: 1.2, mouthFade: 3
         },
         road: { color: "#d9b98a", casingColor: "#6b4a2f", weight: 6 },
@@ -1722,7 +1770,7 @@
         },
         river: {
           color: "#7fa9c2", edgeColor: "#3f6277",
-          sourceWidth: 0, mouthWidth: 5, edgeWidth: 0.8, sourceRoughness: 0,
+          sourceWidth: 0, mouthWidth: 5, edgeWidth: 0.8, sourceRoughness: 0, sourceFade: true,
           bankColor: "#efe4c1", bankWidth: 1.4, mouthFade: 3
         },
         road: { color: "#8a6a45", casingColor: "#5f4326", weight: 2, dashArray: "6 4" },

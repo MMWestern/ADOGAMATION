@@ -186,7 +186,14 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("wiggliness is a master derivation control (stored params stay, closed stays false)",
     shape.roughness === 3 && shape.sourceRoughness === 0.25 &&
     shape.sourceWidth === 0 && shape.mouthWidth === 10 &&
+    shape.sourceFade === true &&
     shape.segments === 8 && shape.tension === 0.5 && shape.closed === false);
+
+  const noSourceFadeShape = api.atlasRiverShape_({
+    style_preset: "natural", style_overrides: { river: { sourceRoughness: 0.4, sourceFade: false } }
+  }, {}, { sourceWidth: 0, mouthWidth: 10 });
+  log("the River master can disable the thin-end fade without disabling wiggle",
+    noSourceFadeShape.sourceRoughness === 0.4 && noSourceFadeShape.sourceFade === false);
 
   const plain = api.atlasLineDerived(path2, { segments: 8, tension: 0.5, closed: false });
   const wiggly = api.atlasLineDerived(path2, shape);
@@ -561,6 +568,8 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   const straight = [{ x: 0, y: 0 }, { x: 100, y: 0 }];
   const sourceOnly = api.atlasRoughenPathEndSection_(straight, 8, "thin-source", 0.5, true);
   const mouthOnly = api.atlasRoughenPathEndSection_(straight, 8, "thin-mouth", 0.5, false);
+  const fadedSource = api.atlasRoughenPathEndSection_(straight, 8, "thin-source", 0.5, true, true);
+  const uniformSource = api.atlasRoughenPathEndSection_(straight, 8, "thin-source", 0.5, true, false);
   const sourceBoundary = sourceOnly.findIndex(function (p) { return p.x === 50 && p.y === 0; });
   log("source-only wiggle keeps endpoints and leaves the thick half unchanged",
     sourceOnly[0].x === 0 && sourceOnly[sourceOnly.length - 1].x === 100 && sourceBoundary >= 0 &&
@@ -572,6 +581,16 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     mouthOnly[0].x === 0 && mouthOnly[mouthOnly.length - 1].x === 100 && mouthBoundary >= 0 &&
     JSON.stringify(mouthOnly.slice(0, mouthBoundary + 1)) === JSON.stringify([{ x: 0, y: 0 }, { x: 50, y: 0 }]),
     "points=" + mouthOnly.length);
+  const earlyOffset = function (path) {
+    var point = path.reduce(function (best, p) {
+      return Math.abs(p.x - 12.5) < Math.abs(best.x - 12.5) ? p : best;
+    }, path[0]);
+    return Math.abs(point.y);
+  };
+  log("fade-at-source tapers thin-end wiggle toward zero at the source tip",
+    earlyOffset(fadedSource) < earlyOffset(uniformSource) &&
+    fadedSource[0].x === 0 && fadedSource[0].y === 0,
+    JSON.stringify({ faded: earlyOffset(fadedSource), uniform: earlyOffset(uniformSource) }));
 
   const thinDraw = api.atlasLineDerived(straight, {
     segments: 8, tension: 0.5, roughness: 0, sourceRoughness: 0.4,

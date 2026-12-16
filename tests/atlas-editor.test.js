@@ -369,6 +369,8 @@ function sourcePins() {
     /Wiggliness \(x spacing\)[\s\S]*?id="atlasRiverMasterRough" type="number" min="0" max="0\.6" step="0\.05"/.test(workspaceSrc) &&
     /Thin-end wiggle \(x spacing\)[\s\S]*?id="atlasRiverMasterSourceRough" type="number" min="0" max="0\.6" step="0\.05"/.test(workspaceSrc) &&
     /\["atlasRiverMasterSourceRough", "sourceRoughness", "num"\]/.test(workspaceSrc) &&
+    /id="atlasRiverMasterSourceFade" type="checkbox"/.test(workspaceSrc) &&
+    /setRiverMaster\("sourceFade", this\.checked\)/.test(workspaceSrc) &&
     /id="atlasRiverMasterTension"/.test(workspaceSrc) &&
     /id="atlasRiverMasterFade"/.test(workspaceSrc) &&
     /\["atlasRiverMasterFade", "mouthFade", "num"\]/.test(workspaceSrc) &&
