@@ -11,7 +11,7 @@
     // ============================================================
 
     var atlasEditor = {
-      tool: "select",            // select | landmass | freehand | lake | region | road | river | stamp | scatter
+      tool: "select",            // select | landmass | freehand | lake | region | road | river | stamp | scatter | label
       asset: null,               // armed library asset {assetId, src, w, h} for stamp/scatter
       drawing: [],               // in-progress control points (Atlas {x,y})
       selectedFeatureId: null,
@@ -120,6 +120,8 @@
           atlasEditorSelectAt_(at);
         } else if (atlasEditor.tool === "stamp") {
           atlasEditorCommitStamp_(at);
+        } else if (atlasEditor.tool === "label") {
+          if (atlasEditorShouldPlaceLabel_(ev)) atlasEditorCommitLabel_(at);
         } else if (atlasEditor.tool !== "freehand") {
           atlasEditorPushPoint_(at);
         }
@@ -129,7 +131,8 @@
           atlasEditorInsertVertexAt_(atlasFromLeaflet(ev.latlng));
           return;
         }
-        if (atlasEditor.tool !== "select" && atlasEditor.tool !== "freehand" && atlasEditor.tool !== "stamp") {
+        if (atlasEditor.tool !== "select" && atlasEditor.tool !== "freehand" &&
+            atlasEditor.tool !== "stamp" && atlasEditor.tool !== "label") {
           atlasEditorCommitDrawing_();
         }
       });
@@ -224,6 +227,11 @@
       if (!atlasEditor.suppressNextClick) return true;
       atlasEditor.suppressNextClick = false;
       return false;
+    }
+
+    function atlasEditorShouldPlaceLabel_(ev) {
+      var detail = Number(ev && ev.originalEvent && ev.originalEvent.detail);
+      return !isFinite(detail) || detail <= 1;
     }
 
     var atlasEditorRepaintQueued_ = false;
@@ -561,7 +569,7 @@
     function atlasEditorNextName_(featureType) {
       var labels = {
         landmass: "Landmass", lake: "Lake", region: "Region", field: "Region",
-        road: "Road", river: "River", asset: "Stamp", scatter: "Scatter"
+        road: "Road", river: "River", asset: "Stamp", scatter: "Scatter", label: "Label"
       };
       var n = (atlasWorkspace.features || []).filter(function (f) {
         return f.feature_type === featureType;
@@ -572,10 +580,28 @@
     // Enter/double-click commit: routes by tool kind.
     function atlasEditorCommitDrawing_() {
       var tool = atlasEditor.tool;
-      if (tool === "select" || tool === "freehand" || tool === "stamp") return;
+      if (tool === "select" || tool === "freehand" || tool === "stamp" || tool === "label") return;
       if (tool === "road" || tool === "river") atlasEditorCommitPath_(tool);
       else if (tool === "scatter") atlasEditorCommitScatter_();
       else atlasEditorCommitRing_(tool, "click");
+    }
+
+    // Labels are single-click point features. The text starts as a
+    // numbered default and can be edited in the Properties inspector.
+    function atlasEditorCommitLabel_(at) {
+      if (!at || !isFinite(Number(at.x)) || !isFinite(Number(at.y))) return;
+      var text = atlasEditorNextName_("label");
+      atlasEditorSaveNew_({
+        feature_type: "label",
+        name: text,
+        geometry: {
+          schemaVersion: 1,
+          type: "Point",
+          coordinates: [[Number(at.x), Number(at.y)]],
+          params: {}
+        },
+        label: { text: text, size: "place", rotate: 0 }
+      });
     }
 
     // ---- stamping (spec 6.5: one source asset, many placements) ----
@@ -701,9 +727,10 @@
         map_id: atlasCanvas.record.id,
         layer_id: atlasWorkspace.selectedLayerId || null,
         feature_type: draft.feature_type,
-        name: atlasEditorNextName_(draft.feature_type),
+        name: draft.name || atlasEditorNextName_(draft.feature_type),
         geometry: draft.geometry,
         style: {},
+        label: draft.label || null,
         sort_order: (atlasWorkspace.features || []).length
       };
       atlasEditorRefreshMeasure_(row);
@@ -930,7 +957,7 @@
           var toolKeys = {
             v: "select", l: "landmass", f: "freehand",
             k: "lake", g: "region", d: "road", w: "river",
-            s: "stamp", b: "scatter"
+            s: "stamp", b: "scatter", t: "label"
           };
           var tool = toolKeys[ev.key.toLowerCase()];
           if (tool) {

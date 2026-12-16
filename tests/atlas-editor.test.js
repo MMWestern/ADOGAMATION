@@ -129,7 +129,7 @@ function loadRiverEnv(features) {
 }
 
 function loadPointEditEnv(feature) {
-  const world = { features: [feature], selectedLayerId: null };
+  const world = { features: feature ? [feature] : [], selectedLayerId: null };
   const history = [];
   const calls = [];
   const statuses = [];
@@ -144,13 +144,16 @@ function loadPointEditEnv(feature) {
     "\nreturn { atlasEditor: atlasEditor, atlasEditorInsertVertexAt_: atlasEditorInsertVertexAt_," +
     " atlasEditorDeleteVertex_: atlasEditorDeleteVertex_," +
     " atlasEditorSuppressNextClick_: atlasEditorSuppressNextClick_," +
-    " atlasEditorShouldSelectMapClick_: atlasEditorShouldSelectMapClick_ };"
+    " atlasEditorShouldSelectMapClick_: atlasEditorShouldSelectMapClick_," +
+    " atlasEditorShouldPlaceLabel_: atlasEditorShouldPlaceLabel_," +
+    " atlasEditorCommitLabel_: atlasEditorCommitLabel_ };"
   );
-  const api = load(world, { map: map, record: { style_preset: "natural" } }, {},
+  const api = load(world, { map: map, record: { id: 77, style_preset: "natural" } }, {},
     function (method, args) {
       calls.push({ method: method, payload: args && args[0] });
       if (method === "saveAtlasFeature") {
         const row = JSON.parse(args[0]);
+        row.id = row.id || 99;
         row.revision = (row.revision || 0) + 1;
         return Promise.resolve({ feature: row });
       }
@@ -249,6 +252,24 @@ async function pointEditPins() {
     ignoredReleaseClick && nextIntentionalClick && env.rafQueue.length === 1);
 }
 
+async function labelPins() {
+  const env = loadPointEditEnv(null);
+  env.api.atlasEditorCommitLabel_({ x: 42, y: 17 });
+  await Promise.resolve();
+  const saved = env.calls.filter(function (c) { return c.method === "saveAtlasFeature"; })[0];
+  const feature = saved && JSON.parse(saved.payload);
+  log("placing a label saves a single point feature with editable label defaults",
+    !!feature && feature.map_id === 77 && feature.feature_type === "label" &&
+    feature.name === "Label 1" && feature.label.text === "Label 1" &&
+    feature.label.size === "place" && feature.label.rotate === 0 &&
+    feature.geometry.type === "Point" && JSON.stringify(feature.geometry.coordinates) === "[[42,17]]" &&
+    env.history.length === 1 && env.history[0].label === "Draw label");
+  log("label placement ignores the second click of a double-click",
+    env.api.atlasEditorShouldPlaceLabel_({ originalEvent: { detail: 1 } }) &&
+    !env.api.atlasEditorShouldPlaceLabel_({ originalEvent: { detail: 2 } }) &&
+    env.api.atlasEditorShouldPlaceLabel_({}));
+}
+
 function sourcePins() {
   log("selection hit-tests the stored geometry (the painted world stays non-interactive)",
     /function atlasEditorHitTest_\(at\)/.test(editorSrc) &&
@@ -259,6 +280,7 @@ function sourcePins() {
   log("feature categories scope selection and creation while visibility eyes only hide their group",
     /id: "water", label: "Water", types: \["river", "lake"\]/.test(workspaceSrc) &&
     /id: "symbols", label: "Symbols", types: \["asset", "scatter"\]/.test(workspaceSrc) &&
+    /id: "labels", label: "Labels", types: \["label"\], tools: \["select", "label"\]/.test(workspaceSrc) &&
     /if \(!atlasEditorFeatureAllowedInCategory_\(f\)\) continue;/.test(editorSrc) &&
     /atlasFeatureCategoryIsVisible_\(f\.feature_type\)/.test(canvasSrc) &&
     /function atlasSetFeatureCategory_\(id, fromTool\)/.test(workspaceSrc));
@@ -505,6 +527,18 @@ function sourcePins() {
     /id="atlasBrushReseed"/.test(workspaceSrc) &&
     /sc\.seed = Number\(host\.querySelector\("#atlasBrushSeed"\)\.value\)/.test(workspaceSrc));
 
+  log("Labels can be placed and their text, style, rotation and colour edited in Properties",
+    /id="atlasToolLabel"[^>]*>Label<\/button>/.test(indexSrc) &&
+    /atlas-tool-label": el\.atlasToolLabel/.test(workspaceSrc) &&
+    /button\.disabled = isProject \|\| !atlasWorkspace\.activeMap \|\| !visible/.test(workspaceSrc) &&
+    /t: "label"/.test(editorSrc) &&
+    /function atlasEditorCommitLabel_\(at\)/.test(editorSrc) &&
+    /id="atlasFeatureLabelSize"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelRotation"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelColor"/.test(workspaceSrc) &&
+    /label\.text = labelText;[\s\S]*?label\.size = labelSizeEl\.value[\s\S]*?label\.rotate = isFinite\(rotation\)/.test(workspaceSrc) &&
+    /label: draft\.label \|\| null/.test(editorSrc));
+
   log("the library offers categories, search, arming and upload (spec 7.1)",
     /function renderAtlasAssetSection_\(\)/.test(workspaceSrc) &&
     /id="atlasAssetSearch"/.test(workspaceSrc) &&
@@ -525,6 +559,7 @@ function sourcePins() {
     /id="atlasToolRiver"/.test(indexSrc) &&
     /id="atlasToolStamp"/.test(indexSrc) &&
     /id="atlasToolScatter"/.test(indexSrc) &&
+    /id="atlasToolLabel"/.test(indexSrc) &&
     /id="atlasUndoBtn"/.test(indexSrc) &&
     /function atlasRefreshToolButtons_\(\)/.test(workspaceSrc) &&
     /function atlasRefreshHistoryButtons_\(\)/.test(workspaceSrc));
@@ -532,7 +567,7 @@ function sourcePins() {
   log("the tool single-key shortcuts are real (the toolbar titles advertise them)",
     /v: "select", l: "landmass", f: "freehand"/.test(editorSrc) &&
     /k: "lake", g: "region", d: "road", w: "river",/.test(editorSrc) &&
-    /s: "stamp", b: "scatter"/.test(editorSrc));
+    /s: "stamp", b: "scatter", t: "label"/.test(editorSrc));
 
   log("the history and editor modules load before the workspace",
     clientSrc.indexOf("include('scripts/atlas-history')") < clientSrc.indexOf("include('scripts/atlas-editor')") &&
@@ -543,6 +578,7 @@ function sourcePins() {
   await behavioralPins();
   riverEndPins();
   await pointEditPins();
+  await labelPins();
   sourcePins();
   console.log("");
   console.log(passed + " passed, " + failed + " failed");

@@ -103,7 +103,8 @@
             "atlas-tool-road": el.atlasToolRoad,
             "atlas-tool-river": el.atlasToolRiver,
             "atlas-tool-stamp": el.atlasToolStamp,
-            "atlas-tool-scatter": el.atlasToolScatter
+            "atlas-tool-scatter": el.atlasToolScatter,
+            "atlas-tool-label": el.atlasToolLabel
           };
           Object.keys(atlasToolButtons).forEach(function (key) {
             var btn = atlasToolButtons[key];
@@ -547,7 +548,7 @@
         var button = buttons[tool];
         if (!button) return;
         button.hidden = isProject || group.tools.indexOf(tool) < 0;
-        button.disabled = isProject || !atlasWorkspace.activeMap || !visible || (tool === "label");
+        button.disabled = isProject || !atlasWorkspace.activeMap || !visible;
       });
     }
 
@@ -1253,9 +1254,11 @@
       var params = (f.geometry && f.geometry.params) || {};
       var isAsset = f.feature_type === "asset";
       var isScatter = f.feature_type === "scatter";
+      var isLabel = f.feature_type === "label";
+      var labelData = isLabel && f.label && typeof f.label === "object" ? f.label : {};
       host.innerHTML =
-        '<div class="atlas-form-title">Selected feature</div>' +
-        '<label class="atlas-form-field"><span>Name</span><input id="atlasFeatureName" type="text" /></label>' +
+        '<div class="atlas-form-title">' + (isLabel ? "Selected label" : "Selected feature") + '</div>' +
+        '<label class="atlas-form-field"><span id="atlasFeatureNameLabel">Name</span><input id="atlasFeatureName" type="text" /></label>' +
         '<div class="tiny muted" id="atlasFeatureMeta"></div>' +
         '<div class="atlas-form-row" id="atlasFeatureParamsRow">' +
         '<label class="atlas-form-field"><span>Roughness</span><input id="atlasFeatureRough" type="number" min="0" step="0.5" /></label>' +
@@ -1275,6 +1278,19 @@
         '<div class="atlas-form-row" id="atlasFeatureAssetRow">' +
         '<label class="atlas-form-field"><span>Scale</span><input id="atlasFeatureScale" type="number" min="0.1" step="0.1" /></label>' +
         '<label class="atlas-form-field"><span>Rotation</span><input id="atlasFeatureRotation" type="number" step="5" /></label>' +
+        '</div>' +
+        '<div id="atlasFeatureLabelRow">' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Label style</span><select id="atlasFeatureLabelSize">' +
+        '<option value="region">Region</option><option value="ocean">Ocean</option>' +
+        '<option value="place">Place</option><option value="landmark">Landmark</option></select></label>' +
+        '<label class="atlas-form-field"><span>Rotation (degrees)</span><input id="atlasFeatureLabelRotation" type="number" min="-360" max="360" step="5" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Colour source</span><select id="atlasFeatureLabelColorMode">' +
+        '<option value="preset">Map preset</option><option value="custom">Custom</option></select></label>' +
+        '<label class="atlas-form-field"><span>Custom colour</span><input id="atlasFeatureLabelColor" type="color" /></label>' +
+        '</div>' +
         '</div>' +
         '<div id="atlasFeatureBrushRow">' +
         '<div class="tiny muted" id="atlasFeatureBrushAsset"></div>' +
@@ -1304,13 +1320,20 @@
       var assetRow = host.querySelector("#atlasFeatureAssetRow");
       var scaleEl = host.querySelector("#atlasFeatureScale");
       var rotationEl = host.querySelector("#atlasFeatureRotation");
+      var nameLabelEl = host.querySelector("#atlasFeatureNameLabel");
+      var labelRow = host.querySelector("#atlasFeatureLabelRow");
+      var labelSizeEl = host.querySelector("#atlasFeatureLabelSize");
+      var labelRotationEl = host.querySelector("#atlasFeatureLabelRotation");
+      var labelColorEl = host.querySelector("#atlasFeatureLabelColor");
+      var labelColorModeEl = host.querySelector("#atlasFeatureLabelColorMode");
       var brushRow = host.querySelector("#atlasFeatureBrushRow");
       var riverRow = host.querySelector("#atlasFeatureRiverRow");
       var riverFlipRow = host.querySelector("#atlasRiverFlipRow");
       var riverMouthEl = host.querySelector("#atlasRiverMouthW");
       var riverFadeEl = host.querySelector("#atlasRiverFade");
       var layerEl = host.querySelector("#atlasFeatureLayer");
-      nameEl.value = String(f.name || "");
+      nameLabelEl.textContent = isLabel ? "Text on map" : "Name";
+      nameEl.value = String((isLabel && labelData.text) || f.name || "");
       // Show the LIVE measurement (geometry + current calibration),
       // falling back to the stored cache - a recalibrated map never
       // shows a stale length.
@@ -1325,7 +1348,19 @@
       // one clear set of knobs at a time.
       paramsRow.style.display = isRing && !isScatter ? "" : "none";
       assetRow.style.display = isAsset ? "" : "none";
+      labelRow.style.display = isLabel ? "" : "none";
       brushRow.style.display = isScatter ? "" : "none";
+      if (isLabel) {
+        var size = String(labelData.size || "place");
+        labelSizeEl.value = ["region", "ocean", "place", "landmark"].indexOf(size) >= 0 ? size : "place";
+        var labelRotation = Number(labelData.rotate);
+        labelRotationEl.value = String(isFinite(labelRotation) ? labelRotation : 0);
+        var storedColor = String(labelData.color || "");
+        var storedColorIsHex = /^#[0-9a-f]{6}$/i.test(storedColor);
+        labelColorModeEl.value = storedColor ? "custom" : "preset";
+        labelColorEl.value = storedColorIsHex ? storedColor : "#334455";
+        labelColorEl.disabled = !storedColor;
+      }
       var isRiver = f.feature_type === "river";
       var baseRiver = typeof atlasRiverStyle_ === "function"
         ? atlasRiverStyle_(atlasCanvas.record, null)
@@ -1376,6 +1411,7 @@
       // the true pre-edit state even though the preview mutated the
       // row in place.
       var editBefore = null;
+      var labelColorChanged = false;
       function applyFeatureEdits_() {
         f.name = nameEl.value.trim() || f.name;
         if (isRing || isAsset) {
@@ -1413,6 +1449,18 @@
           sc.minScale = Number(host.querySelector("#atlasBrushMin").value) || 0.7;
           sc.maxScale = Number(host.querySelector("#atlasBrushMax").value) || 1.3;
         }
+        if (isLabel) {
+          var label = f.label && typeof f.label === "object" ? JSON.parse(JSON.stringify(f.label)) : {};
+          var labelText = nameEl.value.trim() || f.name || "Label";
+          f.name = labelText;
+          label.text = labelText;
+          label.size = labelSizeEl.value || "place";
+          var rotation = Number(labelRotationEl.value);
+          label.rotate = isFinite(rotation) ? rotation : 0;
+          if (labelColorModeEl.value === "preset") delete label.color;
+          else if (labelColorChanged || !label.color) label.color = labelColorEl.value;
+          f.label = label;
+        }
         f.layer_id = layerEl.value ? Number(layerEl.value) : null;
       }
       var liveQueued = false;
@@ -1449,9 +1497,23 @@
           atlasSetStatus_("Could not save the feature: " + ((err && err.message) || err));
         });
       }
-      [nameEl, roughEl, seedEl, scaleEl, rotationEl, riverMouthEl, layerEl].forEach(function (elm) {
+      [nameEl, roughEl, seedEl, scaleEl, rotationEl, riverMouthEl, layerEl,
+        labelSizeEl, labelRotationEl].forEach(function (elm) {
         elm.addEventListener("input", liveFeatureEdit_);
         elm.addEventListener("change", saveFeatureFields);
+      });
+      labelColorEl.addEventListener("input", function () {
+        labelColorChanged = true;
+        liveFeatureEdit_();
+      });
+      labelColorEl.addEventListener("change", function () {
+        labelColorChanged = true;
+        saveFeatureFields();
+      });
+      labelColorModeEl.addEventListener("change", function () {
+        labelColorChanged = true;
+        labelColorEl.disabled = labelColorModeEl.value !== "custom";
+        saveFeatureFields();
       });
       if (isRiver) {
         // Flip which end is the mouth: pure style (the drawn
@@ -1653,7 +1715,8 @@
         road: el.atlasToolRoad,
         river: el.atlasToolRiver,
         stamp: el.atlasToolStamp,
-        scatter: el.atlasToolScatter
+        scatter: el.atlasToolScatter,
+        label: el.atlasToolLabel
       };
       Object.keys(buttons).forEach(function (name) {
         if (buttons[name]) buttons[name].classList.toggle("is-active", tool === name);
