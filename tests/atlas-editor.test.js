@@ -168,9 +168,21 @@ function sourcePins() {
     !/interactive: true/.test(editorSrc));
 
   log("vertex handles edit the stored CONTROL points (originals preserved, spec p8)",
-    /function atlasEditorHandleAt_\(at\)/.test(editorSrc) &&
+    /function atlasEditorHandleAt_\(at, containerPoint\)/.test(editorSrc) &&
+    /atlasEditorHandleAt_\(at, ev\.containerPoint\)/.test(editorSrc) &&
+    /atlasEditorNearestHandleIndex_\(screenPoints, clickPoint, ATLAS_HANDLE_HIT_PX\)/.test(editorSrc) &&
+    /map\.latLngToContainerPoint\(atlasToLeaflet\(point\)\)/.test(editorSrc) &&
     /f\.geometry\.coordinates\[atlasEditor\.drag\.index\] = \[at\.x, at\.y\]/.test(editorSrc) &&
     /function atlasEditorDrawnPoints_\(f\)[\s\S]*?atlasCoastlineDerived\(coords, g\.params \|\| \{\}\)/.test(editorSrc));
+
+  const nearestSource = editorSrc.match(/function atlasEditorNearestHandleIndex_\([\s\S]*?\n    \}/);
+  let nearestHandle = null;
+  try {
+    nearestHandle = nearestSource && new Function(nearestSource[0] + "\nreturn atlasEditorNearestHandleIndex_;")();
+  } catch (e) {}
+  log("when close handle hit regions overlap, the nearest visible vertex wins",
+    !!nearestHandle && nearestHandle([{ x: 0, y: 0 }, { x: 7, y: 0 }], { x: 6.5, y: 0 }, 8) === 1 &&
+    nearestHandle([{ x: 0, y: 0 }, { x: 7, y: 0 }], { x: 30, y: 0 }, 8) === -1);
 
   log("ring and path commits store control points + derivation params, never derived geometry",
     /function atlasEditorCommitRing_\(featureType, mode\)/.test(editorSrc) &&

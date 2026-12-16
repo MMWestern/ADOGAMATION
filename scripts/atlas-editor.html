@@ -22,6 +22,7 @@
     };
 
     var ATLAS_EDIT_HIT = 9;      // map-unit click tolerance around lines/points
+    var ATLAS_HANDLE_HIT_PX = 8; // screen-pixel radius around visible vertex handles
 
     // ---- tool switching ----
 
@@ -117,7 +118,7 @@
           return;
         }
         if (atlasEditor.tool === "select") {
-          var handle = atlasEditorHandleAt_(at);
+          var handle = atlasEditorHandleAt_(at, ev.containerPoint);
           if (handle) {
             atlasEditor.drag = handle;
             map.dragging.disable();
@@ -311,20 +312,40 @@
       });
     }
 
-    // Handles are hit-tested in map space like everything else.
-    function atlasEditorHandleAt_(at) {
+    // When handle hit regions overlap, the visible nearest point wins -
+    // never the first stored coordinate that happens to be in range.
+    function atlasEditorNearestHandleIndex_(screenPoints, at, hitRadius) {
+      var bestIndex = -1;
+      var bestDistance = Infinity;
+      var radius = Math.max(0, Number(hitRadius) || 0);
+      (screenPoints || []).forEach(function (p, i) {
+        var d = Math.hypot(p.x - at.x, p.y - at.y);
+        if (d <= radius && d < bestDistance) {
+          bestDistance = d;
+          bestIndex = i;
+        }
+      });
+      return bestIndex;
+    }
+
+    // Handles are picked in screen space to match their fixed-pixel
+    // circleMarker size at every zoom level.
+    function atlasEditorHandleAt_(at, containerPoint) {
       var f = atlasEditorFeatureById_(atlasEditor.selectedFeatureId);
       if (!f) return null;
+      var map = atlasCanvas.map;
+      if (!map) return null;
       var coords = f.geometry.coordinates || [];
-      for (var i = 0; i < coords.length; i++) {
-        var p = Array.isArray(coords[i]) ? { x: Number(coords[i][0]), y: Number(coords[i][1]) } : coords[i];
-        if (atlasDistance(p, at, 1) <= ATLAS_EDIT_HIT * 0.8) {
-          atlasEditor.drag = { featureId: f.id, index: i };
-          atlasEditor.drag.before = JSON.parse(JSON.stringify(f));
-          return atlasEditor.drag;
-        }
-      }
-      return null;
+      var clickPoint = containerPoint || map.latLngToContainerPoint(atlasToLeaflet(at));
+      var screenPoints = coords.map(function (p) {
+        var point = Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
+        return map.latLngToContainerPoint(atlasToLeaflet(point));
+      });
+      var index = atlasEditorNearestHandleIndex_(screenPoints, clickPoint, ATLAS_HANDLE_HIT_PX);
+      if (index < 0) return null;
+      atlasEditor.drag = { featureId: f.id, index: index };
+      atlasEditor.drag.before = JSON.parse(JSON.stringify(f));
+      return atlasEditor.drag;
     }
 
     // ---- auto length (plan: roads/paths "auto length") ----
