@@ -297,7 +297,7 @@ function sourcePins() {
   log("row identity survives saves (consecutive edits can never phantom-conflict)",
     /function atlasEditorReplaceLocal_\(row\)[\s\S]*?Object\.keys\(row\)\.forEach\(function \(k\) \{ target\[k\] = row\[k\]; \}\)/.test(editorSrc));
 
-  log("river mouths are computed at paint time (they dissolve where they meet)",
+  log("river mouths are computed at paint time (shore chords, flush river joins)",
     /atlasRiverMouth_\(mouthAt, mouthPrev, features, atlasCanvas\.record, f\.id\)/.test(canvasSrc) &&
     /mouthExtension: mouth \? mouth\.extension : 0/.test(canvasSrc) &&
     /mouthKind: mouth \? mouth\.kind : null/.test(canvasSrc) &&
@@ -307,7 +307,7 @@ function sourcePins() {
     /atlasRiverJunction_\(f, landF, atlasCanvas\.record\)/.test(canvasSrc) &&
     /\[jn\.left, jn\.right\]/.test(canvasSrc) &&
     /atlasDefoldPolyline_\(atlasRiverCut_\(edge, bodyCount, jn\.at\)\)/.test(renderSrc) &&
-    /var chord = !!\(jnL && jnR && Number\(opts\.mouthExtension\) > 0\)/.test(renderSrc) &&
+    /var chord = !isConfluence && !!\(jnL && jnR && Number\(opts\.mouthExtension\) > 0\)/.test(renderSrc) &&
     /fadeLen = fadeMul > 0[\s\S]*?\(Number\(opts\.mouthWidth\) \|\| 4\.5\) \* fadeMul/.test(renderSrc) &&
     /atlasRiverFadeQuads_\(fromL, fromR, endL, endR, parts\.fadeCount\)/.test(renderSrc));
 

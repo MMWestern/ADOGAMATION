@@ -967,6 +967,29 @@
       return group;
     }
 
+    // At a river confluence, keep the full water ribbon through the
+    // mouth. The receiving river covers the overlap (same water fill),
+    // so there is no cross-river chord to close. Cutting the two sides
+    // independently at an oblique bank and joining their leftover
+    // samples creates a long triangular sliver. Shore mouths still cut
+    // exactly to their coastline chord.
+    function atlasRiverBodySides_(sides, parts, opts) {
+      opts = opts || {};
+      var isConfluence = opts.mouthKind === "river";
+      var bodyCount = isConfluence ? parts.points.length : parts.bodyCount;
+      var junctions = opts.inkJunctions || [];
+      var jnL = junctions[0] && junctions[0].at ? junctions[0] : null;
+      var jnR = junctions[1] && junctions[1].at ? junctions[1] : null;
+      var chord = !isConfluence && !!(jnL && jnR && Number(opts.mouthExtension) > 0);
+      return {
+        bodyCount: bodyCount,
+        bankCount: parts.bodyCount,
+        chord: chord,
+        left: chord ? atlasRiverCut_(sides.left, bodyCount, jnL.at) : sides.left.slice(0, bodyCount),
+        right: chord ? atlasRiverCut_(sides.right, bodyCount, jnR.at) : sides.right.slice(0, bodyCount)
+      };
+    }
+
     // A folded/over-dragged bank edge can intersect a coastline (or a
     // neighbouring river bank) more than once. The mouth is the
     // crossing nearest the river's ENDPOINT, not whichever ring
@@ -1128,7 +1151,7 @@
       });
       if (!parts) return group;
       var pts = parts.points;
-      var bodyCount = parts.bodyCount;
+      var bankCount = parts.bodyCount;
       var widths = pts.map(function (p) { return p.width; });
       var sides = atlasRiverSides_(pts, widths);
 
@@ -1139,9 +1162,11 @@
       var inkJunctions = opts.inkJunctions || [];
       var jnL = inkJunctions[0] && inkJunctions[0].at ? inkJunctions[0] : null;
       var jnR = inkJunctions[1] && inkJunctions[1].at ? inkJunctions[1] : null;
-      var chord = !!(jnL && jnR && Number(opts.mouthExtension) > 0);
-      var bodyLeft = chord ? atlasRiverCut_(sides.left, bodyCount, jnL.at) : sides.left.slice(0, bodyCount);
-      var bodyRight = chord ? atlasRiverCut_(sides.right, bodyCount, jnR.at) : sides.right.slice(0, bodyCount);
+      var bodySides = atlasRiverBodySides_(sides, parts, opts);
+      var bodyCount = bodySides.bodyCount;
+      var chord = bodySides.chord;
+      var bodyLeft = bodySides.left;
+      var bodyRight = bodySides.right;
 
       // 1. THE CUT: a pale bank band, wider near the source, fading
       //    to the water's own width at the mouth. It lives only under
@@ -1149,15 +1174,15 @@
       var bank = Number(opts.bankWidth);
       if (!isFinite(bank) || bank < 0) bank = 1.2;
       if (bank > 0) {
-        var bankPts = pts.slice(0, bodyCount).map(function (p) {
+        var bankPts = pts.slice(0, bankCount).map(function (p) {
           // The bank band hugs the water: around a hairline source it
           // is a hairline too (never a sand blob on the headwaters).
           var mouthW = Number(opts.mouthWidth) || 4.5;
           return { x: p.x, y: p.y, width: p.width + bank * 2 * (1 - p.t) * (p.width / mouthW) };
         });
         var bankSides = atlasRiverSides_(bankPts, bankPts.map(function (p) { return p.width; }));
-        var bankLeft = chord ? atlasRiverCut_(bankSides.left, bodyCount, jnL.at) : bankSides.left;
-        var bankRight = chord ? atlasRiverCut_(bankSides.right, bodyCount, jnR.at) : bankSides.right;
+        var bankLeft = chord ? atlasRiverCut_(bankSides.left, bankCount, jnL.at) : bankSides.left.slice(0, bankCount);
+        var bankRight = chord ? atlasRiverCut_(bankSides.right, bankCount, jnR.at) : bankSides.right.slice(0, bankCount);
         var bankRings = atlasRiverQuadRings_(bankLeft, bankRight);
         atlasRiverFillRings_(group, bankRings, {
           fillColor: opts.bankColor || "#d5c9a4",

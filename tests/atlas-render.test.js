@@ -36,7 +36,7 @@ const api = new Function(
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
   " atlasRiverCut_, atlasRiverFadeQuads_, atlasDefoldPolyline_," +
-  " atlasRiverNearestIntersection_, atlasRiverGapRuns_," +
+  " atlasRiverNearestIntersection_, atlasRiverGapRuns_, atlasRiverBodySides_," +
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
@@ -138,6 +138,10 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     /combining[\s\S]*?folded spans into one compound path/.test(renderSrc) &&
     /function atlasRiverFillRings_/.test(renderSrc) &&
     /atlasRiverFillRings_\(group, bodyRings/.test(renderSrc));
+
+  log("confluence water skips the per-bank chord; shoreline water still uses it",
+    /function atlasRiverBodySides_/.test(renderSrc) &&
+    /var bodySides = atlasRiverBodySides_\(sides, parts, opts\)/.test(renderSrc));
 
   log("junction cuts use the crossing nearest the river endpoint (not the last ring hit)",
     /atlasRiverNearestIntersection_\(polyExt, ring, line\[line\.length - 1\]\)/.test(renderSrc) &&
@@ -647,6 +651,21 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("the source is always the hairline 0 (single outline; only the mouth end is styled)",
     api.atlasRiverStyle_({ style_preset: "natural" }, null).sourceWidth === 0 &&
     api.atlasRiverStyle_({ style_preset: "parchment" }, null).sourceWidth === 0);
+
+  const testSides = {
+    left: [{ x: 0, y: 1 }, { x: 1, y: 1 }, { x: 2, y: 1 }, { x: 3, y: 1 }, { x: 4, y: 1 }],
+    right: [{ x: 0, y: -1 }, { x: 1, y: -1 }, { x: 2, y: -1 }, { x: 3, y: -1 }, { x: 4, y: -1 }]
+  };
+  const testParts = { points: [{}, {}, {}, {}, {}], bodyCount: 3 };
+  const confluenceBody = api.atlasRiverBodySides_(testSides, testParts, {
+    mouthKind: "river", mouthExtension: 6,
+    inkJunctions: [{ at: { x: 2, y: 1 } }, { at: { x: 2, y: -1 } }]
+  });
+  log("a confluence keeps the full ribbon overlap and cannot create an angle-dependent closing wedge",
+    confluenceBody.bodyCount === 5 && !confluenceBody.chord &&
+    confluenceBody.left.length === 5 && confluenceBody.right.length === 5 &&
+    confluenceBody.left[4].x === 4 && confluenceBody.right[4].x === 4,
+    JSON.stringify({ count: confluenceBody.bodyCount, chord: confluenceBody.chord }));
 
   const nearTail = api.atlasRiverMouth_({ x: 100, y: -4 }, { x: 100, y: -30 }, [main, trib], { style_preset: "natural" }, 22);
   log("a tributary joins anywhere across the other's water band (not just its centreline)",
