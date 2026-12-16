@@ -121,9 +121,44 @@ function loadRiverEnv(features) {
   const load = new Function(
     "atlasWorkspace", "atlasCanvas", "el",
     coreSrc + "\n" + assetsSrc + "\n" + renderSrc + "\n" + editorSrc +
-    "\nreturn { atlasEditorRiverEndAt_: atlasEditorRiverEndAt_ };"
+    "\nreturn { atlasEditorRiverEndAt_: atlasEditorRiverEndAt_," +
+    " atlasEditorNearestPathPoint_: atlasEditorNearestPathPoint_," +
+    " atlasEditorNearestControlSegmentIndex_: atlasEditorNearestControlSegmentIndex_ };"
   );
   return load(world, { map: null, record: null }, {});
+}
+
+function loadPointEditEnv(feature) {
+  const world = { features: [feature], selectedLayerId: null };
+  const history = [];
+  const calls = [];
+  const statuses = [];
+  const map = {
+    latLngToContainerPoint: function (latlng) { return { x: latlng.lng, y: latlng.lat }; }
+  };
+  const load = new Function(
+    "atlasWorkspace", "atlasCanvas", "el", "atlasCall_", "atlasHistoryPush_",
+    "atlasPaintFeatures_", "atlasSetStatus_", "atlasCalibrationOf", "L",
+    coreSrc + "\n" + assetsSrc + "\n" + renderSrc + "\n" + editorSrc +
+    "\nreturn { atlasEditor: atlasEditor, atlasEditorInsertVertexAt_: atlasEditorInsertVertexAt_," +
+    " atlasEditorDeleteVertex_: atlasEditorDeleteVertex_ };"
+  );
+  const api = load(world, { map: map, record: { style_preset: "natural" } }, {},
+    function (method, args) {
+      calls.push({ method: method, payload: args && args[0] });
+      if (method === "saveAtlasFeature") {
+        const row = JSON.parse(args[0]);
+        row.revision = (row.revision || 0) + 1;
+        return Promise.resolve({ feature: row });
+      }
+      return Promise.resolve({});
+    },
+    function (record) { history.push(record); },
+    function () {},
+    function (message) { statuses.push(message); },
+    function () { return { scale: null, unit: "map" }; },
+    { latLng: function (lat, lng) { return { lat: lat, lng: lng }; } });
+  return { api: api, world: world, history: history, calls: calls, statuses: statuses };
 }
 
 function riverEndPins() {
@@ -158,6 +193,50 @@ function riverEndPins() {
 
   log("drawing FROM a confluence does not end the river on the spot",
     a.atlasEditorRiverEndAt_({ x: 100, y: 50 }, { x: 100, y: 200 }) === null);
+
+  const editor = loadRiverEnv([]);
+  const nearest = editor.atlasEditorNearestPathPoint_({ x: 15, y: 2 }, [
+    { x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }
+  ]);
+  log("point insertion snaps to the nearest drawn curve position and its control span",
+    nearest.distance === 2 && nearest.point.x === 15 &&
+    editor.atlasEditorNearestControlSegmentIndex_(nearest.point,
+      [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }]) === 1,
+    JSON.stringify(nearest));
+}
+
+async function pointEditPins() {
+  const feature = {
+    id: 44, feature_type: "river", name: "Test river", style: {}, revision: 1,
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[0, 0], [100, 0], [200, 0]], params: { segments: 8, tension: 0.5, roughness: 0 } }
+  };
+  const env = loadPointEditEnv(feature);
+  env.api.atlasEditor.selectedFeatureId = 44;
+  const inserted = env.api.atlasEditorInsertVertexAt_({ x: 150, y: 1 });
+  await Promise.resolve();
+  log("double-click insertion adds one stored point on the nearest river span",
+    inserted && env.world.features[0].geometry.coordinates.length === 4 &&
+    env.world.features[0].geometry.coordinates[2][0] === 150 &&
+    env.history.length === 1 && env.history[0].label === "Add vertex",
+    JSON.stringify(env.world.features[0].geometry.coordinates));
+
+  const removed = env.api.atlasEditorDeleteVertex_();
+  await Promise.resolve();
+  log("Delete removes the selected vertex, saves once, and records undoable history",
+    removed && env.world.features[0].geometry.coordinates.length === 3 &&
+    env.history.length === 2 && env.history[1].label === "Remove vertex" &&
+    env.calls.filter(function (c) { return c.method === "saveAtlasFeature"; }).length === 2);
+
+  const minEnv = loadPointEditEnv({
+    id: 45, feature_type: "river", style: {},
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[0, 0], [100, 0]], params: {} }
+  });
+  minEnv.api.atlasEditor.selectedFeatureId = 45;
+  minEnv.api.atlasEditor.selectedVertexIndex = 0;
+  minEnv.api.atlasEditorDeleteVertex_();
+  log("a path cannot lose its last two points or accidentally delete the feature",
+    minEnv.world.features[0].geometry.coordinates.length === 2 &&
+    minEnv.calls.length === 0 && minEnv.statuses.length === 1);
 }
 
 function sourcePins() {
@@ -239,7 +318,7 @@ function sourcePins() {
 
   log("roads and rivers paint their derived curve (control points -> smooth path)",
     /case "road":[\s\S]*?atlasRoadGroup\(map, coords,[\s\S]*?shape: g\.params \|\| \{\}/.test(canvasSrc) &&
-    /case "river":[\s\S]*?riverOpts = \{[\s\S]*?shape: atlasRiverShape_\(atlasCanvas\.record, g\.params \|\| \{\}\)[\s\S]*?atlasRiverGroup\(map, coords,[\s\S]*?riverOpts\)\)/.test(canvasSrc));
+    /case "river":[\s\S]*?riverOpts = \{[\s\S]*?shape: atlasRiverShape_\(atlasCanvas\.record, g\.params \|\| \{\}, style\)[\s\S]*?atlasRiverGroup\(map, coords,[\s\S]*?riverOpts\)\)/.test(canvasSrc));
 
   log("a confluence removes the main river's bank stroke under the tributary mouth",
     /riverInkGapsById\[main\.id\]\.push/.test(canvasSrc) &&
@@ -249,7 +328,7 @@ function sourcePins() {
 
   log("a double click commits through one dispatcher for every drawing tool",
     /function atlasEditorCommitDrawing_\(\)/.test(editorSrc) &&
-    /map\.on\("dblclick", function \(\) \{[\s\S]*?atlasEditorCommitDrawing_\(\);/.test(editorSrc) &&
+    /map\.on\("dblclick", function \(ev\) \{[\s\S]*?atlasEditorInsertVertexAt_[\s\S]*?atlasEditorCommitDrawing_\(\);/.test(editorSrc) &&
     /function atlasEditorPushPoint_\(at\)/.test(editorSrc));
 
   log("rivers auto-end at meetings and commit themselves",
@@ -265,6 +344,12 @@ function sourcePins() {
   log("editor chrome rides the top editor pane (highlight, handles, previews)",
     (editorSrc.match(/pane: "atlasEditorPane"/g) || []).length >= 5);
 
+  log("double-click inserts a path point; selected handles can be deleted without deleting the feature",
+    /map\.on\("dblclick", function \(ev\) \{[\s\S]*?atlasEditorInsertVertexAt_\(atlasFromLeaflet\(ev\.latlng\)\)/.test(editorSrc) &&
+    /atlasEditor\.selectedVertexIndex != null[\s\S]*?atlasEditorDeleteVertex_\(\)/.test(editorSrc) &&
+    /atlasEditorPersistGeometryEdit_\(f, before, "Add vertex"/.test(editorSrc) &&
+    /atlasEditorPersistGeometryEdit_\(f, before, "Remove vertex"/.test(editorSrc));
+
   log("the river preview paints the real ribbon with its bank cut (the taper is judged while drawing)",
     /atlasRiverRibbon\(pts, shape, \{/.test(editorSrc) &&
     /atlasRiverFillRings_\(atlasEditor\.previewLayer, ring/.test(editorSrc) &&
@@ -273,7 +358,7 @@ function sourcePins() {
     /sourceWidth: pw0 \+ pbank \* 2,[\s\S]*?mouthWidth: pw1 \+ pbank \* 2/.test(editorSrc));
 
   log("hit tests and measured lengths follow the master derivation (what is painted)",
-    /shape = atlasRiverShape_\(atlasCanvas\.record, shape\);/.test(editorSrc) &&
+    /shape = atlasRiverShape_\(atlasCanvas\.record, shape, f\.style\);/.test(editorSrc) &&
     /return atlasLineDerived\(coords, shape\);/.test(editorSrc));
 
   log("the river master panel exposes colour, stroke and wiggliness controls",
@@ -282,6 +367,8 @@ function sourcePins() {
     /id="atlasRiverMasterMouthW"/.test(workspaceSrc) &&
     /id="atlasRiverMasterRough"/.test(workspaceSrc) &&
     /Wiggliness \(x spacing\)[\s\S]*?id="atlasRiverMasterRough" type="number" min="0" max="0\.6" step="0\.05"/.test(workspaceSrc) &&
+    /Thin-end wiggle \(x spacing\)[\s\S]*?id="atlasRiverMasterSourceRough" type="number" min="0" max="0\.6" step="0\.05"/.test(workspaceSrc) &&
+    /\["atlasRiverMasterSourceRough", "sourceRoughness", "num"\]/.test(workspaceSrc) &&
     /id="atlasRiverMasterTension"/.test(workspaceSrc) &&
     /id="atlasRiverMasterFade"/.test(workspaceSrc) &&
     /\["atlasRiverMasterFade", "mouthFade", "num"\]/.test(workspaceSrc) &&
@@ -408,6 +495,7 @@ function sourcePins() {
 (async function () {
   await behavioralPins();
   riverEndPins();
+  await pointEditPins();
   sourcePins();
   console.log("");
   console.log(passed + " passed, " + failed + " failed");

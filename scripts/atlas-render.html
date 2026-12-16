@@ -45,6 +45,70 @@
       return out;
     }
 
+    // Add seeded point-scale roughness to only one end section of an
+    // open path. The section boundary and both path endpoints remain
+    // fixed; the remaining points are returned unchanged.
+    function atlasRoughenPathEndSection_(points, amplitude, seed, fraction, fromStart) {
+      var source = (Array.isArray(points) ? points : []).map(function (p) { return { x: p.x, y: p.y }; });
+      var amp = Number(amplitude) || 0;
+      var part = Math.max(0, Math.min(1, Number(fraction) || 0));
+      if (source.length < 2 || amp <= 0 || part <= 0) return source;
+      var ordered = fromStart === false ? source.slice().reverse() : source;
+      var total = atlasPathLength(ordered, 1);
+      if (!(total > 0)) return source;
+      if (part >= 1) {
+        var allRough = atlasRoughenPath(ordered, amp, seed, { levels: 2, closed: false });
+        return fromStart === false ? allRough.reverse() : allRough;
+      }
+      var target = total * part;
+      var walked = 0;
+      for (var i = 1; i < ordered.length; i++) {
+        var seg = atlasDistance(ordered[i - 1], ordered[i], 1);
+        if (walked + seg + 1e-9 < target) { walked += seg; continue; }
+        var t = seg ? Math.max(0, Math.min(1, (target - walked) / seg)) : 0;
+        var boundary;
+        var section;
+        var remainder;
+        if (t <= 1e-8) {
+          boundary = ordered[i - 1];
+          section = ordered.slice(0, i);
+          remainder = ordered.slice(i - 1);
+        } else if (t >= 1 - 1e-8) {
+          boundary = ordered[i];
+          section = ordered.slice(0, i + 1);
+          remainder = ordered.slice(i);
+        } else {
+          boundary = {
+            x: ordered[i - 1].x + (ordered[i].x - ordered[i - 1].x) * t,
+            y: ordered[i - 1].y + (ordered[i].y - ordered[i - 1].y) * t
+          };
+          section = ordered.slice(0, i).concat([boundary]);
+          remainder = [boundary].concat(ordered.slice(i));
+        }
+        var roughSection = atlasRoughenPath(section, amp, seed, { levels: 2, closed: false });
+        var result = roughSection.slice(0, -1).concat(remainder);
+        return fromStart === false ? result.reverse() : result;
+      }
+      return source;
+    }
+
+    function atlasRiverThinSection_(sourceWidth, mouthWidth) {
+      var source = Number(sourceWidth);
+      var mouth = Number(mouthWidth);
+      if (!isFinite(source) || source < 0) source = 0;
+      if (!isFinite(mouth) || mouth < 0) mouth = 4.5;
+      var wide = Math.max(source, mouth);
+      if (!(wide > 0)) return null;
+      var limit = wide / 2;
+      if (source <= limit && mouth > limit) {
+        return { fraction: (limit - source) / (mouth - source), fromStart: true };
+      }
+      if (mouth <= limit && source > limit) {
+        return { fraction: (source - limit) / (source - mouth), fromStart: false };
+      }
+      return null;
+    }
+
     // control points -> smoothed OPEN path (roads, rivers). The drawn
     // curve passes THROUGH every control point and is never closed -
     // same pure-derivation contract as the coastline: the stored
@@ -78,6 +142,21 @@
           levels: params.levels != null ? params.levels : 2,
           closed: false
         });
+      }
+
+      // Thin-end wiggle is additive and localized to the taper section
+      // whose width is at most half the river's wider endpoint width.
+      // The endpoint may be the source or mouth after a flow flip.
+      var sourceRough = Math.min(0.6, Math.max(0, Number(params.sourceRoughness) || 0));
+      var sourceW = Number(params.sourceWidth);
+      if (!isFinite(sourceW) || sourceW < 0) sourceW = 0;
+      var mouthW = Number(params.mouthWidth);
+      if (!isFinite(mouthW) || mouthW < 0) mouthW = 4.5;
+      var thinSection = atlasRiverThinSection_(sourceW, mouthW);
+      if (sourceRough > 0 && thinSection && thinSection.fraction > 0) {
+        var thinSeed = String(params.seed != null ? params.seed : 0) + "|thin-end";
+        shaped = atlasRoughenPathEndSection_(shaped, sourceRough * spacing, thinSeed,
+          thinSection.fraction, thinSection.fromStart);
       }
 
       // Curve detail = samples per point spacing (uniform density
@@ -138,7 +217,7 @@
       var w0 = Number(opts.sourceWidth);
       if (!isFinite(w0) || w0 < 0) w0 = 0;
       var w1 = Number(opts.mouthWidth);
-      if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
+      if (!isFinite(w1) || w1 < 0) w1 = 4.5;
 
       // Arc-length position t in [0,1] drives the width profile.
       var total = atlasPathLength(center, 1) || 1;
@@ -171,7 +250,7 @@
       var w0 = Number(opts.sourceWidth);
       if (!isFinite(w0) || w0 < 0) w0 = 0;
       var w1 = Number(opts.mouthWidth);
-      if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
+      if (!isFinite(w1) || w1 < 0) w1 = 4.5;
       var ext = Number(opts.mouthExtension) || 0;
 
       // Arc-length width profile over the drawn path.
@@ -332,12 +411,18 @@
     // tension, segments, seed) applied over them. The master shapes
     // the derivation at paint time only - stored control points are
     // never rewritten (spec p8: originals preserved forever).
-    function atlasRiverShape_(mapRecord, featureParams) {
+    function atlasRiverShape_(mapRecord, featureParams, featureStyle) {
       var master = (mapRecord && mapRecord.style_overrides && mapRecord.style_overrides.river) || {};
       var shape = Object.assign({}, featureParams || {});
-      ["segments", "tension", "roughness", "seed"].forEach(function (k) {
+      ["segments", "tension", "roughness", "sourceRoughness", "seed"].forEach(function (k) {
         if (master[k] != null) shape[k] = master[k];
       });
+      var style = atlasRiverStyle_(mapRecord, featureStyle || null);
+      var sourceWidth = Number(style.sourceWidth);
+      var mouthWidth = Number(style.mouthWidth);
+      shape.sourceWidth = isFinite(sourceWidth) && sourceWidth >= 0 ? sourceWidth : 0;
+      shape.mouthWidth = isFinite(mouthWidth) && mouthWidth >= 0 ? mouthWidth : 4.5;
+      if (shape.sourceRoughness == null) shape.sourceRoughness = Number(style.sourceRoughness) || 0;
       shape.closed = false;
       return shape;
     }
@@ -445,7 +530,6 @@
       var lcoords = (lg.coordinates || []).map(function (p) {
         return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
       });
-      var line = atlasLineDerived(rcoords, atlasRiverShape_(mapRecord, rg.params || {}));
       // WHAT the river meets: a coastline (the stroke junction) or
       // another river's NEAR BANK line (a confluence joins flush at
       // it - no fade across the other's water).
@@ -459,8 +543,8 @@
         var ow0 = Number(oStyle.sourceWidth);
         if (!isFinite(ow0) || ow0 < 0) ow0 = 0;
         var ow1 = Number(oStyle.mouthWidth);
-        if (!isFinite(ow1) || ow1 <= 0) ow1 = 4.5;
-        var oline = atlasLineDerived(lcoords, atlasRiverShape_(mapRecord, lg.params || {}));
+        if (!isFinite(ow1) || ow1 < 0) ow1 = 4.5;
+        var oline = atlasLineDerived(lcoords, atlasRiverShape_(mapRecord, lg.params || {}, landFeature.style));
         if (oline.length >= 2) {
           var oTotal = atlasPathLength(oline, 1) || 1;
           var oWalked = 0;
@@ -509,16 +593,24 @@
         coastW = Number(land.coastWidth);
         if (!isFinite(coastW) || coastW < 0) coastW = 1.6;
       }
-      if (line.length < 2 || !ring || ring.length < 2) return out;
       var rStyle = atlasRiverStyle_(mapRecord, riverFeature.style);
       var w0 = Number(rStyle.sourceWidth);
       if (!isFinite(w0) || w0 < 0) w0 = 0;
       var w1 = Number(rStyle.mouthWidth);
-      if (!isFinite(w1) || w1 <= 0) w1 = 4.5;
+      if (!isFinite(w1) || w1 < 0) w1 = 4.5;
       // At a confluence the tributary tapers to the SHARED width - the
       // main's own width where they meet - so its banks cross the
       // other's bank exactly as wide as the merge.
       if (isRiver && joinWidth > 0) w1 = joinWidth;
+
+      // The mouth width participates in the thin-end wiggle profile.
+      // Use the final shared confluence width before deriving so this
+      // station exactly matches the path the painter will use.
+      var riverShape = atlasRiverShape_(mapRecord, rg.params || {}, riverFeature.style);
+      riverShape.sourceWidth = w0;
+      riverShape.mouthWidth = w1;
+      var line = atlasLineDerived(rcoords, riverShape);
+      if (line.length < 2 || !ring || ring.length < 2) return out;
 
       if (isRiver) {
         // One centerline station is used to terminate the fill on both
@@ -675,7 +767,7 @@
         var ownCoords = (ownGeometry.coordinates || []).map(function (p) {
           return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
         });
-        ownLine = atlasLineDerived(ownCoords, atlasRiverShape_(mapRecord, ownGeometry.params || {}));
+        ownLine = atlasLineDerived(ownCoords, atlasRiverShape_(mapRecord, ownGeometry.params || {}, ownFeature.style));
         var startAt = prev || at;
         var startD = Infinity;
         for (var oi2 = 0; oi2 < ownLine.length; oi2++) {
@@ -684,7 +776,7 @@
         }
         var ownStyle = atlasRiverStyle_(mapRecord, ownFeature.style);
         ownMouthWidth = Number(ownStyle.mouthWidth);
-        if (!isFinite(ownMouthWidth) || ownMouthWidth <= 0) ownMouthWidth = 4.5;
+        if (!isFinite(ownMouthWidth) || ownMouthWidth < 0) ownMouthWidth = 4.5;
       }
       (features || []).forEach(function (f) {
         if (!f || !f.geometry || f.id === skipId) return;
@@ -716,14 +808,14 @@
             break;
           }
         } else if (f.feature_type === "river") {
-          var line = atlasLineDerived(coords, atlasRiverShape_(mapRecord, g.params || {}));
+          var line = atlasLineDerived(coords, atlasRiverShape_(mapRecord, g.params || {}, f.style));
           // A tributary is "at" the other river when its endpoint is
           // near the water OR its final control span actually crosses
           // the main river. The latter matters when the mouth point is
           // dragged past the river it joins: endpoint-only detection
           // misses that confluence and leaves the fill uncropped.
           var oMouth = Number(atlasRiverStyle_(mapRecord, f.style).mouthWidth);
-          if (!isFinite(oMouth) || oMouth <= 0) oMouth = 4.5;
+          if (!isFinite(oMouth) || oMouth < 0) oMouth = 4.5;
           var reach = oMouth / 2 + ownMouthWidth / 2 + 2.5;
           var endpointDistance = Infinity;
           for (var j = 1; j < line.length; j++) {
@@ -1598,7 +1690,7 @@
         },
         river: {
           color: "#8fb9cc", edgeColor: "#4c7488",
-          sourceWidth: 0, mouthWidth: 4.5, edgeWidth: 0.7,
+          sourceWidth: 0, mouthWidth: 4.5, edgeWidth: 0.7, sourceRoughness: 0,
           bankColor: "#d5c9a4", bankWidth: 1.2, mouthFade: 3
         },
         road: { color: "#d9b98a", casingColor: "#6b4a2f", weight: 6 },
@@ -1630,7 +1722,7 @@
         },
         river: {
           color: "#7fa9c2", edgeColor: "#3f6277",
-          sourceWidth: 0, mouthWidth: 5, edgeWidth: 0.8,
+          sourceWidth: 0, mouthWidth: 5, edgeWidth: 0.8, sourceRoughness: 0,
           bankColor: "#efe4c1", bankWidth: 1.4, mouthFade: 3
         },
         road: { color: "#8a6a45", casingColor: "#5f4326", weight: 2, dashArray: "6 4" },

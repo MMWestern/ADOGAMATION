@@ -31,7 +31,7 @@ const api = new Function(
   " polygon: function (latlngs, opts) { __riverPolygonCalls.push({ latlngs: latlngs, opts: opts });" +
   " return { addTo: function () { return this; }, setStyle: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
-  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_, atlasRiverQuadRings_, atlasRiverFillRings_," +
+  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRoughenPathEndSection_, atlasRiverThinSection_, atlasRiverRibbon, atlasRiverFlipWidths_, atlasRiverQuadRings_, atlasRiverFillRings_," +
   " atlasRiverPolygonCalls_: function () { return __riverPolygonCalls; }," +
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasRiverSides_, atlasDistance, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
@@ -167,7 +167,7 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
 {
   const mapRecord = {
     style_preset: "natural",
-    style_overrides: { river: { color: "#112233", roughness: 3, mouthWidth: 9 } }
+    style_overrides: { river: { color: "#112233", roughness: 3, sourceRoughness: 0.25, mouthWidth: 9 } }
   };
   const path2 = [{ x: 0, y: 0 }, { x: 100, y: 0 }];
   const eff = api.atlasRiverStyle_(mapRecord, { mouthWidth: 12 });
@@ -182,9 +182,11 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     JSON.stringify(api.atlasRiverStyle_({ style_preset: "parchment" }, null)) ===
     JSON.stringify(api.ATLAS_STYLE_PRESETS.parchment.river));
 
-  const shape = api.atlasRiverShape_(mapRecord, { segments: 8, tension: 0.5, roughness: 0, closed: true });
+  const shape = api.atlasRiverShape_(mapRecord, { segments: 8, tension: 0.5, roughness: 0, closed: true }, { sourceWidth: 0, mouthWidth: 10 });
   log("wiggliness is a master derivation control (stored params stay, closed stays false)",
-    shape.roughness === 3 && shape.segments === 8 && shape.tension === 0.5 && shape.closed === false);
+    shape.roughness === 3 && shape.sourceRoughness === 0.25 &&
+    shape.sourceWidth === 0 && shape.mouthWidth === 10 &&
+    shape.segments === 8 && shape.tension === 0.5 && shape.closed === false);
 
   const plain = api.atlasLineDerived(path2, { segments: 8, tension: 0.5, closed: false });
   const wiggly = api.atlasLineDerived(path2, shape);
@@ -549,6 +551,42 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("roughness 0 derives exactly as before (the curve is unchanged)",
     api.atlasLineDerived([{ x: 0, y: 0 }, { x: 10, y: 0 }], { segments: 8, tension: 0.5 }).length === 9);
 
+  const thinFromSource = api.atlasRiverThinSection_(0, 10);
+  const thinFromMouth = api.atlasRiverThinSection_(10, 0);
+  log("thin-end section follows the half-width threshold, including flipped flow",
+    thinFromSource.fromStart && Math.abs(thinFromSource.fraction - 0.5) < 0.001 &&
+    thinFromMouth.fromStart === false && Math.abs(thinFromMouth.fraction - 0.5) < 0.001,
+    JSON.stringify({ source: thinFromSource, flipped: thinFromMouth }));
+
+  const straight = [{ x: 0, y: 0 }, { x: 100, y: 0 }];
+  const sourceOnly = api.atlasRoughenPathEndSection_(straight, 8, "thin-source", 0.5, true);
+  const mouthOnly = api.atlasRoughenPathEndSection_(straight, 8, "thin-mouth", 0.5, false);
+  const sourceBoundary = sourceOnly.findIndex(function (p) { return p.x === 50 && p.y === 0; });
+  log("source-only wiggle keeps endpoints and leaves the thick half unchanged",
+    sourceOnly[0].x === 0 && sourceOnly[sourceOnly.length - 1].x === 100 && sourceBoundary >= 0 &&
+    JSON.stringify(sourceOnly.slice(sourceBoundary)) === JSON.stringify([{ x: 50, y: 0 }, { x: 100, y: 0 }]) &&
+    JSON.stringify(straight) === JSON.stringify([{ x: 0, y: 0 }, { x: 100, y: 0 }]),
+    "points=" + sourceOnly.length);
+  const mouthBoundary = mouthOnly.findIndex(function (p) { return p.x === 50 && p.y === 0; });
+  log("after flow flip, thin-end wiggle moves to the opposite end only",
+    mouthOnly[0].x === 0 && mouthOnly[mouthOnly.length - 1].x === 100 && mouthBoundary >= 0 &&
+    JSON.stringify(mouthOnly.slice(0, mouthBoundary + 1)) === JSON.stringify([{ x: 0, y: 0 }, { x: 50, y: 0 }]),
+    "points=" + mouthOnly.length);
+
+  const thinDraw = api.atlasLineDerived(straight, {
+    segments: 8, tension: 0.5, roughness: 0, sourceRoughness: 0.4,
+    sourceWidth: 0, mouthWidth: 10, seed: 5
+  });
+  const noThinDraw = api.atlasLineDerived(straight, {
+    segments: 8, tension: 0.5, roughness: 0, sourceRoughness: 0,
+    sourceWidth: 0, mouthWidth: 10, seed: 5
+  });
+  log("thin-end wiggle changes the derived river without moving either endpoint",
+    api.atlasPathLength(thinDraw, 1) > api.atlasPathLength(noThinDraw, 1) &&
+    thinDraw[0].x === 0 && thinDraw[0].y === 0 &&
+    thinDraw[thinDraw.length - 1].x === 100 && thinDraw[thinDraw.length - 1].y === 0,
+    "length=" + api.atlasPathLength(thinDraw, 1).toFixed(2));
+
   log("the scale-linked derivation is pure (deterministic, controls untouched)",
     JSON.stringify(api.atlasLineDerived([{ x: 0, y: 0 }, { x: 10, y: 0 }], { segments: 8, tension: 0.5, roughness: 0.4, seed: 5 })) ===
       JSON.stringify(api.atlasLineDerived([{ x: 0, y: 0 }, { x: 10, y: 0 }], { segments: 8, tension: 0.5, roughness: 0.4, seed: 5 })));
@@ -606,6 +644,13 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     ribbon.length >= 2 &&
     Math.hypot(ribbon[0][0].x - ribbon[0][3].x, ribbon[0][0].y - ribbon[0][3].y) < 0.001,
     JSON.stringify([ribbon[0][0], ribbon[0][3]]));
+
+  const flippedParts = api.atlasRiverParts_([{ x: 0, y: 0 }, { x: 100, y: 0 }],
+    { segments: 1, tension: 0, closed: false },
+    { sourceWidth: 4.5, mouthWidth: 0, mouthExtension: 0 });
+  log("flow-flipped rivers preserve a real zero-width endpoint (the thin end moves)",
+    flippedParts.points[0].width === 4.5 && flippedParts.points[flippedParts.points.length - 1].width === 0 &&
+    api.atlasRiverShape_({ style_preset: "natural" }, {}, { sourceWidth: 4.5, mouthWidth: 0 }).mouthWidth === 0);
 
   // a tributary joining a wider main river
   const main = {
