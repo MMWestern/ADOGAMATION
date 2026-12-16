@@ -1126,10 +1126,21 @@
       var confluenceCut = isConfluence && opts.centerJunction
         ? atlasRiverCutSidesAt_(sides, opts.centerJunction)
         : null;
+      var joinQuad = null;
+      if (isConfluence && confluenceCut && jnL && jnR) {
+        // The shared cross-section prevents overshoot; close only the
+        // small local gap from that section to the two exact near-bank
+        // crossings. This stays bounded by the mouth, unlike joining
+        // all independently cut side samples into a long sliver.
+        var fillL = confluenceCut.left[confluenceCut.left.length - 1];
+        var fillR = confluenceCut.right[confluenceCut.right.length - 1];
+        if (fillL && fillR) joinQuad = [fillL, jnL.at, jnR.at, fillR];
+      }
       return {
         bodyCount: bodyCount,
         bankCount: parts.bodyCount,
         chord: chord,
+        joinQuad: joinQuad,
         left: chord ? atlasRiverCut_(sides.left, bodyCount, jnL.at)
           : (confluenceCut ? confluenceCut.left : sides.left.slice(0, bodyCount)),
         right: chord ? atlasRiverCut_(sides.right, bodyCount, jnR.at)
@@ -1376,6 +1387,7 @@
       //    as the bank: a folded or over-wide ribbon can never fill
       //    as a balloon, and doubled-over water stays solid.
       var bodyRings = atlasRiverQuadRings_(bodyLeft, bodyRight);
+      if (bodySides.joinQuad) bodyRings.push(bodySides.joinQuad);
       atlasRiverFillRings_(group, bodyRings, {
         fillColor: opts.color || "#8fb9cc",
         fillOpacity: 1

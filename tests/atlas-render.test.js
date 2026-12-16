@@ -141,7 +141,8 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
 
   log("confluence water skips the per-bank chord; shoreline water still uses it",
     /function atlasRiverBodySides_/.test(renderSrc) &&
-    /var bodySides = atlasRiverBodySides_\(sides, parts, opts\)/.test(renderSrc));
+    /var bodySides = atlasRiverBodySides_\(sides, parts, opts\)/.test(renderSrc) &&
+    /if \(bodySides\.joinQuad\) bodyRings\.push\(bodySides\.joinQuad\)/.test(renderSrc));
 
   log("junction cuts use the crossing nearest the river endpoint (not the last ring hit)",
     /atlasRiverNearestIntersection_\(polyExt, ring, line\[line\.length - 1\]\)/.test(renderSrc) &&
@@ -667,8 +668,10 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("a confluence cuts both fill sides at one shared centerline station (no angle-dependent wedge)",
     confluenceBody.bodyCount === 5 && !confluenceBody.chord &&
     confluenceBody.left.length === 4 && confluenceBody.right.length === 4 &&
-    confluenceBody.left[3].x === 2.5 && confluenceBody.right[3].x === 2.5,
-    JSON.stringify({ count: confluenceBody.bodyCount, chord: confluenceBody.chord, leftEnd: confluenceBody.left[3] }));
+    confluenceBody.left[3].x === 2.5 && confluenceBody.right[3].x === 2.5 &&
+    !!confluenceBody.joinQuad && confluenceBody.joinQuad.length === 4 &&
+    confluenceBody.joinQuad[1].x === 2 && confluenceBody.joinQuad[2].x === 2,
+    JSON.stringify({ count: confluenceBody.bodyCount, chord: confluenceBody.chord, leftEnd: confluenceBody.left[3], joinQuad: confluenceBody.joinQuad }));
 
   const extendedCut = api.atlasRiverCutSidesAt_(testSides, { a: 5, t: 0.5, probe: 6 });
   log("a near-bank crossing just past the endpoint extends both fill edges by the same station",
