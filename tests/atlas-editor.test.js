@@ -280,6 +280,12 @@ function sourcePins() {
     /data-atlas-property-category="overlay"/.test(workspaceSrc) &&
     /function atlasFilterMapPropertySections_\(\)/.test(workspaceSrc));
 
+  log("the searchable asset library lives in the Symbols group, not feature Properties",
+    /id="atlasSymbolLibrary"/.test(indexSrc) &&
+    /var host = el\.atlasSymbolLibrary/.test(workspaceSrc) &&
+    /atlasWorkspace\.activeFeatureCategory === "symbols"/.test(workspaceSrc) &&
+    !/atlasAssetSection/.test(workspaceSrc));
+
   log("vertex handles edit the stored CONTROL points (originals preserved, spec p8)",
     /function atlasEditorHandleAt_\(at, containerPoint\)/.test(editorSrc) &&
     /atlasEditorHandleAt_\(at, ev\.containerPoint\)/.test(editorSrc) &&

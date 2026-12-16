@@ -434,6 +434,8 @@
       renderAtlasMapList();
       atlasRenderFeatureCategoryList_();
       atlasRefreshCategoryTools_();
+      if (atlasWorkspace.activeFeatureCategory === "symbols" && atlasWorkspace.leftSelectionMode === "types" &&
+          atlasFeatureCategoryIdIsVisible_("symbols") && atlasWorkspace.activeMap) renderAtlasAssetSection_();
       renderAtlasLayerList();
       renderAtlasInspector();
     }
@@ -526,9 +528,13 @@
     function atlasRefreshCategoryTools_() {
       var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === atlasWorkspace.activeFeatureCategory; })[0] || ATLAS_FEATURE_GROUPS[0];
       var isProject = atlasWorkspace.leftSelectionMode === "project";
+      var visible = !atlasWorkspace.categoryVisibility || atlasWorkspace.categoryVisibility[group.id] !== false;
       if (el.atlasCategoryToolTitle) el.atlasCategoryToolTitle.textContent = isProject ? "Project settings" : group.label + " tools";
       if (el.atlasActiveCategoryTitle) el.atlasActiveCategoryTitle.textContent = isProject ? "Project" : group.label;
       if (el.atlasProjectToolsMessage) el.atlasProjectToolsMessage.hidden = !isProject;
+      if (el.atlasSymbolLibrary) {
+        el.atlasSymbolLibrary.hidden = isProject || group.id !== "symbols" || !visible || !atlasWorkspace.activeMap;
+      }
       var buttons = {
         select: el.atlasToolSelect,
         landmass: el.atlasToolLandmass,
@@ -542,7 +548,6 @@
         label: el.atlasToolLabel,
         background: el.atlasToolBackground
       };
-      var visible = !atlasWorkspace.categoryVisibility || atlasWorkspace.categoryVisibility[group.id] !== false;
       Object.keys(buttons).forEach(function (tool) {
         var button = buttons[tool];
         if (!button) return;
@@ -573,6 +578,9 @@
       }
       atlasRenderFeatureCategoryList_();
       atlasRefreshCategoryTools_();
+      if (id === "symbols" && atlasWorkspace.activeMap && atlasFeatureCategoryIdIsVisible_("symbols")) {
+        renderAtlasAssetSection_();
+      }
       if (typeof atlasRefreshToolButtons_ === "function") atlasRefreshToolButtons_();
       if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
       renderAtlasInspector();
@@ -618,6 +626,9 @@
       }
       atlasRenderFeatureCategoryList_();
       atlasRefreshCategoryTools_();
+      if (id === "symbols" && atlasWorkspace.categoryVisibility[id] && atlasWorkspace.activeMap) {
+        renderAtlasAssetSection_();
+      }
       if (atlasCanvas.map) atlasPaintFeatures_(atlasWorkspace.features);
       if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
       renderAtlasInspector();
@@ -799,9 +810,8 @@
       if (selectedFeature) {
         var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === atlasWorkspace.activeFeatureCategory; })[0];
         if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = (group ? group.label : "Feature") + " properties";
-        el.atlasInspectorBody.innerHTML = '<div id="atlasFeatureSection"></div><div id="atlasAssetSection"></div>';
+        el.atlasInspectorBody.innerHTML = '<div id="atlasFeatureSection"></div>';
         renderAtlasFeatureSection_();
-        renderAtlasAssetSection_();
         return;
       }
       if (atlasWorkspace.leftSelectionMode === "project") {
@@ -928,7 +938,6 @@
         '<div class="atlas-form-actions" id="atlasFormActions"></div>' +
         '<div class="tiny atlas-form-status" id="atlasFormStatus"></div>' +
         '<div id="atlasFeatureSection"></div>' +
-        '<div id="atlasAssetSection"></div>' +
         '<div id="atlasBackgroundSection" data-atlas-property-category="overlay"></div>' +
         '<div id="atlasLayerSection"></div>';
 
@@ -1194,7 +1203,6 @@
       if (includeFeatureSections !== false) {
         renderAtlasLayerSection_();
         renderAtlasFeatureSection_();
-        renderAtlasAssetSection_();
       } else if (includeLayerSection) {
         renderAtlasLayerSection_();
       }
@@ -1467,7 +1475,7 @@
     // file, reused across every placement - spec 6.5).
 
     function renderAtlasAssetSection_() {
-      var host = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasAssetSection");
+      var host = el.atlasSymbolLibrary;
       if (!host) return;
       var assets = atlasWorkspace.assets || [];
       var categories = [];
