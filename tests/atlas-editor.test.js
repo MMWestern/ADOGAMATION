@@ -263,7 +263,14 @@ function sourcePins() {
     /id="atlasRiverMasterMouthW"/.test(workspaceSrc) &&
     /id="atlasRiverMasterRough"/.test(workspaceSrc) &&
     /id="atlasRiverMasterTension"/.test(workspaceSrc) &&
+    /id="atlasRiverMasterFade"/.test(workspaceSrc) &&
+    /\["atlasRiverMasterFade", "mouthFade", "num"\]/.test(workspaceSrc) &&
     /id="atlasRiverMasterReset"/.test(workspaceSrc));
+
+  log("the mouth dissolve is adjustable (master + per-feature, 0 = a hard mouth)",
+    /id="atlasRiverFade"/.test(workspaceSrc) &&
+    /riverFadeEl\.value = String\(riverStyle\.mouthFade != null \? riverStyle\.mouthFade :/.test(workspaceSrc) &&
+    /f\.style\.mouthFade = isFinite\(fadeV\) && fadeV >= 0 \? fadeV : 3;/.test(workspaceSrc));
 
   log("master edits write sparse style_overrides and repaint (geometry untouched)",
     /function setRiverMaster\(key, value\)/.test(workspaceSrc) &&
@@ -292,8 +299,8 @@ function sourcePins() {
     /\[jn\.left, jn\.right\]/.test(canvasSrc) &&
     /atlasRiverCut_\(edge, bodyCount, jn\.at\)\.concat\(jn\.target \? \[\{ x: jn\.target\.x, y: jn\.target\.y \}\] : \[\]\)/.test(renderSrc) &&
     /var chord = !!\(jnL && jnR && Number\(opts\.mouthExtension\) > 0\)/.test(renderSrc) &&
-    /fadeLen = Math\.max\(\s*Number\(opts\.mouthExtension\) \|\| 0,\s*\(Number\(opts\.mouthWidth\) \|\| 4\.5\) \* 3\s*\)/.test(renderSrc) &&
-    /atlasRiverFadeQuads_\(jnL\.at, jnR\.at, endL, endR, parts\.fadeCount\)/.test(renderSrc));
+    /fadeLen = fadeMul > 0[\s\S]*?\(Number\(opts\.mouthWidth\) \|\| 4\.5\) \* fadeMul/.test(renderSrc) &&
+    /atlasRiverFadeQuads_\(fromL, fromR, endL, endR, parts\.fadeCount\)/.test(renderSrc));
 
   log("rivers show their vertex POINTS only while editing (no connector lines)",
     /if \(pts\.length > 1 && f\.feature_type !== "river"\)/.test(editorSrc) &&

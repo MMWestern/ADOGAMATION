@@ -898,38 +898,36 @@
       //    water blends into the edge stroke's sea half and caps, the
       //    sea bands, or the sea itself - never a hard cut at the
       //    mouth, and never over the landmass.
-      var fadeQuads = chord
-        ? (function () {
-            // The dissolve runs from the chord out to sea along the
-            // mouth direction - at least the sea-band depth and never
-            // shorter than ~3 mouth widths, so it always READS as a
-            // fade however thin the bands are.
-            var a = pts[Math.max(0, bodyCount - 2)];
-            var b = pts[bodyCount - 1];
-            var dx = b.x - a.x;
-            var dy = b.y - a.y;
-            var dl = Math.hypot(dx, dy) || 1;
-            var fadeLen = Math.max(
+      //
+      // mouthFade = how long the mouth dissolves, in MULTIPLES of the
+      // mouth width (0 = a hard mouth). It always reaches at least
+      // the sea-band depth so the water merges into open sea.
+      var fadeQuads = [];
+      if (Number(opts.mouthExtension) > 0) {
+        var fadeMul = Number(opts.mouthFade);
+        if (!isFinite(fadeMul) || fadeMul < 0) fadeMul = 3;
+        var fadeLen = fadeMul > 0
+          ? Math.max(
               Number(opts.mouthExtension) || 0,
-              (Number(opts.mouthWidth) || 4.5) * 3
-            );
-            var endL = { x: jnL.at.x + dx / dl * fadeLen, y: jnL.at.y + dy / dl * fadeLen };
-            var endR = { x: jnR.at.x + dx / dl * fadeLen, y: jnR.at.y + dy / dl * fadeLen };
-            return atlasRiverFadeQuads_(jnL.at, jnR.at, endL, endR, parts.fadeCount);
-          })()
-        : (function () {
-            var out = [];
-            for (var s = 0; s < parts.fadeCount; s++) {
-              var i0 = bodyCount - 1 + s;
-              var i1 = i0 + 1;
-              if (i1 >= pts.length) break;
-              out.push({
-                points: [sides.left[i0], sides.left[i1], sides.right[i1], sides.right[i0]],
-                opacity: (parts.fadeCount - s) / parts.fadeCount
-              });
-            }
-            return out;
-          })();
+              (Number(opts.mouthWidth) || 4.5) * fadeMul
+            )
+          : 0;
+        if (fadeLen > 0) {
+          // The dissolve starts at the coast chord (a shoreline) or
+          // at the fade start (a confluence) and runs out to sea
+          // along the mouth direction.
+          var fromL = chord ? jnL.at : sides.left[bodyCount - 1];
+          var fromR = chord ? jnR.at : sides.right[bodyCount - 1];
+          var ma = pts[Math.max(0, bodyCount - 2)];
+          var mb = pts[bodyCount - 1];
+          var mdx = mb.x - ma.x;
+          var mdy = mb.y - ma.y;
+          var mdl = Math.hypot(mdx, mdy) || 1;
+          var endL = { x: fromL.x + mdx / mdl * fadeLen, y: fromL.y + mdy / mdl * fadeLen };
+          var endR = { x: fromR.x + mdx / mdl * fadeLen, y: fromR.y + mdy / mdl * fadeLen };
+          fadeQuads = atlasRiverFadeQuads_(fromL, fromR, endL, endR, parts.fadeCount);
+        }
+      }
       fadeQuads.forEach(function (q) {
         L.polygon(q.points.map(atlasToLeaflet), {
           stroke: false,
@@ -1050,7 +1048,7 @@
         river: {
           color: "#8fb9cc", edgeColor: "#4c7488",
           sourceWidth: 1.6, mouthWidth: 4.5, edgeWidth: 0.7,
-          bankColor: "#d5c9a4", bankWidth: 1.2
+          bankColor: "#d5c9a4", bankWidth: 1.2, mouthFade: 3
         },
         road: { color: "#d9b98a", casingColor: "#6b4a2f", weight: 6 },
         assetFilter: "",
@@ -1082,7 +1080,7 @@
         river: {
           color: "#7fa9c2", edgeColor: "#3f6277",
           sourceWidth: 1.8, mouthWidth: 5, edgeWidth: 0.8,
-          bankColor: "#efe4c1", bankWidth: 1.4
+          bankColor: "#efe4c1", bankWidth: 1.4, mouthFade: 3
         },
         road: { color: "#8a6a45", casingColor: "#5f4326", weight: 2, dashArray: "6 4" },
         assetFilter: "sepia(0.5) saturate(0.75) contrast(0.95)",

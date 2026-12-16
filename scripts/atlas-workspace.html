@@ -643,6 +643,7 @@
         '</div>' +
         '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Wiggle seed</span><input id="atlasRiverMasterSeed" type="number" step="1" /></label>' +
+        '<label class="atlas-form-field"><span>Mouth fade (x width)</span><input id="atlasRiverMasterFade" type="number" min="0" step="0.5" title="How long the mouth dissolves, in multiples of the mouth width - 0 = a hard mouth" /></label>' +
         '</div>' +
         '<div class="atlas-form-actions">' +
         '<button type="button" id="atlasRiverMasterReset" class="writing-workspace-ghost-button" title="Drop every river override on this map - rivers return to the preset">Rivers: back to preset</button>' +
@@ -788,6 +789,7 @@
         body.querySelector("#atlasRiverMasterTension").value = String(riverEff.tension != null ? riverEff.tension : 0.5);
         body.querySelector("#atlasRiverMasterSegments").value = String(riverEff.segments != null ? riverEff.segments : 8);
         body.querySelector("#atlasRiverMasterSeed").value = String(riverEff.seed != null ? riverEff.seed : 0);
+        body.querySelector("#atlasRiverMasterFade").value = String(riverEff.mouthFade != null ? riverEff.mouthFade : 3);
 
         function setRiverMaster(key, value) {
           record.style_overrides = record.style_overrides || {};
@@ -808,7 +810,8 @@
           ["atlasRiverMasterRough", "roughness", "num"],
           ["atlasRiverMasterTension", "tension", "num"],
           ["atlasRiverMasterSegments", "segments", "num"],
-          ["atlasRiverMasterSeed", "seed", "num"]
+          ["atlasRiverMasterSeed", "seed", "num"],
+          ["atlasRiverMasterFade", "mouthFade", "num"]
         ].forEach(function (f) {
           var elm = body.querySelector("#" + f[0]);
           var apply = function () {
@@ -977,9 +980,14 @@
         '<label class="atlas-form-field"><span>Roughness</span><input id="atlasFeatureRough" type="number" min="0" step="0.5" /></label>' +
         '<label class="atlas-form-field"><span>Seed</span><input id="atlasFeatureSeed" type="number" step="1" /></label>' +
         '</div>' +
-        '<div class="atlas-form-row" id="atlasFeatureRiverRow">' +
+        '<div id="atlasFeatureRiverRow">' +
+        '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Source width</span><input id="atlasRiverSourceW" type="number" min="0.2" step="0.2" /></label>' +
         '<label class="atlas-form-field"><span>Mouth width</span><input id="atlasRiverMouthW" type="number" min="0.2" step="0.2" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Mouth fade (x width)</span><input id="atlasRiverFade" type="number" min="0" step="0.5" title="How long the mouth dissolves, in multiples of the mouth width - 0 = a hard mouth" /></label>' +
+        '</div>' +
         '</div>' +
         '<div class="atlas-form-actions" id="atlasRiverFlipRow">' +
         '<button type="button" id="atlasRiverFlip" class="writing-workspace-ghost-button" title="Water widens along the drawn direction - flip which end is the mouth (style only, geometry untouched)">Flip flow direction</button>' +
@@ -1021,6 +1029,7 @@
       var riverFlipRow = host.querySelector("#atlasRiverFlipRow");
       var riverSourceEl = host.querySelector("#atlasRiverSourceW");
       var riverMouthEl = host.querySelector("#atlasRiverMouthW");
+      var riverFadeEl = host.querySelector("#atlasRiverFade");
       var layerEl = host.querySelector("#atlasFeatureLayer");
       nameEl.value = String(f.name || "");
       // Show the LIVE measurement (geometry + current calibration),
@@ -1052,6 +1061,8 @@
           (baseRiver.sourceWidth != null ? baseRiver.sourceWidth : 1.6));
         riverMouthEl.value = String(riverStyle.mouthWidth != null ? riverStyle.mouthWidth :
           (baseRiver.mouthWidth != null ? baseRiver.mouthWidth : 4.5));
+        riverFadeEl.value = String(riverStyle.mouthFade != null ? riverStyle.mouthFade :
+          (baseRiver.mouthFade != null ? baseRiver.mouthFade : 3));
       }
       roughEl.value = params.roughness != null ? String(params.roughness) : "0";
       seedEl.value = params.seed != null ? String(params.seed) : "0";
@@ -1110,6 +1121,9 @@
           f.style = f.style ? JSON.parse(JSON.stringify(f.style)) : {};
           f.style.sourceWidth = Number(riverSourceEl.value) || 1.6;
           f.style.mouthWidth = Number(riverMouthEl.value) || 4.5;
+          // 0 is meaningful here (a hard mouth) - never fall through.
+          var fadeV = Number(riverFadeEl.value);
+          f.style.mouthFade = isFinite(fadeV) && fadeV >= 0 ? fadeV : 3;
         }
         if (isScatter) {
           var sc = f.geometry.params.scatter = f.geometry.params.scatter || {};

@@ -133,7 +133,8 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
 
   log("the sea end dissolves - no hard cut, no outlined cap (the stroke shows through)",
     /THE DISSOLVE: stacked slices with falling opacity/.test(renderSrc) &&
-    /opacity: \(parts\.fadeCount - s\) \/ parts\.fadeCount/.test(renderSrc) &&
+    /fadeMul = Number\(opts\.mouthFade\)/.test(renderSrc) &&
+    /fadeLen = fadeMul > 0/.test(renderSrc) &&
     /fillOpacity: q\.opacity/.test(renderSrc) &&
     /edgePts = jn[\s\S]*?atlasRiverCut_\(edge, bodyCount, jn\.at\)/.test(renderSrc) &&
     /if \(!\(Number\(opts\.mouthExtension\) > 0\)\) \{[\s\S]*?atlasWorldStroke_\(map, tip/.test(renderSrc) &&
@@ -414,6 +415,16 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
 
   log("the last slice ends at the extension cross-section",
     quads[7].points[1].x === 111 && quads[7].points[2].x === 111);
+
+  log("mouth fade flows through the style chain (preset <- master <- feature)",
+    api.atlasRiverStyle_({ style_preset: "natural" }, null).mouthFade === 3 &&
+    api.atlasRiverStyle_({ style_preset: "natural", style_overrides: { river: { mouthFade: 6 } } }, null).mouthFade === 6 &&
+    api.atlasRiverStyle_({ style_preset: "natural", style_overrides: { river: { mouthFade: 6 } } }, { mouthFade: 0 }).mouthFade === 0,
+    JSON.stringify([
+      api.atlasRiverStyle_({ style_preset: "natural" }, null).mouthFade,
+      api.atlasRiverStyle_({ style_preset: "natural", style_overrides: { river: { mouthFade: 6 } } }, null).mouthFade,
+      api.atlasRiverStyle_({ style_preset: "natural", style_overrides: { river: { mouthFade: 6 } } }, { mouthFade: 0 }).mouthFade
+    ]));
 }
 
 // ---- behavioral: the land master (edge stroke + sea bands) ----
