@@ -23,6 +23,7 @@ const canvasSrc = read("scripts/atlas-canvas.html");
 const crudSrc = read("scripts/supabase-atlas.html");
 const clientSrc = read("Client.html");
 const indexSrc = read("Index.html");
+const stylesSrc = read("Styles.html");
 
 let passed = 0;
 let failed = 0;
@@ -560,6 +561,20 @@ function sourcePins() {
     /shadow: f\.label && f\.label\.shadow/.test(canvasSrc) &&
     /curvature: f\.label && f\.label\.curvature/.test(canvasSrc) &&
     /label: draft\.label \|\| null/.test(editorSrc));
+
+  log("fantasy map font families are loaded and available to label text",
+    /family=Cinzel\+Decorative/.test(stylesSrc) &&
+    /family=IM\+Fell\+English\+SC/.test(stylesSrc) &&
+    /family=Uncial\+Antiqua/.test(stylesSrc) &&
+    /family=Pirata\+One/.test(stylesSrc) &&
+    /value="cinzelDecorative">Cinzel Decorative/.test(workspaceSrc) &&
+    /value="imFell">IM Fell English SC/.test(workspaceSrc) &&
+    /value="uncial">Uncial Antiqua/.test(workspaceSrc) &&
+    /value="pirata">Pirata One/.test(workspaceSrc) &&
+    /cinzelDecorative: "'Cinzel Decorative'/.test(renderSrc) &&
+    /imFell: "'IM Fell English SC'/.test(renderSrc) &&
+    /uncial: "'Uncial Antiqua'/.test(renderSrc) &&
+    /pirata: "'Pirata One'/.test(renderSrc));
 
   log("the library offers categories, search, arming and upload (spec 7.1)",
     /function renderAtlasAssetSection_\(\)/.test(workspaceSrc) &&
