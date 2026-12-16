@@ -266,7 +266,11 @@ function sourcePins() {
   log("properties are contextual to the active category with a map-settings switch",
     /selectedFeature && !atlasWorkspace\.showMapProperties/.test(workspaceSrc) &&
     /atlasInspectorMapSettings/.test(indexSrc) &&
-    /atlasWorkspace\.showMapProperties = !atlasWorkspace\.showMapProperties/.test(workspaceSrc));
+    /atlasWorkspace\.showMapProperties = !atlasWorkspace\.showMapProperties/.test(workspaceSrc) &&
+    /data-atlas-property-category="water"/.test(workspaceSrc) &&
+    /data-atlas-property-category="land regions"/.test(workspaceSrc) &&
+    /data-atlas-property-category="overlay"/.test(workspaceSrc) &&
+    /function atlasFilterMapPropertySections_\(\)/.test(workspaceSrc));
 
   log("vertex handles edit the stored CONTROL points (originals preserved, spec p8)",
     /function atlasEditorHandleAt_\(at, containerPoint\)/.test(editorSrc) &&

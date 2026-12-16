@@ -812,7 +812,7 @@
         '</div>' +
         '<label class="atlas-form-field"><span>Style preset</span><select id="atlasMapStyle">' +
         '<option value="natural">Natural atlas</option><option value="parchment">Parchment</option></select></label>' +
-        '<div id="atlasRiverMasterSection">' +
+        '<div id="atlasRiverMasterSection" data-atlas-property-category="water">' +
         '<div class="atlas-form-title">River master</div>' +
         '<div class="tiny muted">Map-wide river look: over the preset, under per-feature style. ' +
         'Wiggliness shapes the derivation - stored control points never move.</div>' +
@@ -846,7 +846,7 @@
         '<button type="button" id="atlasRiverMasterReset" class="writing-workspace-ghost-button" title="Drop every river override on this map - rivers return to the preset">Rivers: back to preset</button>' +
         '</div>' +
         '</div>' +
-        '<div id="atlasLandMasterSection">' +
+        '<div id="atlasLandMasterSection" data-atlas-property-category="land regions">' +
         '<div class="atlas-form-title">Land master</div>' +
         '<div class="tiny muted">Map-wide land look: the edge stroke and the sea bands around it. ' +
         'Over the preset, under per-feature style.</div>' +
@@ -886,7 +886,7 @@
         '<div class="tiny atlas-form-status" id="atlasFormStatus"></div>' +
         '<div id="atlasFeatureSection"></div>' +
         '<div id="atlasAssetSection"></div>' +
-        '<div id="atlasBackgroundSection"></div>' +
+        '<div id="atlasBackgroundSection" data-atlas-property-category="overlay"></div>' +
         '<div id="atlasLayerSection"></div>';
 
       var nameEl = body.querySelector("#atlasMapName");
@@ -1155,6 +1155,17 @@
       } else if (includeLayerSection) {
         renderAtlasLayerSection_();
       }
+      atlasFilterMapPropertySections_();
+    }
+
+    function atlasFilterMapPropertySections_() {
+      var body = el.atlasInspectorBody;
+      if (!body) return;
+      var category = atlasWorkspace.activeFeatureCategory || "water";
+      Array.prototype.forEach.call(body.querySelectorAll("[data-atlas-property-category]"), function (section) {
+        var groups = String(section.getAttribute("data-atlas-property-category") || "").split(/\s+/);
+        section.hidden = groups.indexOf(category) < 0;
+      });
     }
 
     // ---- selected feature (Phase 2 editing) ----
