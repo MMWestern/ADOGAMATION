@@ -249,6 +249,7 @@ function sourcePins() {
 
   log("the river preview paints the real ribbon with its bank cut (the taper is judged while drawing)",
     /atlasRiverRibbon\(pts, shape, \{/.test(editorSrc) &&
+    /atlasRiverFillRings_\(atlasEditor\.previewLayer, ring/.test(editorSrc) &&
     /rs = typeof atlasRiverStyle_ === "function"/.test(editorSrc) &&
     /shape = typeof atlasRiverShape_ === "function"/.test(editorSrc) &&
     /sourceWidth: pw0 \+ pbank \* 2,[\s\S]*?mouthWidth: pw1 \+ pbank \* 2/.test(editorSrc));

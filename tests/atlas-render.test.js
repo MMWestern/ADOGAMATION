@@ -25,9 +25,14 @@ function log(name, ok, detail) {
 // Core + assets + render are self-contained; only function BODIES
 // touch L/document, so the files evaluate cleanly with a stub L.
 const api = new Function(
-  "var L = { layerGroup: function () { return { addTo: function () { return this; } }; } };\n" +
+  "var __riverPolygonCalls = [];\n" +
+  "var L = { latLng: function (lat, lng) { return { lat: lat, lng: lng }; }," +
+  " layerGroup: function () { return { addTo: function () { return this; } }; }," +
+  " polygon: function (latlngs, opts) { __riverPolygonCalls.push({ latlngs: latlngs, opts: opts });" +
+  " return { addTo: function () { return this; }, setStyle: function () { return this; } }; } };\n" +
   coreSrc + "\n" + assetsSrc + "\n" + renderSrc +
-  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_, atlasRiverQuadRings_," +
+  "\nreturn { atlasCoastlineDerived, atlasLineDerived, atlasRiverRibbon, atlasRiverFlipWidths_, atlasRiverQuadRings_, atlasRiverFillRings_," +
+  " atlasRiverPolygonCalls_: function () { return __riverPolygonCalls; }," +
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
   " atlasRiverCut_, atlasRiverFadeQuads_, atlasDefoldPolyline_," +
@@ -127,10 +132,11 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
         typeof r.bankColor === "string" && r.bankWidth > 0;
     }));
 
-  log("a ribbon that folds at a tight bend stays SOLID (no holes, no balloon - the band is a quad union)",
-    (renderSrc.match(/fillRule: "nonzero"/g) || []).length >= 3 &&
-    /CONVEX QUADS/.test(renderSrc) &&
-    /the fill can never balloon, never hole/.test(renderSrc));
+  log("a ribbon that folds at a tight bend stays SOLID (each band quad is a standalone polygon)",
+    (renderSrc.match(/fillRule: "nonzero"/g) || []).length >= 2 &&
+    /combining[\s\S]*?folded spans into one compound path/.test(renderSrc) &&
+    /function atlasRiverFillRings_/.test(renderSrc) &&
+    /atlasRiverFillRings_\(group, bodyRings/.test(renderSrc));
 
   log("the river cuts away from the landmass (a bank band that hugs the water, fading out at the mouth)",
     /function atlasRiverGroup[\s\S]*?THE CUT: a pale bank band/.test(renderSrc) &&
@@ -620,21 +626,31 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     quads.length === 2 && quads.every(function (r) { return r.length === 4; }),
     "rings=" + quads.length);
 
-  // a folded ribbon's quads stay simple: every ring is its own small
-  // quad, so no enclosed lobe can fill solid (the balloon bug)
+  const callStart = api.atlasRiverPolygonCalls_().length;
+  api.atlasRiverFillRings_({ addLayer: function () {} }, quads, { fillColor: "#123456" });
+  const painted = api.atlasRiverPolygonCalls_().slice(callStart);
+  log("each quad is passed to Leaflet as its own flat polygon (never as a hole ring)",
+    painted.length === quads.length && painted.every(function (call) {
+      return call.latlngs.length === 4 && call.latlngs.every(function (p) {
+        return p && !Array.isArray(p) && isFinite(p.lat) && isFinite(p.lng);
+      });
+    }),
+    "polygonCalls=" + painted.length);
+
+  // a folded ribbon's fill is segmented: no primitive spans the whole
+  // path, so a path-wide lobe cannot be filled as one giant shape.
   const folded = api.atlasRiverQuadRings_(
     [{ x: 0, y: 5 }, { x: 40, y: 5 }, { x: 4, y: 6 }, { x: 4, y: 30 }],
     [{ x: 0, y: -5 }, { x: 40, y: -5 }, { x: 4, y: -4 }, { x: 4, y: 20 }]);
-  const ringArea = function (r) {
-    var a = 0;
-    for (var i = 1; i < r.length; i++) a += r[i - 1].x * r[i].y - r[i].x * r[i - 1].y;
-    if (r.length) a += r[r.length - 1].x * r[0].y - r[0].x * r[r.length - 1].y;
-    return Math.abs(a) / 2;
-  };
-  const totalArea = folded.reduce(function (s, r) { return s + ringArea(r); }, 0);
-  log("a folded band stays the swept ribbon - no lobe, no balloon (quad union)",
-    folded.length > 2 && totalArea < 4000,
-    "rings=" + folded.length + " area=" + Math.round(totalArea));
+  const maxSpan = folded.reduce(function (max, r) {
+    const xs = r.map(function (p) { return p.x; });
+    const ys = r.map(function (p) { return p.y; });
+    return Math.max(max, Math.max.apply(null, xs) - Math.min.apply(null, xs),
+      Math.max.apply(null, ys) - Math.min.apply(null, ys));
+  }, 0);
+  log("a fold is painted as local spans, not one path-wide lobe",
+    folded.length > 2 && folded.every(function (r) { return r.length === 4; }) && maxSpan <= 40,
+    "rings=" + folded.length + " maxSpan=" + maxSpan.toFixed(1));
 
   // the sliver: sides cut at different crossings still close exactly
   const sliver = api.atlasRiverQuadRings_(
