@@ -229,6 +229,12 @@ function sourcePins() {
     /case "road":[\s\S]*?atlasRoadGroup\(map, coords,[\s\S]*?shape: g\.params \|\| \{\}/.test(canvasSrc) &&
     /case "river":[\s\S]*?riverOpts = \{[\s\S]*?shape: atlasRiverShape_\(atlasCanvas\.record, g\.params \|\| \{\}\)[\s\S]*?atlasRiverGroup\(map, coords,[\s\S]*?riverOpts\)\)/.test(canvasSrc));
 
+  log("a confluence removes the main river's bank stroke under the tributary mouth",
+    /riverInkGapsById\[main\.id\]\.push/.test(canvasSrc) &&
+    /side: jn\.joinBank/.test(canvasSrc) &&
+    /inkGaps: riverInkGapsById\[f\.id\] \|\| \[\]/.test(canvasSrc) &&
+    /atlasRiverGapRuns_\(edgePts, edgeGaps\)/.test(renderSrc));
+
   log("a double click commits through one dispatcher for every drawing tool",
     /function atlasEditorCommitDrawing_\(\)/.test(editorSrc) &&
     /map\.on\("dblclick", function \(\) \{[\s\S]*?atlasEditorCommitDrawing_\(\);/.test(editorSrc) &&

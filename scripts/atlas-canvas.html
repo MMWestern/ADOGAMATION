@@ -179,6 +179,36 @@
         entry.filter = preset.assetFilter || "";
       });
 
+      // At a confluence the tributary ends flush at the main river's
+      // near bank. Remove that bank's outline between the two arrival
+      // points as well; otherwise the main's stroke draws a visible
+      // transverse line across the tributary mouth.
+      var riverInkGapsById = Object.create(null);
+      (features || []).forEach(function (tributary) {
+        if (!tributary || tributary.feature_type !== "river" || !tributary.geometry) return;
+        var tg = tributary.geometry;
+        var tcoords = (tg.coordinates || []).map(function (p) {
+          return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
+        });
+        if (tcoords.length < 2) return;
+        var tail = tcoords[tcoords.length - 1];
+        var mouth = atlasRiverMouth_(tail, tcoords[tcoords.length - 2], features, atlasCanvas.record, tributary.id);
+        if (!mouth || mouth.kind !== "river" || !mouth.landId) return;
+        var main = null;
+        for (var mi = 0; mi < (features || []).length; mi++) {
+          if (features[mi].id === mouth.landId) { main = features[mi]; break; }
+        }
+        if (!main) return;
+        var jn = atlasRiverJunction_(tributary, main, atlasCanvas.record);
+        if (!jn || !jn.joinBank || !jn.left || !jn.left.at || !jn.right || !jn.right.at) return;
+        if (!riverInkGapsById[main.id]) riverInkGapsById[main.id] = [];
+        riverInkGapsById[main.id].push({
+          side: jn.joinBank,
+          from: jn.left.at,
+          to: jn.right.at
+        });
+      });
+
       // Paint in Z-RANK order (stable - equal ranks keep their stored
       // order): sea below land below rivers/lakes below mountains
       // below trees below buildings below overlays. Never the accident
@@ -259,7 +289,8 @@
               // fades from the coastline seaward; a confluence joins
               // flush and never fades.
               mouthFadeLead: mouth && mouth.kind === "river" ? 4 : 0,
-              inkJunctions: jn ? [jn.left, jn.right] : null
+              inkJunctions: jn ? [jn.left, jn.right] : null,
+              inkGaps: riverInkGapsById[f.id] || []
             };
             // A tributary joins at the OTHER river's own width - the
             // mouth side is the same width where the two meet.

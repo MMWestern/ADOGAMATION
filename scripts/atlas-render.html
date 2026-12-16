@@ -423,6 +423,7 @@
       var ring = null;
       var coastW = 0;
       var joinWidth = 0;
+      var joinBank = null;
       if (isRiver) {
         var oStyle = atlasRiverStyle_(mapRecord, landFeature.style);
         var ow0 = Number(oStyle.sourceWidth);
@@ -464,7 +465,8 @@
             }
             return nd;
           };
-          ring = nearDist(oSides.left) <= nearDist(oSides.right) ? oSides.left : oSides.right;
+          joinBank = nearDist(oSides.left) <= nearDist(oSides.right) ? "left" : "right";
+          ring = joinBank === "left" ? oSides.left : oSides.right;
         }
       } else {
         ring = atlasCoastlineDerived(lcoords, lg.params || {});
@@ -531,7 +533,10 @@
         var ext = (coastW / 2) / Math.max(0.22, sinPhi);
         out[key] = { at: at, target: { x: at.x + bdx / blen * ext, y: at.y + bdy / blen * ext } };
       });
-      if (isRiver && joinWidth > 0) out.joinWidth = joinWidth;
+      if (isRiver && joinWidth > 0) {
+        out.joinWidth = joinWidth;
+        out.joinBank = joinBank;
+      }
       return out;
     }
 
@@ -980,6 +985,83 @@
       return best;
     }
 
+    // Split an open river bank at one or more tributary mouths. This
+    // removes the main river's bank stroke under the incoming water,
+    // so the bank cannot draw a transverse line across the confluence.
+    function atlasRiverGapRuns_(edge, gaps) {
+      var pts = (edge || []).slice();
+      if (pts.length < 2 || !(gaps || []).length) return pts.length > 1 ? [pts] : [];
+      var cumulative = [0];
+      for (var i = 1; i < pts.length; i++) {
+        cumulative.push(cumulative[i - 1] + atlasDistance(pts[i - 1], pts[i], 1));
+      }
+      var total = cumulative[cumulative.length - 1];
+      var project = function (at) {
+        var best = { d: 0, d2: Infinity };
+        for (var j = 1; j < pts.length; j++) {
+          var dx = pts[j].x - pts[j - 1].x;
+          var dy = pts[j].y - pts[j - 1].y;
+          var len2 = dx * dx + dy * dy;
+          var t = Math.max(0, Math.min(1, ((at.x - pts[j - 1].x) * dx + (at.y - pts[j - 1].y) * dy) / (len2 || 1)));
+          var x = pts[j - 1].x + dx * t;
+          var y = pts[j - 1].y + dy * t;
+          var ex = at.x - x;
+          var ey = at.y - y;
+          var d2 = ex * ex + ey * ey;
+          if (d2 < best.d2) best = { d: cumulative[j - 1] + Math.sqrt(len2) * t, d2: d2 };
+        }
+        return best;
+      };
+      var pointAt = function (d) {
+        if (d <= 0) return { x: pts[0].x, y: pts[0].y };
+        if (d >= total) return { x: pts[pts.length - 1].x, y: pts[pts.length - 1].y };
+        for (var j = 1; j < pts.length; j++) {
+          if (cumulative[j] < d) continue;
+          var span = cumulative[j] - cumulative[j - 1] || 1;
+          var t = (d - cumulative[j - 1]) / span;
+          return {
+            x: pts[j - 1].x + (pts[j].x - pts[j - 1].x) * t,
+            y: pts[j - 1].y + (pts[j].y - pts[j - 1].y) * t
+          };
+        }
+        return { x: pts[pts.length - 1].x, y: pts[pts.length - 1].y };
+      };
+      var slice = function (fromD, toD) {
+        var out = [pointAt(fromD)];
+        for (var j = 1; j < pts.length - 1; j++) {
+          if (cumulative[j] > fromD + 0.001 && cumulative[j] < toD - 0.001) out.push(pts[j]);
+        }
+        out.push(pointAt(toD));
+        return out;
+      };
+      var cuts = [];
+      (gaps || []).forEach(function (gap) {
+        if (!gap || !gap.from || !gap.to) return;
+        var a = project(gap.from);
+        var b = project(gap.to);
+        // Junctions are derived from this same bank. Ignore stale or
+        // mismatched cut points instead of deleting an unrelated span.
+        if (a.d2 > 25 || b.d2 > 25 || Math.abs(a.d - b.d) < 0.01) return;
+        cuts.push({ from: Math.min(a.d, b.d), to: Math.max(a.d, b.d) });
+      });
+      if (!cuts.length) return [pts];
+      cuts.sort(function (a, b) { return a.from - b.from; });
+      var merged = [];
+      cuts.forEach(function (cut) {
+        var last = merged[merged.length - 1];
+        if (last && cut.from <= last.to + 0.01) last.to = Math.max(last.to, cut.to);
+        else merged.push({ from: cut.from, to: cut.to });
+      });
+      var runs = [];
+      var cursor = 0;
+      merged.forEach(function (cut) {
+        if (cut.from > cursor + 0.01) runs.push(slice(cursor, cut.from));
+        cursor = Math.max(cursor, cut.to);
+      });
+      if (cursor < total - 0.01) runs.push(slice(cursor, total));
+      return runs.filter(function (run) { return run.length > 1; });
+    }
+
     // The ink must trace the TRUE OUTER CONTOUR of the ribbon: where
     // an offset edge folds over itself at a tight bend, its loop runs
     // UNDER the water and must never be stroked over it. Each
@@ -1152,6 +1234,7 @@
       };
       [sides.left, sides.right].forEach(function (edge, idx) {
         var jn = idx === 0 ? jnL : jnR;
+        var sideName = idx === 0 ? "left" : "right";
         // A shore mouth runs through its OWN exact coast crossing -
         // the identical point where the coast stroke's gap ends (the
         // two strokes MEET) - then out to the stroke's OUTER edge at
@@ -1165,8 +1248,11 @@
         } else {
           edgePts = atlasDefoldPolyline_(edge.slice(0, parts.inkEnd + 1));
         }
-        var ink = L.polyline(edgePts.map(atlasToLeaflet), inkStyle).addTo(group);
-        atlasWorldStroke_(map, ink, opts.edgeWidth || 0.7);
+        var edgeGaps = (opts.inkGaps || []).filter(function (gap) { return gap.side === sideName; });
+        atlasRiverGapRuns_(edgePts, edgeGaps).forEach(function (run) {
+          var ink = L.polyline(run.map(atlasToLeaflet), inkStyle).addTo(group);
+          atlasWorldStroke_(map, ink, opts.edgeWidth || 0.7);
+        });
       });
       if (!(Number(opts.mouthExtension) > 0)) {
         var tip = L.polyline([sides.left[bodyCount - 1], sides.right[bodyCount - 1]].map(atlasToLeaflet), inkStyle).addTo(group);

@@ -36,7 +36,7 @@ const api = new Function(
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
   " atlasRiverCut_, atlasRiverFadeQuads_, atlasDefoldPolyline_," +
-  " atlasRiverNearestIntersection_," +
+  " atlasRiverNearestIntersection_, atlasRiverGapRuns_," +
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
@@ -376,6 +376,17 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     ends.some(function (p) { return p.x === 100 && p.y === 55; }),
     JSON.stringify(ends));
 
+  const riverEdge = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 20, y: 0 }];
+  const riverRuns = api.atlasRiverGapRuns_(riverEdge, [
+    { from: { x: 8, y: 0 }, to: { x: 12, y: 0 } }
+  ]);
+  log("a tributary mouth cuts a gap in the main river's near-bank outline (no transverse line)",
+    riverRuns.length === 2 &&
+    Math.abs(riverRuns[0][riverRuns[0].length - 1].x - 8) < 0.001 &&
+    Math.abs(riverRuns[1][0].x - 12) < 0.001 &&
+    riverRuns.every(function (run) { return run.length >= 2; }),
+    JSON.stringify(riverRuns));
+
   log("an uncapped coast strokes as one run (no rivers, no gaps)",
     api.atlasGappedRing_([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }], []).length === 1);
 
@@ -605,6 +616,7 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   const jn = api.atlasRiverJunction_(trib, main, { style_preset: "natural" });
   log("a confluence cuts at the other river's NEAR bank (both banks, flush)",
     !!jn.left && !!jn.right &&
+    jn.joinBank === "right" &&
     jn.left.at.y > -3.5 && jn.left.at.y < -1.5 &&
     jn.right.at.y > -3.5 && jn.right.at.y < -1.5 &&
     Math.abs(jn.left.at.x - jn.right.at.x) > 2,
