@@ -271,11 +271,12 @@ function sourcePins() {
 
   log("Project owns map settings; category inspectors show only feature or saved-layer properties",
     /if \(atlasWorkspace\.leftSelectionMode === "project"\)[\s\S]*?renderAtlasMapForm_\(atlasWorkspace\.activeMap, false, false, false\)/.test(workspaceSrc) &&
+    /function atlasFeatureCategoryHasMapSettings_\(category\)/.test(workspaceSrc) &&
     /if \(selectedFeature\) \{[\s\S]*?renderAtlasFeatureSection_\(\)/.test(workspaceSrc) &&
     /Map settings are in Project/.test(workspaceSrc) &&
     !/atlasInspectorMapSettings/.test(indexSrc) &&
     /data-atlas-property-category="water"/.test(workspaceSrc) &&
-    /data-atlas-property-category="land regions"/.test(workspaceSrc) &&
+    /data-atlas-property-category="land"/.test(workspaceSrc) &&
     /data-atlas-property-category="overlay"/.test(workspaceSrc) &&
     /function atlasFilterMapPropertySections_\(\)/.test(workspaceSrc));
 

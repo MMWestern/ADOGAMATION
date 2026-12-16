@@ -32,6 +32,10 @@
       return null;
     }
 
+    function atlasFeatureCategoryHasMapSettings_(category) {
+      return category === "water" || category === "land" || category === "overlay";
+    }
+
     function atlasFeatureCategoryIsVisible_(featureType) {
       var category = atlasFeatureCategoryForType_(featureType);
       return atlasFeatureCategoryIdIsVisible_(category);
@@ -812,6 +816,11 @@
         return;
       }
       var group = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === atlasWorkspace.activeFeatureCategory; })[0];
+      if (atlasFeatureCategoryHasMapSettings_(atlasWorkspace.activeFeatureCategory)) {
+        if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = (group ? group.label : "Feature") + " properties";
+        renderAtlasMapForm_(atlasWorkspace.activeMap, false, false, false);
+        return;
+      }
       if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = (group ? group.label : "Feature") + " properties";
       el.atlasInspectorBody.innerHTML = '<div class="atlas-empty-state"><div class="atlas-empty-title">Nothing selected</div>' +
         '<div class="tiny muted">Select or create a ' + (group ? group.label.toLowerCase() : "feature") + ' item to see its properties. Map settings are in Project.</div></div>';
@@ -821,8 +830,13 @@
     // via innerHTML; values are assigned through the DOM afterwards.
     function renderAtlasMapForm_(record, isCreate, includeFeatureSections, includeLayerSection) {
       var body = el.atlasInspectorBody;
+      var activeGroup = ATLAS_FEATURE_GROUPS.filter(function (g) { return g.id === atlasWorkspace.activeFeatureCategory; })[0];
+      var formTitle = isCreate ? "New map" : (atlasWorkspace.leftSelectionMode === "project"
+        ? "Project settings"
+        : ((activeGroup ? activeGroup.label : "Feature") + " settings"));
       body.innerHTML =
-        '<div class="atlas-form-title">' + (isCreate ? "New map" : "Map settings") + '</div>' +
+        '<div class="atlas-form-title">' + formTitle + '</div>' +
+        '<div data-atlas-property-category="project">' +
         '<label class="atlas-form-field"><span>Name</span><input id="atlasMapName" type="text" /></label>' +
         '<label class="atlas-form-field"><span>Map type</span><select id="atlasMapType">' +
         '<option value="region">Region</option><option value="continent">Continent</option>' +
@@ -838,6 +852,7 @@
         '</div>' +
         '<label class="atlas-form-field"><span>Style preset</span><select id="atlasMapStyle">' +
         '<option value="natural">Natural atlas</option><option value="parchment">Parchment</option></select></label>' +
+        '</div>' +
         '<div id="atlasRiverMasterSection" data-atlas-property-category="water">' +
         '<div class="atlas-form-title">River master</div>' +
         '<div class="tiny muted">Map-wide river look: over the preset, under per-feature style. ' +
@@ -872,7 +887,7 @@
         '<button type="button" id="atlasRiverMasterReset" class="writing-workspace-ghost-button" title="Drop every river override on this map - rivers return to the preset">Rivers: back to preset</button>' +
         '</div>' +
         '</div>' +
-        '<div id="atlasLandMasterSection" data-atlas-property-category="land regions">' +
+        '<div id="atlasLandMasterSection" data-atlas-property-category="land">' +
         '<div class="atlas-form-title">Land master</div>' +
         '<div class="tiny muted">Map-wide land look: the edge stroke and the sea bands around it. ' +
         'Over the preset, under per-feature style.</div>' +
@@ -896,6 +911,7 @@
         '<button type="button" id="atlasLandMasterReset" class="writing-workspace-ghost-button" title="Drop every land override on this map - land returns to the preset">Land: back to preset</button>' +
         '</div>' +
         '</div>' +
+        '<div data-atlas-property-category="project">' +
         '<div class="atlas-form-title">Calibration</div>' +
         '<label class="atlas-form-field"><span>Method</span><select id="atlasCalMethod">' +
         '<option value="dimensions">Map dimensions</option>' +
@@ -908,6 +924,7 @@
         '<option value="m">m</option><option value="ly">ly</option></select></label>' +
         '</div>' +
         '<div class="tiny muted" id="atlasCalReadout"></div>' +
+        '</div>' +
         '<div class="atlas-form-actions" id="atlasFormActions"></div>' +
         '<div class="tiny atlas-form-status" id="atlasFormStatus"></div>' +
         '<div id="atlasFeatureSection"></div>' +
@@ -1187,11 +1204,12 @@
     function atlasFilterMapPropertySections_() {
       var body = el.atlasInspectorBody;
       if (!body) return;
-      var category = atlasWorkspace.activeFeatureCategory || "water";
-      var isProject = atlasWorkspace.leftSelectionMode === "project";
+      var category = atlasWorkspace.leftSelectionMode === "project"
+        ? "project"
+        : (atlasWorkspace.activeFeatureCategory || "water");
       Array.prototype.forEach.call(body.querySelectorAll("[data-atlas-property-category]"), function (section) {
         var groups = String(section.getAttribute("data-atlas-property-category") || "").split(/\s+/);
-        section.hidden = !isProject && groups.indexOf(category) < 0;
+        section.hidden = groups.indexOf(category) < 0;
       });
     }
 
