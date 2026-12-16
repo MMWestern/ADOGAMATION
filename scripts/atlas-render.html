@@ -1750,6 +1750,19 @@
       return "data:image/svg+xml;utf8," + encodeURIComponent(asset.svg).replace(/'/g, "%27");
     }
 
+    var ATLAS_LABEL_PATH_SEQ = 0;
+
+    function atlasLabelCurvePath_(at, textWidth, curvature) {
+      var width = Math.max(0, Number(textWidth) || 0);
+      var amount = Math.max(-100, Math.min(100, Number(curvature) || 0));
+      var x = Number(at && at.x) || 0;
+      var y = Number(at && at.y) || 0;
+      var half = width / 2;
+      var bend = -amount / 100 * width * 0.5;
+      var endY = y - bend;
+      return "M " + (x - half) + " " + endY + " Q " + x + " " + (y + bend) + " " + (x + half) + " " + endY;
+    }
+
     function atlasStampLayer(map) {
       var pane = map.getPane("overlayPane");
       var svgRoot = pane.querySelector("svg");
@@ -1769,6 +1782,11 @@
         noClip: true }).addTo(map);
         labelRoot = overlayPane.querySelector("svg");
       }
+      var labelDefs = labelRoot.querySelector("defs");
+      if (!labelDefs) {
+        labelDefs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+        labelRoot.insertBefore(labelDefs, labelRoot.firstChild);
+      }
       var elements = [];
       var lastOpts = { stamps: [], labels: [] };
       var ppu = 1;
@@ -1776,6 +1794,8 @@
       function clear() {
         elements.forEach(function (el) {
           if (el.parentNode) el.parentNode.removeChild(el);
+          var curvePath = el.__atlas && el.__atlas.curvePath;
+          if (curvePath && curvePath.parentNode) curvePath.parentNode.removeChild(curvePath);
         });
         elements = [];
       }
@@ -1799,11 +1819,11 @@
         var d = el.__atlas;
         var lp = map.latLngToLayerPoint(atlasToLeaflet(d.at));
         var fontSize = d.fontSize * ppu;
-        el.setAttribute("x", lp.x);
-        el.setAttribute("y", lp.y);
         el.setAttribute("font-size", fontSize);
-        el.setAttribute("stroke-width", fontSize * 0.18);
+        el.setAttribute("stroke-width", fontSize * d.strokeSize);
+        d.curvePath.setAttribute("d", atlasLabelCurvePath_(lp, d.textWidth * ppu, d.curvature));
         if (d.rotate) el.setAttribute("transform", "rotate(" + d.rotate + " " + lp.x + " " + lp.y + ")");
+        else el.removeAttribute("transform");
       }
 
       function addStamp(p, filter) {
@@ -1834,35 +1854,62 @@
 
       function addLabel(l) {
         var style = ATLAS_LABEL_STYLES[l.size] || ATLAS_LABEL_STYLES.place;
+        var fontSize = Number(l.fontSize);
+        var strokeSize = Number(l.strokeSize);
+        if (!(fontSize > 0) || !isFinite(fontSize)) fontSize = style.fontSize;
+        if (!isFinite(strokeSize) || strokeSize < 0) strokeSize = 0.18;
+        strokeSize = Math.min(1, strokeSize);
         var el = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        var pathId = "atlas-label-path-" + (++ATLAS_LABEL_PATH_SEQ);
+        var curvePath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        curvePath.setAttribute("id", pathId);
+        labelDefs.appendChild(curvePath);
+        var text = String(l.text || "");
+        el.setAttribute("font-size", fontSize * ppu);
+        el.setAttribute("font-family", ATLAS_LABEL_FONTS[l.font] || style.family);
+        if (style.weight) el.setAttribute("font-weight", style.weight);
+        if (style.italic) el.setAttribute("font-style", "italic");
+        if (style.letterSpacing) el.style.letterSpacing = style.letterSpacing + "em";
+        if (style.caps) el.style.fontVariant = "small-caps";
+        el.textContent = text;
+        labelRoot.appendChild(el);
+        var measuredWidth = typeof el.getComputedTextLength === "function" ? el.getComputedTextLength() : 0;
+        if (!(measuredWidth > 0) || !isFinite(measuredWidth)) {
+          measuredWidth = text.length * fontSize * ppu * 0.6;
+        }
         el.__atlas = {
           kind: "label",
           at: l.at,
           rotate: Number(l.rotate) || 0,
-          fontSize: style.fontSize
+          fontSize: fontSize,
+          textWidth: measuredWidth / (ppu || 1),
+          curvature: Number(l.curvature) || 0,
+          strokeSize: strokeSize,
+          curvePath: curvePath
         };
-        el.setAttribute("text-anchor", "middle");
+        el.textContent = "";
         el.setAttribute("dominant-baseline", "central");
-        el.setAttribute("font-family", style.family);
-        if (style.weight) el.setAttribute("font-weight", style.weight);
-        if (style.italic) el.setAttribute("font-style", "italic");
         if (l.color) el.setAttribute("fill", l.color);
         // Halo via stroke behind the fill: the painted-map equivalent
         // of a text outline (spec 7.5 labels carry outline styling).
-        el.setAttribute("stroke", style.halo || "rgba(255,255,255,0.8)");
+        el.setAttribute("stroke", l.strokeColor || style.halo || "rgba(255,255,255,0.8)");
         el.setAttribute("paint-order", "stroke");
         el.setAttribute("stroke-linejoin", "round");
-        if (style.letterSpacing) el.style.letterSpacing = style.letterSpacing + "em";
-        if (style.caps) el.style.fontVariant = "small-caps";
         el.style.pointerEvents = "none";
-        el.textContent = String(l.text || "");
-        placeLabel_(el);
-        labelRoot.appendChild(el);
+        var textPath = document.createElementNS("http://www.w3.org/2000/svg", "textPath");
+        textPath.setAttribute("href", "#" + pathId);
+        textPath.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#" + pathId);
+        textPath.setAttribute("startOffset", "50%");
+        textPath.setAttribute("text-anchor", "middle");
+        textPath.textContent = text;
+        el.appendChild(textPath);
         elements.push(el);
+        placeLabel_(el);
       }
 
       // opts: { stamps: [{assetId, at, scale, rotation}],
-      //         labels: [{at, text, size, color, rotate}],
+      //         labels: [{at, text, size, font, fontSize, color,
+      //                   strokeColor, strokeSize, curvature, rotate}],
       //         filter (e.g. the parchment asset tint),
       //         opacity (layer opacity multiplier) }
       function render(opts) {
@@ -1902,6 +1949,11 @@
       ocean: { fontSize: 22, family: "Georgia, 'Times New Roman', serif", caps: true, letterSpacing: 0.34, halo: "rgba(30,60,75,0.45)" },
       place: { fontSize: 13, family: "Georgia, 'Times New Roman', serif", weight: "600", letterSpacing: 0.06, halo: "rgba(255,255,255,0.85)" },
       landmark: { fontSize: 11, family: "Georgia, 'Times New Roman', serif", italic: true, letterSpacing: 0.05, halo: "rgba(255,255,255,0.85)" }
+    };
+    var ATLAS_LABEL_FONTS = {
+      serif: "Georgia, 'Times New Roman', serif",
+      sans: "Arial, Helvetica, sans-serif",
+      mono: "'Courier New', Courier, monospace"
     };
 
     // ---- scatter brush (spec 7.2) ----

@@ -1284,12 +1284,28 @@
         '<label class="atlas-form-field"><span>Label style</span><select id="atlasFeatureLabelSize">' +
         '<option value="region">Region</option><option value="ocean">Ocean</option>' +
         '<option value="place">Place</option><option value="landmark">Landmark</option></select></label>' +
+        '<label class="atlas-form-field"><span>Font</span><select id="atlasFeatureLabelFont">' +
+        '<option value="preset">Map style</option><option value="serif">Serif</option>' +
+        '<option value="sans">Sans serif</option><option value="mono">Monospace</option></select></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Font size (map units)</span><input id="atlasFeatureLabelFontSize" type="number" min="1" max="100" step="1" /></label>' +
         '<label class="atlas-form-field"><span>Rotation (degrees)</span><input id="atlasFeatureLabelRotation" type="number" min="-360" max="360" step="5" /></label>' +
         '</div>' +
         '<div class="atlas-form-row">' +
-        '<label class="atlas-form-field"><span>Colour source</span><select id="atlasFeatureLabelColorMode">' +
+        '<label class="atlas-form-field"><span>Stroke width (x font size)</span><input id="atlasFeatureLabelStrokeSize" type="number" min="0" max="1" step="0.01" /></label>' +
+        '<label class="atlas-form-field"><span>Curvature (negative bends down)</span><input id="atlasFeatureLabelCurvature" type="range" min="-100" max="100" step="5" /></label>' +
+        '</div>' +
+        '<div class="tiny muted" id="atlasFeatureLabelCurvatureValue"></div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Text colour source</span><select id="atlasFeatureLabelColorMode">' +
         '<option value="preset">Map preset</option><option value="custom">Custom</option></select></label>' +
-        '<label class="atlas-form-field"><span>Custom colour</span><input id="atlasFeatureLabelColor" type="color" /></label>' +
+        '<label class="atlas-form-field"><span>Text colour</span><input id="atlasFeatureLabelColor" type="color" /></label>' +
+        '</div>' +
+        '<div class="atlas-form-row">' +
+        '<label class="atlas-form-field"><span>Stroke colour source</span><select id="atlasFeatureLabelStrokeColorMode">' +
+        '<option value="preset">Map style</option><option value="custom">Custom</option></select></label>' +
+        '<label class="atlas-form-field"><span>Stroke colour</span><input id="atlasFeatureLabelStrokeColor" type="color" /></label>' +
         '</div>' +
         '</div>' +
         '<div id="atlasFeatureBrushRow">' +
@@ -1323,15 +1339,32 @@
       var nameLabelEl = host.querySelector("#atlasFeatureNameLabel");
       var labelRow = host.querySelector("#atlasFeatureLabelRow");
       var labelSizeEl = host.querySelector("#atlasFeatureLabelSize");
+      var labelFontEl = host.querySelector("#atlasFeatureLabelFont");
+      var labelFontSizeEl = host.querySelector("#atlasFeatureLabelFontSize");
       var labelRotationEl = host.querySelector("#atlasFeatureLabelRotation");
+      var labelStrokeSizeEl = host.querySelector("#atlasFeatureLabelStrokeSize");
+      var labelCurvatureEl = host.querySelector("#atlasFeatureLabelCurvature");
+      var labelCurvatureValueEl = host.querySelector("#atlasFeatureLabelCurvatureValue");
       var labelColorEl = host.querySelector("#atlasFeatureLabelColor");
       var labelColorModeEl = host.querySelector("#atlasFeatureLabelColorMode");
+      var labelStrokeColorEl = host.querySelector("#atlasFeatureLabelStrokeColor");
+      var labelStrokeColorModeEl = host.querySelector("#atlasFeatureLabelStrokeColorMode");
       var brushRow = host.querySelector("#atlasFeatureBrushRow");
       var riverRow = host.querySelector("#atlasFeatureRiverRow");
       var riverFlipRow = host.querySelector("#atlasRiverFlipRow");
       var riverMouthEl = host.querySelector("#atlasRiverMouthW");
       var riverFadeEl = host.querySelector("#atlasRiverFade");
       var layerEl = host.querySelector("#atlasFeatureLayer");
+      var hasLabelFontSizeOverride = false;
+      var labelFontSizeChanged = false;
+      var labelTextColorChanged = false;
+      var labelStrokeColorChanged = false;
+      function updateLabelCurvatureReadout_() {
+        var value = Number(labelCurvatureEl.value) || 0;
+        labelCurvatureValueEl.textContent = value === 0
+          ? "Straight baseline"
+          : ((value > 0 ? "Bends up " : "Bends down ") + Math.abs(value) + "% of text width");
+      }
       nameLabelEl.textContent = isLabel ? "Text on map" : "Name";
       nameEl.value = String((isLabel && labelData.text) || f.name || "");
       // Show the LIVE measurement (geometry + current calibration),
@@ -1353,13 +1386,31 @@
       if (isLabel) {
         var size = String(labelData.size || "place");
         labelSizeEl.value = ["region", "ocean", "place", "landmark"].indexOf(size) >= 0 ? size : "place";
+        labelFontEl.value = ["serif", "sans", "mono"].indexOf(labelData.font) >= 0 ? labelData.font : "preset";
+        var presetLabelStyle = typeof ATLAS_LABEL_STYLES !== "undefined"
+          ? (ATLAS_LABEL_STYLES[labelSizeEl.value] || ATLAS_LABEL_STYLES.place)
+          : { fontSize: 13 };
+        var storedFontSize = Number(labelData.fontSize);
+        hasLabelFontSizeOverride = labelData.fontSize != null && isFinite(storedFontSize) && storedFontSize > 0;
+        labelFontSizeEl.value = String(hasLabelFontSizeOverride ? storedFontSize : presetLabelStyle.fontSize);
         var labelRotation = Number(labelData.rotate);
         labelRotationEl.value = String(isFinite(labelRotation) ? labelRotation : 0);
+        var strokeSize = Number(labelData.strokeSize);
+        labelStrokeSizeEl.value = String(isFinite(strokeSize) && strokeSize >= 0 ? Math.min(strokeSize, 1) : 0.18);
+        var curvature = Number(labelData.curvature);
+        curvature = isFinite(curvature) ? Math.max(-100, Math.min(100, curvature)) : 0;
+        labelCurvatureEl.value = String(curvature);
+        updateLabelCurvatureReadout_();
         var storedColor = String(labelData.color || "");
         var storedColorIsHex = /^#[0-9a-f]{6}$/i.test(storedColor);
         labelColorModeEl.value = storedColor ? "custom" : "preset";
         labelColorEl.value = storedColorIsHex ? storedColor : "#334455";
         labelColorEl.disabled = !storedColor;
+        var storedStrokeColor = String(labelData.strokeColor || "");
+        var storedStrokeColorIsHex = /^#[0-9a-f]{6}$/i.test(storedStrokeColor);
+        labelStrokeColorModeEl.value = storedStrokeColor ? "custom" : "preset";
+        labelStrokeColorEl.value = storedStrokeColorIsHex ? storedStrokeColor : "#ffffff";
+        labelStrokeColorEl.disabled = !storedStrokeColor;
       }
       var isRiver = f.feature_type === "river";
       var baseRiver = typeof atlasRiverStyle_ === "function"
@@ -1411,7 +1462,6 @@
       // the true pre-edit state even though the preview mutated the
       // row in place.
       var editBefore = null;
-      var labelColorChanged = false;
       function applyFeatureEdits_() {
         f.name = nameEl.value.trim() || f.name;
         if (isRing || isAsset) {
@@ -1455,10 +1505,22 @@
           f.name = labelText;
           label.text = labelText;
           label.size = labelSizeEl.value || "place";
+          if (labelFontEl.value === "preset") delete label.font;
+          else label.font = labelFontEl.value;
+          if (labelFontSizeChanged || hasLabelFontSizeOverride) {
+            var fontSize = Number(labelFontSizeEl.value);
+            label.fontSize = isFinite(fontSize) && fontSize > 0 ? Math.min(fontSize, 100) : 13;
+          } else delete label.fontSize;
           var rotation = Number(labelRotationEl.value);
           label.rotate = isFinite(rotation) ? rotation : 0;
+          var width = Number(labelStrokeSizeEl.value);
+          label.strokeSize = isFinite(width) ? Math.max(0, Math.min(1, width)) : 0.18;
+          var curve = Number(labelCurvatureEl.value);
+          label.curvature = isFinite(curve) ? Math.max(-100, Math.min(100, curve)) : 0;
           if (labelColorModeEl.value === "preset") delete label.color;
-          else if (labelColorChanged || !label.color) label.color = labelColorEl.value;
+          else if (labelTextColorChanged || !label.color) label.color = labelColorEl.value;
+          if (labelStrokeColorModeEl.value === "preset") delete label.strokeColor;
+          else if (labelStrokeColorChanged || !label.strokeColor) label.strokeColor = labelStrokeColorEl.value;
           f.label = label;
         }
         f.layer_id = layerEl.value ? Number(layerEl.value) : null;
@@ -1498,21 +1560,58 @@
         });
       }
       [nameEl, roughEl, seedEl, scaleEl, rotationEl, riverMouthEl, layerEl,
-        labelSizeEl, labelRotationEl].forEach(function (elm) {
+        labelFontEl, labelRotationEl, labelStrokeSizeEl, labelCurvatureEl].forEach(function (elm) {
         elm.addEventListener("input", liveFeatureEdit_);
         elm.addEventListener("change", saveFeatureFields);
       });
+      function refreshLabelSizeDefault_() {
+        if (hasLabelFontSizeOverride || labelFontSizeChanged) return;
+        var preset = typeof ATLAS_LABEL_STYLES !== "undefined"
+          ? (ATLAS_LABEL_STYLES[labelSizeEl.value] || ATLAS_LABEL_STYLES.place)
+          : { fontSize: 13 };
+        labelFontSizeEl.value = String(preset.fontSize);
+      }
+      labelSizeEl.addEventListener("input", function () {
+        refreshLabelSizeDefault_();
+        liveFeatureEdit_();
+      });
+      labelSizeEl.addEventListener("change", function () {
+        refreshLabelSizeDefault_();
+        saveFeatureFields();
+      });
+      labelFontSizeEl.addEventListener("input", function () {
+        labelFontSizeChanged = true;
+        liveFeatureEdit_();
+      });
+      labelFontSizeEl.addEventListener("change", function () {
+        labelFontSizeChanged = true;
+        saveFeatureFields();
+      });
+      labelCurvatureEl.addEventListener("input", updateLabelCurvatureReadout_);
       labelColorEl.addEventListener("input", function () {
-        labelColorChanged = true;
+        labelTextColorChanged = true;
         liveFeatureEdit_();
       });
       labelColorEl.addEventListener("change", function () {
-        labelColorChanged = true;
+        labelTextColorChanged = true;
         saveFeatureFields();
       });
       labelColorModeEl.addEventListener("change", function () {
-        labelColorChanged = true;
+        labelTextColorChanged = true;
         labelColorEl.disabled = labelColorModeEl.value !== "custom";
+        saveFeatureFields();
+      });
+      labelStrokeColorEl.addEventListener("input", function () {
+        labelStrokeColorChanged = true;
+        liveFeatureEdit_();
+      });
+      labelStrokeColorEl.addEventListener("change", function () {
+        labelStrokeColorChanged = true;
+        saveFeatureFields();
+      });
+      labelStrokeColorModeEl.addEventListener("change", function () {
+        labelStrokeColorChanged = true;
+        labelStrokeColorEl.disabled = labelStrokeColorModeEl.value !== "custom";
         saveFeatureFields();
       });
       if (isRiver) {

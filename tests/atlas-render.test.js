@@ -40,6 +40,7 @@ const api = new Function(
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
+  " atlasLabelCurvePath_," +
   " atlasRegisterUserAssets_, atlasAssetById_, atlasAssetSrc_," +
   " ATLAS_ASSETS, ATLAS_TEXTURE_DEFS, ATLAS_STYLE_PRESETS, ATLAS_ASSET_PACKS," +
   " atlasAssetPackId, atlasAssetPackSummary, atlasSmoothPath, atlasRoughenPath };"
@@ -1082,8 +1083,22 @@ log("no HTML markers or divIcons carry artwork or labels (they pop on zoom)",
 log("painted labels scale in map units with stroke halos (spec 7.5)",
   /ATLAS_LABEL_STYLES/.test(renderSrc) &&
   /paint-order/.test(renderSrc) &&
-  /fontSize: style\.fontSize/.test(renderSrc) &&
-  /var fontSize = d\.fontSize \* ppu/.test(renderSrc));
+  /fontSize: fontSize/.test(renderSrc) &&
+  /var fontSize = d\.fontSize \* ppu/.test(renderSrc) &&
+  /el\.setAttribute\("stroke-width", fontSize \* d\.strokeSize\)/.test(renderSrc));
+
+log("curved labels center on their anchor and bend in either direction",
+  api.atlasLabelCurvePath_({ x: 100, y: 50 }, 80, 0) === "M 60 50 Q 100 50 140 50" &&
+  api.atlasLabelCurvePath_({ x: 100, y: 50 }, 80, 100) === "M 60 90 Q 100 10 140 90" &&
+  api.atlasLabelCurvePath_({ x: 100, y: 50 }, 80, -100) === "M 60 10 Q 100 90 140 10" &&
+  api.atlasLabelCurvePath_({ x: 100, y: 50 }, 80, 200) === api.atlasLabelCurvePath_({ x: 100, y: 50 }, 80, 100));
+
+log("label text paths render with selectable font families and custom outline colours",
+  /ATLAS_LABEL_FONTS/.test(renderSrc) &&
+  /font-family", ATLAS_LABEL_FONTS\[l\.font\] \|\| style\.family/.test(renderSrc) &&
+  /el\.setAttribute\("stroke", l\.strokeColor \|\| style\.halo/.test(renderSrc) &&
+  /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "textPath"\)/.test(renderSrc) &&
+  /textPath\.setAttribute\("startOffset", "50%"\)/.test(renderSrc));
 
 log("the paint layer keeps sizes exact after zoom animations",
   /map\.on\("zoomend viewreset atlasreproject"/.test(renderSrc));

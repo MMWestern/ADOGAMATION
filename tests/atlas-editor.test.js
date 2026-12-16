@@ -534,9 +534,19 @@ function sourcePins() {
     /t: "label"/.test(editorSrc) &&
     /function atlasEditorCommitLabel_\(at\)/.test(editorSrc) &&
     /id="atlasFeatureLabelSize"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelFont"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelFontSize"/.test(workspaceSrc) &&
     /id="atlasFeatureLabelRotation"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelStrokeSize"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelCurvature"/.test(workspaceSrc) &&
     /id="atlasFeatureLabelColor"/.test(workspaceSrc) &&
-    /label\.text = labelText;[\s\S]*?label\.size = labelSizeEl\.value[\s\S]*?label\.rotate = isFinite\(rotation\)/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelColorMode"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelStrokeColor"/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelStrokeColorMode"/.test(workspaceSrc) &&
+    /label\.text = labelText;[\s\S]*?label\.font = labelFontEl\.value[\s\S]*?label\.fontSize = isFinite\(fontSize\)[\s\S]*?label\.strokeSize = isFinite\(width\)[\s\S]*?label\.curvature = isFinite\(curve\)/.test(workspaceSrc) &&
+    /font: \(f\.label && f\.label\.font\)/.test(canvasSrc) &&
+    /strokeColor: f\.label && f\.label\.strokeColor/.test(canvasSrc) &&
+    /curvature: f\.label && f\.label\.curvature/.test(canvasSrc) &&
     /label: draft\.label \|\| null/.test(editorSrc));
 
   log("the library offers categories, search, arming and upload (spec 7.1)",
