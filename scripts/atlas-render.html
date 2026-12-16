@@ -1076,7 +1076,33 @@
       if (mL < 2 || mR < 2) return rings;
       var k = Math.min(mL, mR);
       for (var i = 0; i < k - 1; i++) {
-        rings.push([bodyLeft[i], bodyLeft[i + 1], bodyRight[i + 1], bodyRight[i]]);
+        var midA = {
+          x: (bodyLeft[i].x + bodyRight[i].x) / 2,
+          y: (bodyLeft[i].y + bodyRight[i].y) / 2
+        };
+        var midB = {
+          x: (bodyLeft[i + 1].x + bodyRight[i + 1].x) / 2,
+          y: (bodyLeft[i + 1].y + bodyRight[i + 1].y) / 2
+        };
+        var dx = midB.x - midA.x;
+        var dy = midB.y - midA.y;
+        var span = Math.hypot(dx, dy) || 1;
+        // Adjacent Leaflet polygons can leave antialiased hairlines at
+        // their shared edge. Overlap each interior cross-section a
+        // fraction of a map unit; opaque same-color fills hide the seam
+        // without changing either river endpoint or the mouth chord.
+        var overlap = Math.min(0.6, span * 0.2);
+        var startShift = i > 0 ? -overlap : 0;
+        var endShift = i < k - 2 ? overlap : 0;
+        var shifted = function (p, amount) {
+          return { x: p.x + dx / span * amount, y: p.y + dy / span * amount };
+        };
+        rings.push([
+          shifted(bodyLeft[i], startShift),
+          shifted(bodyLeft[i + 1], endShift),
+          shifted(bodyRight[i + 1], endShift),
+          shifted(bodyRight[i], startShift)
+        ]);
       }
       // one side runs past the other (trimmed/extended at its own
       // crossing): close the leftover with a single sliver ring -
@@ -1134,7 +1160,21 @@
         // all independently cut side samples into a long sliver.
         var fillL = confluenceCut.left[confluenceCut.left.length - 1];
         var fillR = confluenceCut.right[confluenceCut.right.length - 1];
-        if (fillL && fillR) joinQuad = [fillL, jnL.at, jnR.at, fillR];
+        var prevL = confluenceCut.left[confluenceCut.left.length - 2];
+        var prevR = confluenceCut.right[confluenceCut.right.length - 2];
+        if (fillL && fillR && prevL && prevR) {
+          var fromX = (prevL.x + prevR.x) / 2;
+          var fromY = (prevL.y + prevR.y) / 2;
+          var toX = (fillL.x + fillR.x) / 2;
+          var toY = (fillL.y + fillR.y) / 2;
+          var dx = toX - fromX;
+          var dy = toY - fromY;
+          var span = Math.hypot(dx, dy) || 1;
+          var overlap = Math.min(0.6, span * 0.2);
+          var leftStart = { x: fillL.x - dx / span * overlap, y: fillL.y - dy / span * overlap };
+          var rightStart = { x: fillR.x - dx / span * overlap, y: fillR.y - dy / span * overlap };
+          joinQuad = [leftStart, jnL.at, jnR.at, rightStart];
+        }
       }
       return {
         bodyCount: bodyCount,

@@ -736,9 +736,10 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   const quads = api.atlasRiverQuadRings_(
     [{ x: 0, y: 1 }, { x: 10, y: 1 }, { x: 20, y: 1 }],
     [{ x: 0, y: -1 }, { x: 10, y: -1 }, { x: 20, y: -1 }]);
-  log("the band paints as convex quads - one per span, one ring per quad",
-    quads.length === 2 && quads.every(function (r) { return r.length === 4; }),
-    "rings=" + quads.length);
+  log("the band paints overlapping span quads (no antialias hairlines between fills)",
+    quads.length === 2 && quads.every(function (r) { return r.length === 4; }) &&
+    quads[0][1].x > quads[1][0].x,
+    "rings=" + quads.length + " overlap=" + (quads[0][1].x - quads[1][0].x).toFixed(2));
 
   const callStart = api.atlasRiverPolygonCalls_().length;
   api.atlasRiverFillRings_({ addLayer: function () {} }, quads, { fillColor: "#123456" });
@@ -763,7 +764,7 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
       Math.max.apply(null, ys) - Math.min.apply(null, ys));
   }, 0);
   log("a fold is painted as local spans, not one path-wide lobe",
-    folded.length > 2 && folded.every(function (r) { return r.length === 4; }) && maxSpan <= 40,
+    folded.length > 2 && folded.every(function (r) { return r.length === 4; }) && maxSpan <= 42,
     "rings=" + folded.length + " maxSpan=" + maxSpan.toFixed(1));
 
   // the sliver: sides cut at different crossings still close exactly
