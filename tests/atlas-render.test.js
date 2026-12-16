@@ -36,6 +36,7 @@ const api = new Function(
   " atlasRiverStyle_, atlasRiverShape_, atlasRiverMouth_, atlasRiverParts_, atlasLandStyle_," +
   " atlasGappedRing_, atlasLandmassMouthGaps_, atlasRiverJunction_," +
   " atlasRiverCut_, atlasRiverFadeQuads_, atlasDefoldPolyline_," +
+  " atlasRiverNearestIntersection_," +
   " atlasRegionGroup, atlasPointInRing," +
   " atlasScatterInRegion, atlasScatterStamps_, atlasPathLength," +
   " atlasFeatureZRank_, atlasAssetCategoryRank_," +
@@ -137,6 +138,10 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     /combining[\s\S]*?folded spans into one compound path/.test(renderSrc) &&
     /function atlasRiverFillRings_/.test(renderSrc) &&
     /atlasRiverFillRings_\(group, bodyRings/.test(renderSrc));
+
+  log("junction cuts use the crossing nearest the river endpoint (not the last ring hit)",
+    /atlasRiverNearestIntersection_\(polyExt, ring, line\[line\.length - 1\]\)/.test(renderSrc) &&
+    !/a >= cross\.a/.test(renderSrc));
 
   log("the river cuts away from the landmass (a bank band that hugs the water, fading out at the mouth)",
     /function atlasRiverGroup[\s\S]*?THE CUT: a pale bank band/.test(renderSrc) &&
@@ -404,6 +409,18 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
   log("the cut is pure derivation (deterministic, the edge untouched)",
     JSON.stringify(edge) === JSON.stringify([{ x: 0, y: 0 }, { x: 8, y: 0 }]) &&
     JSON.stringify(api.atlasRiverCut_(edge, 2, { x: 10, y: 0 })) === JSON.stringify(cut));
+
+  const multiPath = [{ x: 0, y: 0 }, { x: 100, y: 0 }];
+  // Deliberately list the farther crossing last. Selection must follow
+  // proximity to the mouth endpoint, not ring traversal order.
+  const multiRing = [
+    { x: 90, y: -2 }, { x: 90, y: 2 },
+    { x: 20, y: -2 }, { x: 20, y: 2 }
+  ];
+  const nearest = api.atlasRiverNearestIntersection_(multiPath, multiRing, { x: 100, y: 0 });
+  log("a folded bank chooses the coast crossing nearest its endpoint (not the last ring hit)",
+    !!nearest && Math.abs(nearest.x - 90) < 0.001 && Math.abs(nearest.y) < 0.001,
+    JSON.stringify(nearest));
 
   // the dissolve runs from the COAST CHORD seaward - land never
   // shows through it. A vertical coast at x=100 (chord on it), the

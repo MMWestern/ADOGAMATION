@@ -506,13 +506,7 @@
         var elen = Math.hypot(edx, edy) || 1;
         var probe = Math.max(w1, 6);
         var polyExt = poly.concat([{ x: last.x + edx / elen * probe, y: last.y + edy / elen * probe }]);
-        var cross = null;
-        for (var a = 1; a < polyExt.length; a++) {
-          for (var b = 1; b < ring.length; b++) {
-            var hit = atlasSegmentIntersection(polyExt[a - 1], polyExt[a], ring[b - 1], ring[b]);
-            if (hit && (!cross || a >= cross.a)) cross = { x: hit.x, y: hit.y, a: a, b: b, u: hit.u };
-          }
-        }
+        var cross = atlasRiverNearestIntersection_(polyExt, ring, line[line.length - 1]);
         if (!cross) return;
         var at = { x: cross.x, y: cross.y };
         // The bank's direction at its crossing and the coast's own
@@ -961,6 +955,29 @@
         })).addTo(group);
       });
       return group;
+    }
+
+    // A folded/over-dragged bank edge can intersect a coastline (or a
+    // neighbouring river bank) more than once. The mouth is the
+    // crossing nearest the river's ENDPOINT, not whichever ring
+    // segment happened to be visited last.
+    function atlasRiverNearestIntersection_(path, ring, near) {
+      var best = null;
+      var bestD2 = Infinity;
+      for (var a = 1; a < (path || []).length; a++) {
+        for (var b = 1; b < (ring || []).length; b++) {
+          var hit = atlasSegmentIntersection(path[a - 1], path[a], ring[b - 1], ring[b]);
+          if (!hit) continue;
+          var dx = hit.x - near.x;
+          var dy = hit.y - near.y;
+          var d2 = dx * dx + dy * dy;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            best = { x: hit.x, y: hit.y, a: a, b: b, t: hit.t, u: hit.u };
+          }
+        }
+      }
+      return best;
     }
 
     // The ink must trace the TRUE OUTER CONTOUR of the ribbon: where
