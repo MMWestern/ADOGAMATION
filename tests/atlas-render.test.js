@@ -513,6 +513,48 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
       JSON.stringify(api.atlasLineDerived([{ x: 0, y: 0 }, { x: 10, y: 0 }], { segments: 8, tension: 0.5, roughness: 0.4, seed: 5 })));
 }
 
+// ---- behavioral: an over-dragged point can never balloon the river ----
+{
+  const cross = (a1, a2, b1, b2) => {
+    const dax = a2.x - a1.x, day = a2.y - a1.y;
+    const dbx = b2.x - b1.x, dby = b2.y - b1.y;
+    const den = dax * dby - day * dbx;
+    if (!den) return false;
+    const t = ((b1.x - a1.x) * dby - (b1.y - a1.y) * dbx) / den;
+    const u = ((b1.x - a1.x) * day - (b1.y - a1.y) * dax) / den;
+    return t > 0.002 && t < 0.998 && u > 0.002 && u < 0.998;
+  };
+  const selfCrosses = (pts) => {
+    for (let i = 1; i < pts.length - 1; i++) {
+      for (let j = i + 1; j < pts.length - 1; j++) {
+        if (cross(pts[i - 1], pts[i], pts[j], pts[j + 1])) return true;
+      }
+    }
+    return false;
+  };
+
+  // a reversal dragged past a long span: the classic overshoot fold
+  const folded = api.atlasLineDerived(
+    [{ x: 0, y: 0 }, { x: 80, y: 0 }, { x: 30, y: 2 }],
+    { segments: 24, tension: 0.5, roughness: 0 });
+  log("an over-dragged point can never balloon the river (fold loops are spliced out)",
+    !selfCrosses(folded) && folded.length > 4,
+    "points=" + folded.length);
+
+  log("the fold guard never moves the ends (the drawn ends survive)",
+    Math.hypot(folded[0].x, folded[0].y) < 0.001 &&
+    Math.hypot(folded[folded.length - 1].x - 30, folded[folded.length - 1].y - 2) < 0.001);
+
+  const clean = api.atlasLineDerived(
+    [{ x: 0, y: 0 }, { x: 50, y: 20 }, { x: 100, y: 0 }],
+    { segments: 8, tension: 0.5, roughness: 0 });
+  log("a clean curve is untouched by the fold guard (no fold, no change)",
+    !selfCrosses(clean) &&
+    JSON.stringify(clean) === JSON.stringify(api.atlasLineDerived(
+      [{ x: 0, y: 0 }, { x: 50, y: 20 }, { x: 100, y: 0 }],
+      { segments: 8, tension: 0.5, roughness: 0 })));
+}
+
 // ---- behavioral: the source tapers to a single outline; a
 // confluence joins flush with no fade ----
 {

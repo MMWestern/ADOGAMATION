@@ -83,14 +83,18 @@
       // Curve detail = samples per point spacing (uniform density
       // however unevenly the points sit).
       var segs = Math.max(1, Math.floor(params.segments || 8));
-      return atlasSmoothPath(shaped, {
+      // A FOLD (the curve doubling back when a point is dragged far)
+      // would balloon the ribbon into a solid blob - splice every fold
+      // loop out of the derived path. The ends never move; a clean
+      // path comes back unchanged.
+      return atlasDefoldPolyline_(atlasSmoothPath(shaped, {
         segments: segs,
         tension: params.tension,
         closed: false,
         spanSegments: function (a, b) {
           return Math.max(2, Math.round(segs * atlasDistance(a, b, 1) / spacing));
         }
-      });
+      }));
     }
 
     // ---- river ribbons (spec 6.3 + the illustrated reference) ----
