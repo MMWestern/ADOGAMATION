@@ -441,6 +441,11 @@
           }
           var oSides = atlasRiverSides_(oPts, oPts.map(function (p) { return p.width; }));
           var tail = rcoords[rcoords.length - 1] || { x: 0, y: 0 };
+          // The near bank is the side the tributary APPROACHES from.
+          // The endpoint may be dragged past the main centreline; using
+          // that endpoint alone flips the chosen bank with angle/depth
+          // and cuts the far bank instead.
+          var approach = rcoords[rcoords.length - 2] || tail;
           // WHERE the tributary meets the main decides the shared
           // width: the main's own width at the tail's PROJECTION onto
           // it (interpolated along its width profile).
@@ -457,15 +462,15 @@
             if (ddw < bestD) { bestD = ddw; bestSeg = wi2; bestProj = tt; }
           }
           joinWidth = oPts[bestSeg - 1].width + (oPts[bestSeg].width - oPts[bestSeg - 1].width) * bestProj;
-          var nearDist = function (poly) {
+          var nearDist = function (poly, point) {
             var nd = Infinity;
             for (var s = 1; s < poly.length; s++) {
-              var dd = atlasDistanceToSegment(tail, poly[s - 1], poly[s]);
+              var dd = atlasDistanceToSegment(point || tail, poly[s - 1], poly[s]);
               if (dd < nd) nd = dd;
             }
             return nd;
           };
-          joinBank = nearDist(oSides.left) <= nearDist(oSides.right) ? "left" : "right";
+          joinBank = nearDist(oSides.left, approach) <= nearDist(oSides.right, approach) ? "left" : "right";
           ring = joinBank === "left" ? oSides.left : oSides.right;
         }
       } else {

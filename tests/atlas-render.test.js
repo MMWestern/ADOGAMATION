@@ -633,6 +633,17 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     isFinite(jn.joinWidth) && Math.abs(jn.joinWidth - 5.2) < 0.4,
     "joinWidth=" + (jn.joinWidth != null ? Number(jn.joinWidth).toFixed(2) : "none"));
 
+  const angledPastCenter = {
+    id: 23, feature_type: "river",
+    geometry: { schemaVersion: 1, type: "LineString", coordinates: [[40, -80], [65, -38], [100, 2]], params: { segments: 1, tension: 0, closed: false } },
+    style: { sourceWidth: 0, mouthWidth: 4.5 }
+  };
+  const angledJunction = api.atlasRiverJunction_(angledPastCenter, main, { style_preset: "natural" });
+  log("a tributary keeps the ENTRY bank when its endpoint moves past the main centreline",
+    angledJunction.joinBank === "right" &&
+    angledJunction.left.at.y < 0 && angledJunction.right.at.y < 0,
+    JSON.stringify(angledJunction));
+
   log("the source is always the hairline 0 (single outline; only the mouth end is styled)",
     api.atlasRiverStyle_({ style_preset: "natural" }, null).sourceWidth === 0 &&
     api.atlasRiverStyle_({ style_preset: "parchment" }, null).sourceWidth === 0);
