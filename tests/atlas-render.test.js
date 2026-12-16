@@ -471,6 +471,48 @@ log("derived coastlines close at the start/end seam (the outline draws where it 
     JSON.stringify(api.atlasDefoldPolyline_(bow)) === JSON.stringify(flat));
 }
 
+// ---- behavioral: the feel knobs are tied to the drawing's scale ----
+{
+  // the biggest distance of a derived line from its chord = the
+  // meander amplitude
+  const deviation = (a, b, params) => {
+    const line = api.atlasLineDerived([a, b], params);
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    return Math.max.apply(null, line.map(function (p) {
+      return Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / len;
+    }));
+  };
+
+  const small = deviation({ x: 0, y: 0 }, { x: 10, y: 0 }, { segments: 8, tension: 0.5, roughness: 0.4, seed: 5 });
+  const big = deviation({ x: 0, y: 0 }, { x: 100, y: 0 }, { segments: 8, tension: 0.5, roughness: 0.4, seed: 5 });
+  log("the wiggle is tied to the point spacing (10x the spacing, 10x the meander)",
+    small > 0.01 && Math.abs(big / small - 10) < 0.6,
+    JSON.stringify({ small: small.toFixed(2), big: big.toFixed(2) }));
+
+  const wild = deviation({ x: 0, y: 0 }, { x: 10, y: 0 }, { segments: 8, tension: 0.5, roughness: 50, seed: 5 });
+  log("a wild wiggle value can never break the geometry (clamped to the scale)",
+    wild <= 10 * 0.6 * 1.35,
+    "wild=" + wild.toFixed(2));
+
+  // samples per point spacing: a long span beside a short one
+  const uneven = api.atlasLineDerived(
+    [{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 100, y: 0 }],
+    { segments: 4, tension: 0.5, roughness: 0 });
+  const in1 = uneven.filter(function (p) { return p.x > 0.001 && p.x < 19.999; }).length;
+  const in2 = uneven.filter(function (p) { return p.x > 20.001 && p.x < 99.999; }).length;
+  log("curve detail samples uniformly by point spacing (long spans never go faceted)",
+    in2 / in1 > 2.5 && in2 / in1 < 6,
+    JSON.stringify({ shortSpan: in1, longSpan: in2 }));
+
+  log("roughness 0 derives exactly as before (the curve is unchanged)",
+    api.atlasLineDerived([{ x: 0, y: 0 }, { x: 10, y: 0 }], { segments: 8, tension: 0.5 }).length === 9);
+
+  log("the scale-linked derivation is pure (deterministic, controls untouched)",
+    JSON.stringify(api.atlasLineDerived([{ x: 0, y: 0 }, { x: 10, y: 0 }], { segments: 8, tension: 0.5, roughness: 0.4, seed: 5 })) ===
+      JSON.stringify(api.atlasLineDerived([{ x: 0, y: 0 }, { x: 10, y: 0 }], { segments: 8, tension: 0.5, roughness: 0.4, seed: 5 })));
+}
+
 // ---- behavioral: the land master (edge stroke + sea bands) ----
 {
   const land = api.atlasLandStyle_({

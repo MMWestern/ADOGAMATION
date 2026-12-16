@@ -210,8 +210,15 @@
         var p3 = pts[(i + 2) % n];
         if (!closed && i === 0) p0 = pts[0];
         if (!closed && i === n - 2) p3 = pts[n - 1];
-        for (var sIdx = 0; sIdx < segs; sIdx++) {
-          var t = sIdx / segs;
+        // Per-span sampling (opts.spanSegments) keeps the sample
+        // DENSITY even however unevenly the points sit - the detail
+        // of the curve follows the drawing's scale, not a flat count.
+        var segsThis = segs;
+        if (typeof opts.spanSegments === "function") {
+          segsThis = Math.max(1, Math.floor(opts.spanSegments(p1, p2) || segs));
+        }
+        for (var sIdx = 0; sIdx < segsThis; sIdx++) {
+          var t = sIdx / segsThis;
           var t2 = t * t;
           var t3 = t2 * t;
           out.push({

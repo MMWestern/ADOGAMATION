@@ -262,6 +262,7 @@ function sourcePins() {
     /id="atlasRiverMasterBankW"/.test(workspaceSrc) &&
     /id="atlasRiverMasterMouthW"/.test(workspaceSrc) &&
     /id="atlasRiverMasterRough"/.test(workspaceSrc) &&
+    /Wiggliness \(x spacing\)[\s\S]*?id="atlasRiverMasterRough" type="number" min="0" max="0\.6" step="0\.05"/.test(workspaceSrc) &&
     /id="atlasRiverMasterTension"/.test(workspaceSrc) &&
     /id="atlasRiverMasterFade"/.test(workspaceSrc) &&
     /\["atlasRiverMasterFade", "mouthFade", "num"\]/.test(workspaceSrc) &&
