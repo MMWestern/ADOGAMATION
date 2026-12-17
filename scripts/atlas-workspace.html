@@ -58,6 +58,20 @@
       return codexCache.entitiesBySeries[sid] || [];
     }
 
+    function atlasCodexEntityById_(seriesId, entityId) {
+      var id = Number(entityId) || 0;
+      if (!id) return null;
+      return atlasCodexEntitiesForSeries_(seriesId).filter(function (entity) {
+        return Number(entity && entity.id) === id;
+      })[0] || null;
+    }
+
+    function atlasOpenCodexEntity_(seriesId, entityId) {
+      var entity = atlasCodexEntityById_(seriesId, entityId);
+      if (!entity || typeof codexOpenEntityRef_ !== "function") return false;
+      return codexOpenEntityRef_(atlasCodexEntityTypeKey_(entity), entity.id, seriesId);
+    }
+
     function atlasCodexEntityOptionLabel_(entity) {
       var type = entity && entity.codex_entity_types || {};
       var typeName = String(type.name_singular || atlasCodexEntityTypeKey_(entity).replace(/_/g, " "));
@@ -935,7 +949,10 @@
         '<div class="atlas-form-title">' + formTitle + '</div>' +
         '<div data-atlas-property-category="project">' +
         '<label class="atlas-form-field"><span>Name</span><input id="atlasMapName" type="text" /></label>' +
+        '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Codex location</span><select id="atlasMapOwnerLocation"></select></label>' +
+        '<div class="atlas-form-field"><span>&nbsp;</span><button id="atlasMapOwnerOpenCodex" type="button" class="writing-workspace-ghost-button" disabled>Open in Codex</button></div>' +
+        '</div>' +
         '<label class="atlas-form-field"><span>Map type</span><select id="atlasMapType">' +
         '<option value="region">Region</option><option value="continent">Continent</option>' +
         '<option value="world">World</option><option value="local">Local</option>' +
@@ -1043,12 +1060,25 @@
       var calReadout = body.querySelector("#atlasCalReadout");
       var actions = body.querySelector("#atlasFormActions");
       var statusEl = body.querySelector("#atlasFormStatus");
+      var ownerLocationOpenEl = body.querySelector("#atlasMapOwnerOpenCodex");
 
       var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
       var seriesId = Number((record && record.series_id) || (project && project.series_id) || 0);
       var mapOwnerId = Number(record && record.owner_location_id) || null;
       atlasPopulateCodexEntitySelect_(ownerLocationEl, atlasCodexEntitiesForSeries_(seriesId),
         mapOwnerId, "location", "(No Codex location)");
+      ownerLocationOpenEl.disabled = !atlasCodexEntityById_(seriesId, mapOwnerId);
+      ownerLocationOpenEl.addEventListener("click", function () {
+        atlasOpenCodexEntity_(seriesId, ownerLocationEl.value);
+      });
+      ownerLocationEl.addEventListener("change", function () {
+        var ownerId = Number(ownerLocationEl.value) || null;
+        ownerLocationOpenEl.disabled = !atlasCodexEntityById_(seriesId, ownerId);
+        if (!isCreate) {
+          record.owner_location_id = ownerId;
+          atlasScheduleMapSave_(record);
+        }
+      });
 
       nameEl.value = record ? String(record.name || "") : "";
       typeEl.value = record ? String(record.map_type || "region") : "region";
@@ -1102,10 +1132,6 @@
       }
       [nameEl, typeEl, unitsEl, widthEl, heightEl].forEach(function (elm) {
         elm.addEventListener("change", fieldChanged);
-      });
-      ownerLocationEl.addEventListener("change", function () {
-        record.owner_location_id = Number(ownerLocationEl.value) || null;
-        atlasScheduleMapSave_(record);
       });
       styleEl.addEventListener("change", function () {
         record.style_preset = styleEl.value;
@@ -1425,7 +1451,10 @@
         '<div class="atlas-form-actions"><button type="button" id="atlasBrushReseed" class="writing-workspace-ghost-button">Reseed arrangement</button></div>' +
         '</div>' +
         '<label class="atlas-form-field"><span>Layer</span><select id="atlasFeatureLayer"></select></label>' +
+        '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Linked Codex entity</span><select id="atlasFeatureCodexEntity"></select></label>' +
+        '<div class="atlas-form-field"><span>&nbsp;</span><button id="atlasFeatureOpenCodex" type="button" class="writing-workspace-ghost-button" disabled>Open in Codex</button></div>' +
+        '</div>' +
         '<div class="atlas-form-actions">' +
         '<button type="button" id="atlasFeatureDelete" class="atlas-danger-btn">Delete feature</button>' +
         '</div>';
@@ -1465,6 +1494,7 @@
       var riverFadeEl = host.querySelector("#atlasRiverFade");
       var layerEl = host.querySelector("#atlasFeatureLayer");
       var codexEntityEl = host.querySelector("#atlasFeatureCodexEntity");
+      var codexEntityOpenEl = host.querySelector("#atlasFeatureOpenCodex");
       var hasLabelFontSizeOverride = false;
       var labelFontSizeChanged = false;
       var hasLabelLetterSpacingOverride = false;
@@ -1600,6 +1630,7 @@
       var featureSeriesId = Number((atlasCanvas.record && atlasCanvas.record.series_id) || 0);
       atlasPopulateCodexEntitySelect_(codexEntityEl, atlasCodexEntitiesForSeries_(featureSeriesId),
         f.codex_entity_id, null, "(No Codex link)");
+      codexEntityOpenEl.disabled = !atlasCodexEntityById_(featureSeriesId, f.codex_entity_id);
 
       // Live editing: `input` previews every keystroke on the
       // painting at once (no save, no history record); `change`
@@ -1737,6 +1768,12 @@
         labelFontEl, labelRotationEl, labelStrokeSizeEl, labelCurvatureEl, codexEntityEl].forEach(function (elm) {
         elm.addEventListener("input", liveFeatureEdit_);
         elm.addEventListener("change", saveFeatureFields);
+      });
+      codexEntityEl.addEventListener("change", function () {
+        codexEntityOpenEl.disabled = !atlasCodexEntityById_(featureSeriesId, codexEntityEl.value);
+      });
+      codexEntityOpenEl.addEventListener("click", function () {
+        atlasOpenCodexEntity_(featureSeriesId, codexEntityEl.value);
       });
       function refreshLabelSizeDefault_() {
         var preset = typeof ATLAS_LABEL_STYLES !== "undefined"

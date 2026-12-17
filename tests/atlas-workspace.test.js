@@ -171,10 +171,15 @@ log("Atlas maps link to Codex locations and features link to canonical Codex ent
   /owner_location_id: Number\(body\.querySelector\("#atlasMapOwnerLocation"\)\.value\) \|\| null/.test(workspaceSrc) &&
   /owner_location_id: src\.owner_location_id \|\| null/.test(workspaceSrc) &&
   /atlasPopulateCodexEntitySelect_\(ownerLocationEl,[\s\S]*?"location"/.test(workspaceSrc) &&
-  /ownerLocationEl\.addEventListener\("change", function \(\) \{[\s\S]*?record\.owner_location_id = Number\(ownerLocationEl\.value\) \|\| null;[\s\S]*?atlasScheduleMapSave_\(record\)/.test(workspaceSrc) &&
+  /ownerLocationEl\.addEventListener\("change", function \(\) \{[\s\S]*?var ownerId = Number\(ownerLocationEl\.value\) \|\| null;[\s\S]*?record\.owner_location_id = ownerId;[\s\S]*?atlasScheduleMapSave_\(record\)/.test(workspaceSrc) &&
+  /id="atlasMapOwnerOpenCodex"/.test(workspaceSrc) &&
+  /ownerLocationOpenEl\.addEventListener\("click"[\s\S]*?atlasOpenCodexEntity_\(seriesId, ownerLocationEl\.value\)/.test(workspaceSrc) &&
   /id="atlasFeatureCodexEntity"/.test(workspaceSrc) &&
+  /id="atlasFeatureOpenCodex"/.test(workspaceSrc) &&
   /atlasPopulateCodexEntitySelect_\(codexEntityEl,[\s\S]*?f\.codex_entity_id/.test(workspaceSrc) &&
   /f\.codex_entity_id = Number\(codexEntityEl\.value\) \|\| null/.test(workspaceSrc) &&
+  /codexEntityOpenEl\.addEventListener\("click"[\s\S]*?atlasOpenCodexEntity_\(featureSeriesId, codexEntityEl\.value\)/.test(workspaceSrc) &&
+  /function atlasOpenCodexEntity_\(seriesId, entityId\)[\s\S]*?codexOpenEntityRef_/.test(workspaceSrc) &&
   /loadCodexEntities\(seriesId\)/.test(workspaceSrc) &&
   /atlasBeginCreateMap_\(\)[\s\S]*?atlasSetProjectMode_\(\)/.test(workspaceSrc));
 
