@@ -47,6 +47,54 @@
       }).join("");
     }
 
+    function atlasCodexEntityTypeKey_(entity) {
+      var type = entity && entity.codex_entity_types || {};
+      return String(type.key || (entity && entity.entity_type_key) || "unknown");
+    }
+
+    function atlasCodexEntitiesForSeries_(seriesId) {
+      var sid = Number(seriesId) || 0;
+      if (!sid || typeof codexCache === "undefined" || !codexCache.entitiesBySeries) return [];
+      return codexCache.entitiesBySeries[sid] || [];
+    }
+
+    function atlasCodexEntityOptionLabel_(entity) {
+      var type = entity && entity.codex_entity_types || {};
+      var typeName = String(type.name_singular || atlasCodexEntityTypeKey_(entity).replace(/_/g, " "));
+      return typeName + " — " + String((entity && entity.name) || "Untitled");
+    }
+
+    function atlasPopulateCodexEntitySelect_(select, entities, selectedId, typeKey, emptyLabel) {
+      if (!select) return;
+      select.innerHTML = "";
+      var empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = emptyLabel || "(No Codex link)";
+      select.appendChild(empty);
+      var selected = Number(selectedId) || 0;
+      var found = false;
+      (entities || []).filter(function (entity) {
+        return !typeKey || atlasCodexEntityTypeKey_(entity) === typeKey;
+      }).slice().sort(function (a, b) {
+        return String(a.name || "").localeCompare(String(b.name || ""));
+      }).forEach(function (entity) {
+        var id = Number(entity && entity.id) || 0;
+        if (!id) return;
+        var option = document.createElement("option");
+        option.value = String(id);
+        option.textContent = atlasCodexEntityOptionLabel_(entity);
+        select.appendChild(option);
+        if (id === selected) found = true;
+      });
+      if (selected && !found) {
+        var missing = document.createElement("option");
+        missing.value = String(selected);
+        missing.textContent = "Unavailable Codex entity #" + selected;
+        select.appendChild(missing);
+      }
+      select.value = selected ? String(selected) : "";
+    }
+
     function atlasFeatureCategoryIsVisible_(featureType) {
       var category = atlasFeatureCategoryForType_(featureType);
       return atlasFeatureCategoryIdIsVisible_(category);
@@ -166,10 +214,18 @@
       var seriesId = Number((project && project.series_id) || 0);
       atlasWorkspace.loading = true;
       renderAtlasWorkspace();
+      var hasCodexCache = !!(seriesId && typeof codexCache !== "undefined" && codexCache.entitiesBySeries &&
+        Object.prototype.hasOwnProperty.call(codexCache.entitiesBySeries, seriesId));
+      var codexPromise = hasCodexCache
+        ? Promise.resolve(codexCache.entitiesBySeries[seriesId] || [])
+        : (typeof loadCodexEntities === "function"
+          ? Promise.resolve().then(function () { return loadCodexEntities(seriesId); }).catch(function () { return []; })
+          : Promise.resolve([]));
       return Promise.all([
         atlasCall_("listAtlasMaps", [seriesId]).catch(function () { return { maps: [] }; }),
         atlasCall_("listArchivedAtlasMaps", [seriesId]).catch(function () { return { maps: [] }; }),
-        atlasCall_("listAtlasAssets", [seriesId]).catch(function () { return { assets: [] }; })
+        atlasCall_("listAtlasAssets", [seriesId]).catch(function () { return { assets: [] }; }),
+        codexPromise
       ]).then(function (results) {
         atlasWorkspace.maps = results[0].maps || [];
         atlasWorkspace.archivedMaps = results[1].maps || [];
@@ -250,6 +306,7 @@
     // ---- map CRUD (create / rename via form / duplicate / archive / restore) ----
 
     function atlasBeginCreateMap_() {
+      if (atlasWorkspace.leftSelectionMode !== "project") atlasSetProjectMode_();
       atlasWorkspace.creating = true;
       atlasWorkspace.status = "";
       renderAtlasWorkspace();
@@ -264,6 +321,7 @@
       var seriesId = Number((project && project.series_id) || 0);
       var record = {
         series_id: seriesId,
+        owner_location_id: Number(body.querySelector("#atlasMapOwnerLocation").value) || null,
         name: body.querySelector("#atlasMapName").value.trim() || "Untitled map",
         map_type: body.querySelector("#atlasMapType").value,
         units: body.querySelector("#atlasMapUnits").value,
@@ -288,6 +346,7 @@
       if (!src) return;
       var copy = {
         series_id: src.series_id,
+        owner_location_id: src.owner_location_id || null,
         name: String(src.name || "Untitled map") + " (copy)",
         map_type: src.map_type,
         units: src.units,
@@ -876,6 +935,7 @@
         '<div class="atlas-form-title">' + formTitle + '</div>' +
         '<div data-atlas-property-category="project">' +
         '<label class="atlas-form-field"><span>Name</span><input id="atlasMapName" type="text" /></label>' +
+        '<label class="atlas-form-field"><span>Codex location</span><select id="atlasMapOwnerLocation"></select></label>' +
         '<label class="atlas-form-field"><span>Map type</span><select id="atlasMapType">' +
         '<option value="region">Region</option><option value="continent">Continent</option>' +
         '<option value="world">World</option><option value="local">Local</option>' +
@@ -970,6 +1030,7 @@
         '<div id="atlasLayerSection"></div>';
 
       var nameEl = body.querySelector("#atlasMapName");
+      var ownerLocationEl = body.querySelector("#atlasMapOwnerLocation");
       var typeEl = body.querySelector("#atlasMapType");
       var unitsEl = body.querySelector("#atlasMapUnits");
       var widthEl = body.querySelector("#atlasMapWidth");
@@ -982,6 +1043,12 @@
       var calReadout = body.querySelector("#atlasCalReadout");
       var actions = body.querySelector("#atlasFormActions");
       var statusEl = body.querySelector("#atlasFormStatus");
+
+      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+      var seriesId = Number((record && record.series_id) || (project && project.series_id) || 0);
+      var mapOwnerId = Number(record && record.owner_location_id) || null;
+      atlasPopulateCodexEntitySelect_(ownerLocationEl, atlasCodexEntitiesForSeries_(seriesId),
+        mapOwnerId, "location", "(No Codex location)");
 
       nameEl.value = record ? String(record.name || "") : "";
       typeEl.value = record ? String(record.map_type || "region") : "region";
@@ -1035,6 +1102,10 @@
       }
       [nameEl, typeEl, unitsEl, widthEl, heightEl].forEach(function (elm) {
         elm.addEventListener("change", fieldChanged);
+      });
+      ownerLocationEl.addEventListener("change", function () {
+        record.owner_location_id = Number(ownerLocationEl.value) || null;
+        atlasScheduleMapSave_(record);
       });
       styleEl.addEventListener("change", function () {
         record.style_preset = styleEl.value;
@@ -1354,6 +1425,7 @@
         '<div class="atlas-form-actions"><button type="button" id="atlasBrushReseed" class="writing-workspace-ghost-button">Reseed arrangement</button></div>' +
         '</div>' +
         '<label class="atlas-form-field"><span>Layer</span><select id="atlasFeatureLayer"></select></label>' +
+        '<label class="atlas-form-field"><span>Linked Codex entity</span><select id="atlasFeatureCodexEntity"></select></label>' +
         '<div class="atlas-form-actions">' +
         '<button type="button" id="atlasFeatureDelete" class="atlas-danger-btn">Delete feature</button>' +
         '</div>';
@@ -1392,6 +1464,7 @@
       var riverMouthEl = host.querySelector("#atlasRiverMouthW");
       var riverFadeEl = host.querySelector("#atlasRiverFade");
       var layerEl = host.querySelector("#atlasFeatureLayer");
+      var codexEntityEl = host.querySelector("#atlasFeatureCodexEntity");
       var hasLabelFontSizeOverride = false;
       var labelFontSizeChanged = false;
       var hasLabelLetterSpacingOverride = false;
@@ -1524,6 +1597,9 @@
         layerEl.appendChild(opt);
       });
       layerEl.value = f.layer_id ? String(f.layer_id) : "";
+      var featureSeriesId = Number((atlasCanvas.record && atlasCanvas.record.series_id) || 0);
+      atlasPopulateCodexEntitySelect_(codexEntityEl, atlasCodexEntitiesForSeries_(featureSeriesId),
+        f.codex_entity_id, null, "(No Codex link)");
 
       // Live editing: `input` previews every keystroke on the
       // painting at once (no save, no history record); `change`
@@ -1621,6 +1697,7 @@
           f.label = label;
         }
         f.layer_id = layerEl.value ? Number(layerEl.value) : null;
+        f.codex_entity_id = Number(codexEntityEl.value) || null;
       }
       var liveQueued = false;
       function liveFeatureEdit_() {
@@ -1657,7 +1734,7 @@
         });
       }
       [nameEl, roughEl, seedEl, scaleEl, rotationEl, riverMouthEl, layerEl,
-        labelFontEl, labelRotationEl, labelStrokeSizeEl, labelCurvatureEl].forEach(function (elm) {
+        labelFontEl, labelRotationEl, labelStrokeSizeEl, labelCurvatureEl, codexEntityEl].forEach(function (elm) {
         elm.addEventListener("input", liveFeatureEdit_);
         elm.addEventListener("change", saveFeatureFields);
       });

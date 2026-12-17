@@ -166,6 +166,18 @@ log("map CRUD is wired end to end (create/rename/duplicate/archive/restore)",
 log("duplicate copies the layer stack and features (a copy is never an empty orphan)",
   /function atlasDuplicateMap_\(\)[\s\S]*?saveAtlasLayer[\s\S]*?saveAtlasFeaturesBulk/.test(workspaceSrc));
 
+log("Atlas maps link to Codex locations and features link to canonical Codex entities",
+  /id="atlasMapOwnerLocation"/.test(workspaceSrc) &&
+  /owner_location_id: Number\(body\.querySelector\("#atlasMapOwnerLocation"\)\.value\) \|\| null/.test(workspaceSrc) &&
+  /owner_location_id: src\.owner_location_id \|\| null/.test(workspaceSrc) &&
+  /atlasPopulateCodexEntitySelect_\(ownerLocationEl,[\s\S]*?"location"/.test(workspaceSrc) &&
+  /ownerLocationEl\.addEventListener\("change", function \(\) \{[\s\S]*?record\.owner_location_id = Number\(ownerLocationEl\.value\) \|\| null;[\s\S]*?atlasScheduleMapSave_\(record\)/.test(workspaceSrc) &&
+  /id="atlasFeatureCodexEntity"/.test(workspaceSrc) &&
+  /atlasPopulateCodexEntitySelect_\(codexEntityEl,[\s\S]*?f\.codex_entity_id/.test(workspaceSrc) &&
+  /f\.codex_entity_id = Number\(codexEntityEl\.value\) \|\| null/.test(workspaceSrc) &&
+  /loadCodexEntities\(seriesId\)/.test(workspaceSrc) &&
+  /atlasBeginCreateMap_\(\)[\s\S]*?atlasSetProjectMode_\(\)/.test(workspaceSrc));
+
 log("calibration runs through atlas-core (rejects non-positive values, spec 5.2)",
   /atlasCalibrationFromDimensions\(/.test(workspaceSrc) &&
   /atlasCalibrationSchematic\(/.test(workspaceSrc) &&
