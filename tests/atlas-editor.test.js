@@ -147,7 +147,8 @@ function loadPointEditEnv(feature) {
     " atlasEditorSuppressNextClick_: atlasEditorSuppressNextClick_," +
     " atlasEditorShouldSelectMapClick_: atlasEditorShouldSelectMapClick_," +
     " atlasEditorShouldPlaceLabel_: atlasEditorShouldPlaceLabel_," +
-    " atlasEditorCommitLabel_: atlasEditorCommitLabel_ };"
+    " atlasEditorCommitLabel_: atlasEditorCommitLabel_," +
+    " atlasEditorCommitDrawing_: atlasEditorCommitDrawing_ };"
   );
   const api = load(world, { map: map, record: { id: 77, style_preset: "natural" } }, {},
     function (method, args) {
@@ -271,6 +272,21 @@ async function labelPins() {
     env.api.atlasEditorShouldPlaceLabel_({}));
 }
 
+async function fieldPins() {
+  const env = loadPointEditEnv(null);
+  env.api.atlasEditor.tool = "field";
+  env.api.atlasEditor.drawing = [{ x: 10, y: 20 }, { x: 80, y: 18 }, { x: 72, y: 65 }];
+  env.api.atlasEditorCommitDrawing_();
+  await Promise.resolve();
+  const saved = env.calls.filter(function (c) { return c.method === "saveAtlasFeature"; })[0];
+  const feature = saved && JSON.parse(saved.payload);
+  log("Field tool commits a named polygon using the existing field painter",
+    !!feature && feature.feature_type === "field" && feature.name === "Field 1" &&
+    feature.geometry.type === "Polygon" && feature.geometry.params.closed === true &&
+    JSON.stringify(feature.geometry.coordinates) === "[[10,20],[80,18],[72,65]]" &&
+    env.history.length === 1 && env.history[0].label === "Draw field");
+}
+
 function sourcePins() {
   log("selection hit-tests the stored geometry (the painted world stays non-interactive)",
     /function atlasEditorHitTest_\(at\)/.test(editorSrc) &&
@@ -281,6 +297,7 @@ function sourcePins() {
   log("feature categories scope selection and creation while visibility eyes only hide their group",
     /id: "water", label: "Water", types: \["river", "lake"\]/.test(workspaceSrc) &&
     /id: "symbols", label: "Symbols", types: \["asset", "scatter"\]/.test(workspaceSrc) &&
+    /id: "regions", label: "Regions", types: \["region", "field"\], tools: \["select", "region", "field"\]/.test(workspaceSrc) &&
     /id: "labels", label: "Labels", types: \["label"\], tools: \["select", "label"\]/.test(workspaceSrc) &&
     /if \(!atlasEditorFeatureAllowedInCategory_\(f\)\) continue;/.test(editorSrc) &&
     /atlasFeatureCategoryIsVisible_\(f\.feature_type\)/.test(canvasSrc) &&
@@ -592,6 +609,7 @@ function sourcePins() {
     /id="atlasToolLandmass"/.test(indexSrc) &&
     /id="atlasToolLake"/.test(indexSrc) &&
     /id="atlasToolRegion"/.test(indexSrc) &&
+    /id="atlasToolField"/.test(indexSrc) &&
     /id="atlasToolRoad"/.test(indexSrc) &&
     /id="atlasToolRiver"/.test(indexSrc) &&
     /id="atlasToolStamp"/.test(indexSrc) &&
@@ -603,7 +621,7 @@ function sourcePins() {
 
   log("the tool single-key shortcuts are real (the toolbar titles advertise them)",
     /v: "select", l: "landmass", f: "freehand"/.test(editorSrc) &&
-    /k: "lake", g: "region", d: "road", w: "river",/.test(editorSrc) &&
+    /k: "lake", g: "region", p: "field", d: "road", w: "river",/.test(editorSrc) &&
     /s: "stamp", b: "scatter", t: "label"/.test(editorSrc));
 
   log("the history and editor modules load before the workspace",
@@ -616,6 +634,7 @@ function sourcePins() {
   riverEndPins();
   await pointEditPins();
   await labelPins();
+  await fieldPins();
   sourcePins();
   console.log("");
   console.log(passed + " passed, " + failed + " failed");
