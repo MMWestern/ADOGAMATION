@@ -53,6 +53,46 @@
         });
     });
 
+    // Reverse lookup for a Codex detail page: maps owned by a location
+    // and map features that reference this Codex entity.
+    _sbDefine('listAtlasReferencesForCodexEntity', function (seriesId, entityId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var sid = Number(seriesId) || 0;
+      var eid = Number(entityId) || 0;
+      if (!sid || !eid) return Promise.resolve(JSON.stringify({ ok: false, error: "Series and entity ids are required" }));
+      return sbClient.from('atlas_maps')
+        .select('id,name,map_type,owner_location_id')
+        .eq('series_id', sid)
+        .is('deleted_at', null)
+        .order('name', { ascending: true })
+        .then(function (mapRes) {
+          if (mapRes.error) throw mapRes.error;
+          var maps = mapRes.data || [];
+          var mapIds = maps.map(function (map) { return Number(map.id); }).filter(Boolean);
+          var mapsById = Object.create(null);
+          maps.forEach(function (map) { mapsById[Number(map.id)] = map; });
+          var ownedMaps = maps.filter(function (map) { return Number(map.owner_location_id) === eid; });
+          if (!mapIds.length) return JSON.stringify({ ok: true, maps: ownedMaps, features: [] });
+          return sbClient.from('atlas_features')
+            .select('id,map_id,feature_type,name,label')
+            .in('map_id', mapIds)
+            .eq('codex_entity_id', eid)
+            .is('deleted_at', null)
+            .order('sort_order', { ascending: true })
+            .then(function (featureRes) {
+              if (featureRes.error) throw featureRes.error;
+              var features = (featureRes.data || []).map(function (feature) {
+                var map = mapsById[Number(feature.map_id)];
+                return map ? Object.assign({}, feature, {
+                  map_name: map.name || "Untitled map",
+                  map_type: map.map_type || "region"
+                }) : null;
+              }).filter(Boolean);
+              return JSON.stringify({ ok: true, maps: ownedMaps, features: features });
+            });
+        });
+    });
+
     // Insert or revision-checked update. Returns { ok, map } or
     // { ok: false, conflict: true } when the caller's revision is stale.
     _sbDefine('saveAtlasMap', function (mapJson) {

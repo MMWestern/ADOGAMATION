@@ -101,10 +101,18 @@ log("RLS is enabled with the standard authenticated policy on all three tables",
 const crudNames = ["listAtlasMaps", "listArchivedAtlasMaps", "getAtlasMap", "saveAtlasMap", "deleteAtlasMap", "restoreAtlasMap",
   "listAtlasLayers", "saveAtlasLayer", "deleteAtlasLayer",
   "listAtlasFeatures", "saveAtlasFeature", "saveAtlasFeaturesBulk", "deleteAtlasFeature",
-  "uploadAtlasBackground", "listAtlasAssets", "uploadAtlasAsset"];
+  "listAtlasReferencesForCodexEntity", "uploadAtlasBackground", "listAtlasAssets", "uploadAtlasAsset"];
 log("every Atlas CRUD endpoint is registered",
   crudNames.every(function (n) { return crudSrc.indexOf("_sbDefine('" + n + "'") !== -1; }),
   crudNames.filter(function (n) { return crudSrc.indexOf("_sbDefine('" + n + "'") === -1; }).join(", "));
+
+log("Codex reverse lookup returns live Atlas maps and features within the same series",
+  /_sbDefine\('listAtlasReferencesForCodexEntity'/.test(crudSrc) &&
+  /\.eq\('series_id', sid\)/.test(crudSrc) &&
+  /\.eq\('codex_entity_id', eid\)/.test(crudSrc) &&
+  /select\('id,name,map_type,owner_location_id'\)/.test(crudSrc) &&
+  /var ownedMaps = maps\.filter\(function \(map\) \{ return Number\(map\.owner_location_id\) === eid; \}\)/.test(crudSrc) &&
+  /map_name: map\.name/.test(crudSrc));
 
 log("map and feature lists are series/map scoped and exclude soft-deleted rows",
   /\.eq\('series_id', Number\(seriesId\) \|\| 0\)/.test(crudSrc) &&

@@ -22,6 +22,7 @@ const appStateSrc = read("scripts/app-state.html");
 const stylesSrc = read("Styles.html");
 const workspaceSrc = read("scripts/atlas-workspace.html");
 const canvasSrc = read("scripts/atlas-canvas.html");
+const seriesKnowledgeSrc = read("scripts/series-knowledge.html");
 
 let passed = 0;
 let failed = 0;
@@ -182,6 +183,15 @@ log("Atlas maps link to Codex locations and features link to canonical Codex ent
   /function atlasOpenCodexEntity_\(seriesId, entityId\)[\s\S]*?codexOpenEntityRef_/.test(workspaceSrc) &&
   /loadCodexEntities\(seriesId\)/.test(workspaceSrc) &&
   /atlasBeginCreateMap_\(\)[\s\S]*?atlasSetProjectMode_\(\)/.test(workspaceSrc));
+
+log("Codex entries list Atlas references with jumps back to maps or selected features",
+  /id='codexAtlasReferences'/.test(seriesKnowledgeSrc) &&
+  /function renderCodexAtlasReferences_\(entityId, seriesId\)/.test(seriesKnowledgeSrc) &&
+  /atlasCall_\("listAtlasReferencesForCodexEntity"/.test(seriesKnowledgeSrc) &&
+  /atlasOpenMapReference_\(mapId, featureId\)/.test(seriesKnowledgeSrc) &&
+  /\.codex-atlas-reference-button/.test(stylesSrc) &&
+  /function atlasOpenMapReference_\(mapId, featureId\)/.test(workspaceSrc) &&
+  /atlasEditorSelectFeature_\(featureIdNum\)/.test(workspaceSrc));
 
 log("calibration runs through atlas-core (rejects non-positive values, spec 5.2)",
   /atlasCalibrationFromDimensions\(/.test(workspaceSrc) &&

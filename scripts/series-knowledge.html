@@ -7456,6 +7456,9 @@
       html += "</div>"; // field-group
       html += "</div>"; // header-meta
       html += "</div>"; // header
+      if (!isNew && Number(entity.id)) {
+        html += "<div id='codexAtlasReferences' class='codex-atlas-references' data-entity-id='" + Number(entity.id) + "'></div>";
+      }
 
       html += "<div class='codex-entity-detail-body'>";
       html += "<div class='codex-entity-sub-tabs'>";
@@ -7620,6 +7623,9 @@
 
       _codexActiveTreeItem = pluralKey;
       _codexActiveEntityId = Number(entity.id);
+      if (!isNew && typeof renderCodexAtlasReferences_ === "function") {
+        renderCodexAtlasReferences_(entity.id, skCurrentSeriesId);
+      }
       var selMap = { character: "characterId", location: "locationId", item: "objectId", lore: "loreId", map: "mapId", magic_system: "magicSystemId" };
       var selField = selMap[entityTypeKey] || "";
       if (selField) skLastSelection[selField] = entity.id;
@@ -7693,6 +7699,81 @@
           });
         }
       }
+    }
+
+    function renderCodexAtlasReferences_(entityId, seriesId) {
+      var host = document.getElementById("codexAtlasReferences");
+      var id = Number(entityId) || 0;
+      var sid = Number(seriesId) || 0;
+      if (!host || !id || !sid) return;
+      var requestKey = sid + ":" + id;
+      host.setAttribute("data-reference-key", requestKey);
+      host.innerHTML = "";
+      var title = document.createElement("div");
+      title.className = "codex-atlas-references-title";
+      title.textContent = "Atlas references";
+      var list = document.createElement("div");
+      list.className = "codex-atlas-reference-list";
+      var status = document.createElement("div");
+      status.className = "codex-atlas-reference-status";
+      status.textContent = "Loading Atlas references...";
+      host.appendChild(title);
+      host.appendChild(list);
+      host.appendChild(status);
+
+      if (typeof atlasCall_ !== "function") {
+        status.textContent = "Atlas references are unavailable.";
+        return;
+      }
+      atlasCall_("listAtlasReferencesForCodexEntity", [sid, id]).then(function (res) {
+        if (document.getElementById("codexAtlasReferences") !== host ||
+            host.getAttribute("data-reference-key") !== requestKey ||
+            Number(_codexActiveEntityId) !== id) return;
+        var maps = res.maps || [];
+        var features = res.features || [];
+        list.innerHTML = "";
+        if (!maps.length && !features.length) {
+          status.textContent = "No Atlas maps or features linked to this entry.";
+          return;
+        }
+        status.textContent = "";
+        function addReferenceButton_(label, mapId, featureId, titleText) {
+          var button = document.createElement("button");
+          button.type = "button";
+          button.className = "codex-atlas-reference-button";
+          button.textContent = label;
+          button.title = titleText;
+          button.addEventListener("click", function () {
+            if (typeof atlasOpenMapReference_ !== "function") {
+              status.textContent = "Atlas navigation is unavailable.";
+              return;
+            }
+            Promise.resolve(atlasOpenMapReference_(mapId, featureId)).then(function (opened) {
+              if (!opened && status.isConnected) status.textContent = "Could not open that Atlas reference.";
+            }).catch(function () {
+              if (status.isConnected) status.textContent = "Could not open that Atlas reference.";
+            });
+          });
+          list.appendChild(button);
+        }
+        maps.forEach(function (map) {
+          addReferenceButton_("Map · " + String(map.name || "Untitled map") +
+            " (" + String(map.map_type || "region") + ")", map.id, null,
+          "Open this map in Atlas");
+        });
+        features.forEach(function (feature) {
+          var label = feature.label && typeof feature.label === "object" ? feature.label : {};
+          var featureName = String(label.text || feature.name || "Untitled feature");
+          var typeName = String(feature.feature_type || "feature").replace(/_/g, " ");
+          addReferenceButton_("Feature · " + featureName + " — " + typeName +
+            " · " + String(feature.map_name || "Map"), feature.map_id, feature.id,
+          "Open this feature in Atlas");
+        });
+      }).catch(function (err) {
+        if (document.getElementById("codexAtlasReferences") !== host ||
+            host.getAttribute("data-reference-key") !== requestKey) return;
+        status.textContent = "Could not load Atlas references: " + String((err && err.message) || err);
+      });
     }
 
     function wireCodexDetailImage_(entity, entityTypeKey) {

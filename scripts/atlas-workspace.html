@@ -133,6 +133,7 @@
       categoryVisibility: { water: true, land: true, paths: true, symbols: true, regions: true, labels: true, overlay: true },
       leftSelectionMode: "project",
       loading: false,
+      loadingPromise: null,
       creating: false,
       status: "",
       initialized: false
@@ -235,7 +236,7 @@
         : (typeof loadCodexEntities === "function"
           ? Promise.resolve().then(function () { return loadCodexEntities(seriesId); }).catch(function () { return []; })
           : Promise.resolve([]));
-      return Promise.all([
+      var loadingPromise = Promise.all([
         atlasCall_("listAtlasMaps", [seriesId]).catch(function () { return { maps: [] }; }),
         atlasCall_("listArchivedAtlasMaps", [seriesId]).catch(function () { return { maps: [] }; }),
         atlasCall_("listAtlasAssets", [seriesId]).catch(function () { return { assets: [] }; }),
@@ -261,6 +262,8 @@
         renderAtlasWorkspace();
         return [];
       });
+      atlasWorkspace.loadingPromise = loadingPromise;
+      return loadingPromise;
     }
 
     // The library is the MERGED registry (spec 7.1: uploads join the
@@ -298,22 +301,62 @@
     function selectAtlasMap(mapId) {
       var id = Number(mapId) || null;
       var record = atlasWorkspace.maps.filter(function (m) { return m.id === id; })[0];
-      if (!record) return;
+      if (!record) return Promise.resolve(false);
+      if (atlasWorkspace.activeMapId === id && atlasCanvas.map) {
+        atlasWorkspace.activeMap = record;
+        atlasCanvas.record = record;
+        if (atlasCanvas.presetName !== record.style_preset) atlasApplyStylePreset_(record.style_preset);
+        renderAtlasWorkspace();
+        return Promise.resolve(true);
+      }
       atlasWorkspace.activeMapId = id;
       atlasWorkspace.activeMap = record;
       atlasWorkspace.creating = false;
       atlasWorkspace.status = "";
       renderAtlasWorkspace();
-      Promise.all([
+      return Promise.all([
         atlasCall_("listAtlasFeatures", [id]).catch(function () { return { features: [] }; }),
         atlasCall_("listAtlasLayers", [id]).catch(function () { return { layers: [] }; })
       ]).then(function (results) {
-        if (atlasWorkspace.activeMapId !== id) return;
+        if (atlasWorkspace.activeMapId !== id) return false;
         atlasWorkspace.features = results[0].features || [];
         atlasWorkspace.layers = results[1].layers || [];
         atlasWorkspace.selectedLayerId = null;
         atlasMountMap_(record, atlasWorkspace.features, atlasWorkspace.layers);
         renderAtlasLayerList();
+        renderAtlasInspector();
+        return true;
+      });
+    }
+
+    function atlasOpenMapReference_(mapId, featureId) {
+      var id = Number(mapId) || 0;
+      if (!id) return Promise.resolve(false);
+      if (typeof switchHubTab === "function") switchHubTab("studio");
+      if (typeof switchMainTab === "function") switchMainTab("atlas");
+      var ready = atlasWorkspace.loadingPromise || loadAtlasDataForSelectedProject();
+      return Promise.resolve(ready).then(function () {
+        var exists = atlasWorkspace.maps.some(function (map) { return Number(map.id) === id; });
+        if (!exists) return false;
+        return selectAtlasMap(id).then(function (opened) {
+          if (!opened) return false;
+          var featureIdNum = Number(featureId) || 0;
+          if (!featureIdNum) {
+            atlasSetProjectMode_();
+            return true;
+          }
+          var feature = typeof atlasEditorFeatureById_ === "function"
+            ? atlasEditorFeatureById_(featureIdNum)
+            : null;
+          if (!feature) return false;
+          var category = atlasFeatureCategoryForType_(feature.feature_type);
+          if (!atlasWorkspace.categoryVisibility) atlasWorkspace.categoryVisibility = {};
+          atlasWorkspace.categoryVisibility[category] = true;
+          atlasSetFeatureCategory_(category, false);
+          atlasEditorSetTool_("select");
+          atlasEditorSelectFeature_(featureIdNum);
+          return true;
+        });
       });
     }
 
