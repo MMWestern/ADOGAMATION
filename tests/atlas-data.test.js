@@ -16,6 +16,7 @@ const schemaSql = read("migrations/20261211_create_atlas_tables.sql");
 const rlsSql = read("migrations/20261211_enable_atlas_rls.sql");
 const assetsSql = read("migrations/20261211_create_atlas_assets.sql");
 const styleSql = read("migrations/20261214_add_atlas_maps_style_overrides.sql");
+const atlasStorageSql = read("migrations/20261217_create_atlas_storage_bucket.sql");
 const crudSrc = read("scripts/supabase-atlas.html");
 const saveMgrSrc = read("scripts/save-manager.html");
 const workspaceSrc = read("scripts/atlas-workspace.html");
@@ -71,7 +72,8 @@ log("features only REFERENCE Codex (ON DELETE SET NULL - never cascade, never co
     !lossy.test(schemaSql) && !rewrites.test(schemaSql) &&
     !lossy.test(rlsSql) && !rewrites.test(rlsSql) &&
     !lossy.test(assetsSql) && !rewrites.test(assetsSql) &&
-    !lossy.test(styleSql) && !rewrites.test(styleSql));
+    !lossy.test(styleSql) && !rewrites.test(styleSql) &&
+    !lossy.test(atlasStorageSql) && !rewrites.test(atlasStorageSql));
 }
 
 log("the asset library table joins the bundled registry shape (spec 7.1)",
@@ -157,6 +159,11 @@ log("asset uploads are all-or-nothing (a failed row rolls the file back - no orp
   /'assets\/' \+ Date\.now\(\)/.test(crudSrc) &&
   /Roll back the leg that landed - the file goes too\./.test(crudSrc) &&
   /storage\.from\('atlas-assets'\)\.remove\(\[path\]\)/.test(crudSrc));
+
+log("the Atlas Storage bucket is public for URLs and write access is authenticated",
+  /INSERT INTO storage\.buckets \(id, name, public\)[\s\S]*?VALUES \('atlas-assets', 'atlas-assets', TRUE\)[\s\S]*?ON CONFLICT \(id\) DO NOTHING/.test(atlasStorageSql) &&
+  /CREATE POLICY "Authenticated Atlas asset object access" ON storage\.objects[\s\S]*?FOR ALL TO authenticated[\s\S]*?bucket_id = 'atlas-assets'/.test(atlasStorageSql) &&
+  /CREATE POLICY "Authenticated Atlas bucket metadata read" ON storage\.buckets[\s\S]*?FOR SELECT TO authenticated[\s\S]*?id = 'atlas-assets'/.test(atlasStorageSql));
 
 log("the asset list is series-scoped and excludes soft-deleted rows",
   /_sbDefine\('listAtlasAssets'[\s\S]*?\.eq\('series_id', Number\(seriesId\) \|\| 0\)[\s\S]*?\.is\('deleted_at', null\)/.test(crudSrc));
