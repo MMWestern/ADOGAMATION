@@ -1784,7 +1784,8 @@
         requestAnimationFrame(function () {
           liveQueued = false;
           if (atlasCanvas.map) {
-            atlasPaintFeatures_(atlasWorkspace.features);
+            if (typeof atlasEditorRepaintFeature_ === "function") atlasEditorRepaintFeature_(f);
+            else atlasPaintFeatures_(atlasWorkspace.features);
             if (typeof atlasEditorRenderSelection_ === "function") atlasEditorRenderSelection_();
           }
         });
@@ -1796,14 +1797,15 @@
         editBefore = null;
         if (typeof atlasEditorRefreshMeasure_ === "function") atlasEditorRefreshMeasure_(f);
         atlasCall_("saveAtlasFeature", [JSON.stringify(f)]).then(function (res) {
-          atlasEditorReplaceLocal_(res.feature);
+          var savedFeature = atlasEditorReplaceLocal_(res.feature);
           atlasHistoryPush_({
             label: "Edit feature",
             featureId: res.feature.id,
             before: before,
             after: JSON.parse(JSON.stringify(res.feature))
           });
-          atlasPaintFeatures_(atlasWorkspace.features);
+          if (typeof atlasEditorRepaintFeature_ === "function") atlasEditorRepaintFeature_(savedFeature);
+          else atlasPaintFeatures_(atlasWorkspace.features);
           atlasEditorRenderSelection_();
         }).catch(function (err) {
           atlasSetStatus_("Could not save the feature: " + ((err && err.message) || err));

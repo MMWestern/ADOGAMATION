@@ -1797,6 +1797,26 @@
       var lastOpts = { stamps: [], labels: [] };
       var ppu = 1;
 
+      function removeLabelElement_(featureId) {
+        var id = Number(featureId) || 0;
+        if (!id) return false;
+        var removed = false;
+        for (var i = elements.length - 1; i >= 0; i--) {
+          var el = elements[i];
+          var data = el.__atlas;
+          if (!data || data.kind !== "label" || Number(data.featureId) !== id) continue;
+          if (el.parentNode) el.parentNode.removeChild(el);
+          if (data.curvePath && data.curvePath.parentNode) data.curvePath.parentNode.removeChild(data.curvePath);
+          if (data.shadowFilter && data.shadowFilter.filter.parentNode) {
+            data.shadowFilter.filter.parentNode.removeChild(data.shadowFilter.filter);
+          }
+          elements.splice(i, 1);
+          removed = true;
+        }
+        lastOpts.labels = (lastOpts.labels || []).filter(function (label) { return Number(label.featureId) !== id; });
+        return removed;
+      }
+
       function clear() {
         elements.forEach(function (el) {
           if (el.parentNode) el.parentNode.removeChild(el);
@@ -1948,6 +1968,7 @@
         }
         el.__atlas = {
           kind: "label",
+          featureId: Number(l.featureId) || 0,
           at: l.at,
           rotate: Number(l.rotate) || 0,
           fontSize: fontSize,
@@ -1981,6 +2002,40 @@
         if (shadowFilter) el.setAttribute("filter", "url(#" + shadowFilter.filter.id + ")");
         elements.push(el);
         placeLabel_(el);
+        return el;
+      }
+
+      function upsertLabel(featureId, label, opacity) {
+        var id = Number(featureId) || 0;
+        if (!id) return false;
+        var oldIndex = -1;
+        var oldElement = null;
+        for (var i = 0; i < elements.length; i++) {
+          var data = elements[i].__atlas;
+          if (data && data.kind === "label" && Number(data.featureId) === id) {
+            oldIndex = i;
+            oldElement = elements[i];
+            break;
+          }
+        }
+        var nextSibling = oldElement && oldElement.nextSibling;
+        removeLabelElement_(id);
+        var descriptor = Object.assign({}, label || {}, { featureId: id });
+        var el = addLabel(descriptor);
+        if (nextSibling && nextSibling.parentNode === labelRoot) labelRoot.insertBefore(el, nextSibling);
+        if (oldIndex >= 0) {
+          elements.splice(elements.length - 1, 1);
+          elements.splice(Math.min(oldIndex, elements.length), 0, el);
+        }
+        var effectiveOpacity = opacity != null ? Number(opacity) : Number(lastOpts.opacity);
+        if (isFinite(effectiveOpacity) && effectiveOpacity !== 1) el.style.opacity = String(effectiveOpacity);
+        lastOpts.labels = (lastOpts.labels || []).filter(function (item) { return Number(item.featureId) !== id; });
+        lastOpts.labels.push(descriptor);
+        return true;
+      }
+
+      function removeLabel(featureId) {
+        return removeLabelElement_(featureId);
       }
 
       // opts: { stamps: [{assetId, at, scale, rotation}],
@@ -2016,7 +2071,7 @@
         if (elements.length) reposition_();
       });
 
-      return { render: render, clear: clear, reposition: reposition_ };
+      return { render: render, clear: clear, reposition: reposition_, upsertLabel: upsertLabel, removeLabel: removeLabel };
     }
 
     // Painted label sizes in MAP UNITS: the type belongs to the

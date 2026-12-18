@@ -178,7 +178,7 @@
           atlasEditor.selectedVertexIndex = atlasEditor.drag.index;
         }
         f.geometry.coordinates[atlasEditor.drag.index] = [at.x, at.y];
-        atlasEditorScheduleRepaint_();
+        atlasEditorScheduleRepaint_(f);
       });
       map.on("mouseup", function () {
         if (!atlasEditor.drag) return;
@@ -208,7 +208,7 @@
           });
           atlasCall_("saveAtlasFeature", [JSON.stringify(f)]).then(function (res) {
             if (res.feature) atlasEditorReplaceLocal_(res.feature);
-            atlasPaintFeatures_(atlasWorkspace.features);
+            atlasEditorRepaintFeature_(res.feature || f);
             atlasEditorRenderSelection_();
           }).catch(function () {});
         }
@@ -234,13 +234,29 @@
       return !isFinite(detail) || detail <= 1;
     }
 
+    function atlasEditorRepaintFeature_(feature) {
+      if (feature && feature.feature_type === "label" && typeof atlasPaintLabelFeature_ === "function") {
+        return atlasPaintLabelFeature_(feature);
+      }
+      atlasPaintFeatures_(atlasWorkspace.features);
+      return false;
+    }
+
+    function atlasEditorRemoveFeaturePaint_(feature) {
+      if (feature && feature.feature_type === "label" && typeof atlasRemoveLabelFeature_ === "function") {
+        return atlasRemoveLabelFeature_(feature.id);
+      }
+      atlasPaintFeatures_(atlasWorkspace.features);
+      return false;
+    }
+
     var atlasEditorRepaintQueued_ = false;
-    function atlasEditorScheduleRepaint_() {
+    function atlasEditorScheduleRepaint_(feature) {
       if (atlasEditorRepaintQueued_) return;
       atlasEditorRepaintQueued_ = true;
       requestAnimationFrame(function () {
         atlasEditorRepaintQueued_ = false;
-        atlasPaintFeatures_(atlasWorkspace.features);
+        atlasEditorRepaintFeature_(feature);
         atlasEditorRenderSelection_();
       });
     }
@@ -742,7 +758,7 @@
           before: null,
           after: JSON.parse(JSON.stringify(res.feature))
         });
-        atlasPaintFeatures_(atlasWorkspace.features);
+        atlasEditorRepaintFeature_(res.feature);
         atlasEditorSelectFeature_(res.feature.id);
       }).catch(function (err) {
         if (typeof atlasSetStatus_ === "function") {
@@ -872,7 +888,7 @@
           after: null
         });
         atlasEditorSelectFeature_(null);
-        atlasPaintFeatures_(atlasWorkspace.features);
+        atlasEditorRemoveFeaturePaint_(f);
       }).catch(function (err) {
         if (typeof atlasSetStatus_ === "function") {
           atlasSetStatus_("Could not delete: " + ((err && err.message) || err));
@@ -903,14 +919,14 @@
         return atlasCall_("deleteAtlasFeature", [featureId]).then(function () {
           atlasWorkspace.features = atlasWorkspace.features.filter(function (x) { return x.id !== featureId; });
           if (atlasEditor.selectedFeatureId === featureId) atlasEditorSelectFeature_(null);
-          atlasPaintFeatures_(atlasWorkspace.features);
+          atlasEditorRemoveFeaturePaint_(current);
         });
       }
       if (!current) {
         // The feature was deleted; bring the same row back.
         return atlasCall_("restoreAtlasFeature", [featureId]).then(function (res) {
           atlasWorkspace.features.push(res.feature);
-          atlasPaintFeatures_(atlasWorkspace.features);
+          atlasEditorRepaintFeature_(res.feature);
           atlasEditorRenderSelection_();
         });
       }
@@ -919,7 +935,7 @@
       payload.revision = current.revision;
       return atlasCall_("saveAtlasFeature", [JSON.stringify(payload)]).then(function (res) {
         atlasEditorReplaceLocal_(res.feature);
-        atlasPaintFeatures_(atlasWorkspace.features);
+        atlasEditorRepaintFeature_(res.feature);
         atlasEditorRenderSelection_();
       });
     }

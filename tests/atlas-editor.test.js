@@ -571,13 +571,16 @@ function sourcePins() {
     /label\.text = labelText;[\s\S]*?label\.font = labelFontEl\.value[\s\S]*?label\.fontSize = isFinite\(fontSize\)[\s\S]*?label\.strokeSize = isFinite\(width\)[\s\S]*?label\.curvature = isFinite\(curve\)/.test(workspaceSrc) &&
     /label\.strokeMode = "off"/.test(workspaceSrc) &&
     /label\.shadow = \{[\s\S]*?enabled: shadowEnabled,[\s\S]*?blur:[\s\S]*?size:[\s\S]*?opacity:[\s\S]*?angle:/.test(workspaceSrc) &&
-    /font: \(f\.label && f\.label\.font\)/.test(canvasSrc) &&
-    /letterSpacing: f\.label && f\.label\.letterSpacing/.test(canvasSrc) &&
-    /strokeMode: f\.label && f\.label\.strokeMode/.test(canvasSrc) &&
-    /strokeColor: f\.label && f\.label\.strokeColor/.test(canvasSrc) &&
-    /shadow: f\.label && f\.label\.shadow/.test(canvasSrc) &&
-    /curvature: f\.label && f\.label\.curvature/.test(canvasSrc) &&
+    /function atlasLabelDescriptor_\(feature, at\)[\s\S]*?font: label\.font[\s\S]*?letterSpacing: label\.letterSpacing[\s\S]*?curvature: label\.curvature[\s\S]*?strokeMode: label\.strokeMode[\s\S]*?strokeColor: label\.strokeColor[\s\S]*?shadow: label\.shadow/.test(canvasSrc) &&
     /label: draft\.label \|\| null/.test(editorSrc));
+
+  const labelPaintSource = canvasSrc.match(/function atlasPaintLabelFeature_\(feature\) \{[\s\S]*?\n    \}/);
+  log("label edits repaint only the affected label overlay",
+    !!labelPaintSource && !/atlasPaintFeatures_\(/.test(labelPaintSource[0]) &&
+    /atlasRemoveLabelFeature_\(feature\.id\)/.test(labelPaintSource[0]) &&
+    /entry\.stampLayer\.upsertLabel\(feature\.id, descriptor/.test(labelPaintSource[0]) &&
+    /function atlasEditorRepaintFeature_\(feature\)[\s\S]*?atlasPaintLabelFeature_\(feature\)/.test(editorSrc) &&
+    /function liveFeatureEdit_\(\)[\s\S]*?atlasEditorRepaintFeature_\(f\)/.test(workspaceSrc));
 
   log("fantasy map font families are loaded and available to label text",
     /family=Cinzel\+Decorative/.test(stylesSrc) &&

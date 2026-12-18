@@ -1120,6 +1120,8 @@ log("the paint layer keeps sizes exact after zoom animations",
 log("stamps and labels resize IN PLACE on zoom (no rebuild, no image re-decode)",
   /function reposition_\(\)/.test(renderSrc) &&
   /el\.__atlas = \{/.test(renderSrc) &&
+  /function upsertLabel\(featureId, label, opacity\)/.test(renderSrc) &&
+  /function removeLabel\(featureId\)/.test(renderSrc) &&
   /map\.on\("zoomend viewreset atlasreproject", function \(\) \{\s*if \(elements\.length\) reposition_\(\);/.test(renderSrc));
 
 log("every drawn stroke is sized in map units and rescales on zoom (no px pops)",

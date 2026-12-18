@@ -117,6 +117,75 @@
       return atlasCanvas.layersById[key] || atlasCanvas.unlayered;
     }
 
+    function atlasLabelDescriptor_(feature, at) {
+      var label = feature && feature.label || {};
+      if (!at) {
+        var point = (feature && feature.geometry && feature.geometry.coordinates || [])[0];
+        at = Array.isArray(point)
+          ? { x: Number(point[0]), y: Number(point[1]) }
+          : (point ? { x: Number(point.x), y: Number(point.y) } : { x: 0, y: 0 });
+      }
+      return {
+        featureId: Number(feature && feature.id) || 0,
+        sortOrder: Number(feature && feature.sort_order) || 0,
+        at: at || { x: 0, y: 0 },
+        text: label.text || (feature && feature.name) || "",
+        size: label.size || "place",
+        font: label.font || "preset",
+        fontSize: label.fontSize,
+        letterSpacing: label.letterSpacing,
+        curvature: label.curvature,
+        strokeSize: label.strokeSize,
+        strokeMode: label.strokeMode,
+        strokeColor: label.strokeColor,
+        shadow: label.shadow,
+        rotate: label.rotate || 0,
+        color: label.color || ""
+      };
+    }
+
+    function atlasRemoveLabelFeature_(featureId) {
+      var id = Number(featureId) || 0;
+      if (!id) return false;
+      var entries = [atlasCanvas.unlayered].concat(Object.keys(atlasCanvas.layersById || {}).map(function (key) {
+        return atlasCanvas.layersById[key];
+      }));
+      var removed = false;
+      entries.forEach(function (entry) {
+        if (!entry) return;
+        var oldLength = (entry.labels || []).length;
+        entry.labels = (entry.labels || []).filter(function (label) { return Number(label.featureId) !== id; });
+        if (entry.labels.length !== oldLength) removed = true;
+        if (entry.stampLayer && typeof entry.stampLayer.removeLabel === "function") {
+          removed = entry.stampLayer.removeLabel(id) || removed;
+        }
+      });
+      return removed;
+    }
+
+    // Label edits only touch the overlay text layer; terrain and river
+    // topology need no repaint for a text/style/anchor change.
+    function atlasPaintLabelFeature_(feature) {
+      if (!feature || feature.feature_type !== "label" || !atlasCanvas.map) return false;
+      atlasRemoveLabelFeature_(feature.id);
+      if (typeof atlasFeatureCategoryIsVisible_ === "function" && !atlasFeatureCategoryIsVisible_("label")) return true;
+      var entry = atlasPainterFor_(feature);
+      if (!entry || !entry.stampLayer) return false;
+      var preset = ATLAS_STYLE_PRESETS[atlasCanvas.presetName] || ATLAS_STYLE_PRESETS.natural;
+      var descriptor = atlasLabelDescriptor_(feature);
+      if (!descriptor.color) descriptor.color = (preset.labelTone || {})[descriptor.size] || "";
+      entry.labels.push(descriptor);
+      entry.labels.sort(function (a, b) { return Number(a.sortOrder) - Number(b.sortOrder); });
+      var zoom = atlasCanvas.map.getZoom();
+      var layer = entry.layer || {};
+      var inRange = (layer.zoom_min == null || zoom >= Number(layer.zoom_min)) &&
+        (layer.zoom_max == null || zoom <= Number(layer.zoom_max));
+      if (entry.visible !== false && inRange && typeof entry.stampLayer.upsertLabel === "function") {
+        entry.stampLayer.upsertLabel(feature.id, descriptor, layer.opacity != null ? Number(layer.opacity) : 1);
+      }
+      return true;
+    }
+
     function atlasApplyLayerZoomRanges_() {
       var map = atlasCanvas.map;
       if (!map) return;
@@ -328,21 +397,7 @@
             });
             break;
           case "label":
-            entry.labels.push({
-              at: coords[0] || { x: 0, y: 0 },
-              text: (f.label && f.label.text) || f.name || "",
-              size: (f.label && f.label.size) || "place",
-              font: (f.label && f.label.font) || "preset",
-              fontSize: f.label && f.label.fontSize,
-              letterSpacing: f.label && f.label.letterSpacing,
-              curvature: f.label && f.label.curvature,
-              strokeSize: f.label && f.label.strokeSize,
-              strokeMode: f.label && f.label.strokeMode,
-              strokeColor: f.label && f.label.strokeColor,
-              shadow: f.label && f.label.shadow,
-              rotate: (f.label && f.label.rotate) || 0,
-              color: (f.label && f.label.color) || ""
-            });
+            entry.labels.push(atlasLabelDescriptor_(f));
             break;
         }
       });
