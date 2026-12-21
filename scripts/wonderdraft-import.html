@@ -1,0 +1,817 @@
+    // ============================================================
+    // WONDERDRAFT IMPORT ADAPTER
+    //
+    // Pure parser/normalizer for the Godot-style extracted TXT. This
+    // module never evaluates source text and never loads res:// assets.
+    // Atlas/Codex UI and persistence call the adapter explicitly.
+    // ============================================================
+
+    var WONDERDRAFT_SUPPORTED_VERSION = 15;
+    var WONDERDRAFT_MAX_TEXT_LENGTH = 5 * 1024 * 1024;
+    var WONDERDRAFT_MAX_TOKENS = 1000000;
+    var WONDERDRAFT_MAX_DEPTH = 64;
+    var WONDERDRAFT_MAX_FEATURES = 20000;
+    var WONDERDRAFT_MAX_POINTS = 100000;
+
+    function WonderdraftParseError(message, offset) {
+      this.name = "WonderdraftParseError";
+      this.message = String(message || "Invalid Wonderdraft data");
+      this.offset = Math.max(0, Number(offset) || 0);
+      if (Error.captureStackTrace) Error.captureStackTrace(this, WonderdraftParseError);
+    }
+    WonderdraftParseError.prototype = Object.create(Error.prototype);
+    WonderdraftParseError.prototype.constructor = WonderdraftParseError;
+
+    function wonderdraftTokenize_(text) {
+      var source = String(text || "");
+      if (!source || source.length > WONDERDRAFT_MAX_TEXT_LENGTH) {
+        throw new WonderdraftParseError("TXT is empty or exceeds the 5 MB import limit.", 0);
+      }
+      var tokens = [];
+      var index = 0;
+      function push_(type, value, start) {
+        tokens.push({ type: type, value: value, offset: start });
+        if (tokens.length > WONDERDRAFT_MAX_TOKENS) {
+          throw new WonderdraftParseError("TXT contains too many tokens.", start);
+        }
+      }
+      while (index < source.length) {
+        var ch = source.charAt(index);
+        if (/\s/.test(ch)) { index++; continue; }
+        if (ch === "#") {
+          while (index < source.length && source.charAt(index) !== "\n") index++;
+          continue;
+        }
+        if ("{}[]():,".indexOf(ch) >= 0) {
+          push_(ch, ch, index++);
+          continue;
+        }
+        if (ch === "\"" || ch === "'") {
+          var quote = ch;
+          var start = index++;
+          var value = "";
+          var closed = false;
+          while (index < source.length) {
+            ch = source.charAt(index++);
+            if (ch === quote) { closed = true; break; }
+            if (ch !== "\\") { value += ch; continue; }
+            if (index >= source.length) throw new WonderdraftParseError("Unfinished string escape.", index - 1);
+            var escaped = source.charAt(index++);
+            if (escaped === "n") value += "\n";
+            else if (escaped === "r") value += "\r";
+            else if (escaped === "t") value += "\t";
+            else if (escaped === "b") value += "\b";
+            else if (escaped === "f") value += "\f";
+            else if (escaped === "\\" || escaped === "/" || escaped === "\"" || escaped === "'") value += escaped;
+            else if (escaped === "u") {
+              var hex = source.slice(index, index + 4);
+              if (!/^[0-9a-f]{4}$/i.test(hex)) throw new WonderdraftParseError("Invalid Unicode escape.", index - 2);
+              value += String.fromCharCode(parseInt(hex, 16));
+              index += 4;
+            } else throw new WonderdraftParseError("Unsupported string escape \\" + escaped + ".", index - 2);
+          }
+          if (!closed) throw new WonderdraftParseError("Unterminated quoted string.", start);
+          push_("string", value, start);
+          continue;
+        }
+        var numberMatch = /^[+-]?(?:(?:\d+\.\d*)|(?:\.\d+)|(?:\d+))(?:[eE][+-]?\d+)?/.exec(source.slice(index));
+        if (numberMatch) {
+          var number = Number(numberMatch[0]);
+          if (!isFinite(number)) throw new WonderdraftParseError("Non-finite number.", index);
+          push_("number", number, index);
+          index += numberMatch[0].length;
+          continue;
+        }
+        var identifierMatch = /^[A-Za-z_][A-Za-z0-9_]*/.exec(source.slice(index));
+        if (identifierMatch) {
+          push_("identifier", identifierMatch[0], index);
+          index += identifierMatch[0].length;
+          continue;
+        }
+        throw new WonderdraftParseError("Unexpected character '" + ch + "'.", index);
+      }
+      push_("eof", null, source.length);
+      return tokens;
+    }
+
+    function wonderdraftParseTokens_(tokens, options) {
+      options = options || {};
+      var index = 0;
+      var unknownConstructors = [];
+      function current_() { return tokens[index] || { type: "eof", offset: 0 }; }
+      function consume_(type) {
+        var token = current_();
+        if (token.type !== type) {
+          throw new WonderdraftParseError("Expected '" + type + "' but found '" + token.type + "'.", token.offset);
+        }
+        index++;
+        return token;
+      }
+      function parseValue_(depth) {
+        if (depth > WONDERDRAFT_MAX_DEPTH) throw new WonderdraftParseError("Wonderdraft data is nested too deeply.", current_().offset);
+        var token = current_();
+        if (token.type === "string" || token.type === "number") { index++; return token.value; }
+        if (token.type === "[") {
+          index++;
+          var list = [];
+          while (current_().type !== "]") {
+            if (current_().type === "eof") throw new WonderdraftParseError("Unterminated array.", token.offset);
+            list.push(parseValue_(depth + 1));
+            if (current_().type === ",") {
+              index++;
+              if (current_().type === "]") break;
+            } else if (current_().type !== "]") {
+              throw new WonderdraftParseError("Expected ',' or ']' in array.", current_().offset);
+            }
+            if (list.length > WONDERDRAFT_MAX_POINTS) throw new WonderdraftParseError("Array exceeds the point limit.", token.offset);
+          }
+          consume_("]");
+          return list;
+        }
+        if (token.type === "{") {
+          index++;
+          var object = Object.create(null);
+          while (current_().type !== "}") {
+            var keyToken = current_();
+            if (keyToken.type !== "string" && keyToken.type !== "identifier") {
+              throw new WonderdraftParseError("Expected a dictionary key.", keyToken.offset);
+            }
+            index++;
+            var key = String(keyToken.value);
+            consume_(":");
+            object[key] = parseValue_(depth + 1);
+            if (current_().type === ",") {
+              index++;
+              if (current_().type === "}") break;
+            } else if (current_().type !== "}") {
+              throw new WonderdraftParseError("Expected ',' or '}' in dictionary.", current_().offset);
+            }
+          }
+          consume_("}");
+          return object;
+        }
+        if (token.type === "identifier") {
+          index++;
+          if (token.value === "true") return true;
+          if (token.value === "false") return false;
+          if (token.value === "null" || token.value === "Nil") return null;
+          if (current_().type !== "(") return token.value;
+          index++;
+          var args = [];
+          while (current_().type !== ")") {
+            if (current_().type === "eof") throw new WonderdraftParseError("Unterminated constructor '" + token.value + "'.", token.offset);
+            args.push(parseValue_(depth + 1));
+            if (current_().type === ",") {
+              index++;
+              if (current_().type === ")") break;
+            } else if (current_().type !== ")") {
+              throw new WonderdraftParseError("Expected ',' or ')' in constructor.", current_().offset);
+            }
+          }
+          consume_(")");
+          if (["Vector2", "Color", "PoolRealArray", "PoolColorArray", "PoolIntArray", "PoolVector2Array"].indexOf(token.value) < 0) {
+            unknownConstructors.push(token.value);
+          }
+          return { __wonderdraftType: token.value, values: args };
+        }
+        throw new WonderdraftParseError("Expected a value.", token.offset);
+      }
+      var value = parseValue_(0);
+      if (current_().type !== "eof") throw new WonderdraftParseError("Unexpected trailing data.", current_().offset);
+      return { value: value, unknownConstructors: unknownConstructors };
+    }
+
+    function wonderdraftParseText_(text, options) {
+      return wonderdraftParseTokens_(wonderdraftTokenize_(text), options);
+    }
+
+    function wonderdraftVector2_(value, fieldName) {
+      var values = value && value.__wonderdraftType === "Vector2" ? value.values : value;
+      if (!Array.isArray(values) || values.length < 2) throw new Error("Expected Vector2 for " + fieldName + ".");
+      var x = Number(values[0]);
+      var y = Number(values[1]);
+      if (!isFinite(x) || !isFinite(y)) throw new Error("Non-finite Vector2 for " + fieldName + ".");
+      return { x: x, y: y };
+    }
+
+    function wonderdraftColor_(value) {
+      if (!value || value.__wonderdraftType !== "Color") return null;
+      var values = value.values.map(Number);
+      if (values.length < 3 || values.some(function (part) { return !isFinite(part); })) return null;
+      return { r: values[0], g: values[1], b: values[2], a: values.length > 3 ? values[3] : 1 };
+    }
+
+    function wonderdraftPointList_(value, fieldName) {
+      var parsed = typeof value === "string" ? wonderdraftParseText_(value).value : value;
+      if (parsed && parsed.__wonderdraftType === "PoolVector2Array") parsed = parsed.values;
+      if (!Array.isArray(parsed)) throw new Error("Expected a point list for " + fieldName + ".");
+      if (parsed.length > WONDERDRAFT_MAX_POINTS) throw new Error("Too many points in " + fieldName + ".");
+      return parsed.map(function (point) { return wonderdraftVector2_(point, fieldName); });
+    }
+
+    function wonderdraftTranslatePoints_(points, offset) {
+      var dx = offset ? Number(offset.x) || 0 : 0;
+      var dy = offset ? Number(offset.y) || 0 : 0;
+      return (points || []).map(function (point) { return { x: point.x + dx, y: point.y + dy }; });
+    }
+
+    function wonderdraftPathLength_(points) {
+      var total = 0;
+      for (var i = 1; i < (points || []).length; i++) {
+        total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+      }
+      return total;
+    }
+
+    function readWonderdraftImageFormat(data) {
+      var bytes = data instanceof Uint8Array ? data : new Uint8Array(data || []);
+      var pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+      if (bytes.length >= 8 && pngSignature.every(function (value, index) { return bytes[index] === value; })) return "png";
+      if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "jpeg";
+      if (bytes.length >= 12 &&
+          String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) === "RIFF" &&
+          String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) === "WEBP") return "webp";
+      throw new Error("Choose a valid PNG, JPEG, or WebP map image.");
+    }
+
+    function readWonderdraftPngDimensions(data) {
+      var bytes = data instanceof Uint8Array ? data : new Uint8Array(data || []);
+      if (readWonderdraftImageFormat(bytes) !== "png" || bytes.length < 24) {
+        throw new Error("PNG is missing its header dimensions.");
+      }
+      if (String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]) !== "IHDR") {
+        throw new Error("PNG is missing its IHDR dimensions.");
+      }
+      var width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+      var height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+      if (!width || !height || width > 50000 || height > 50000 || width * height > 40000000) {
+        throw new Error("PNG dimensions are invalid or exceed the 40-megapixel import limit.");
+      }
+      return { width: width, height: height };
+    }
+
+    function wonderdraftNormalizeMap_(raw, warnings) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("TXT root must be a dictionary.");
+      var version = Number(raw.version);
+      if (version !== WONDERDRAFT_SUPPORTED_VERSION) {
+        throw new Error("Wonderdraft data version " + String(raw.version) + " is unsupported; this importer supports version " + WONDERDRAFT_SUPPORTED_VERSION + ".");
+      }
+      var width = Number(raw.map_width);
+      var height = Number(raw.map_height);
+      if (!isFinite(width) || !isFinite(height) || width <= 0 || height <= 0 || width > 50000 || height > 50000 || width * height > 40000000) {
+        throw new Error("map_width and map_height must be positive finite dimensions within the 40-megapixel import limit.");
+      }
+      function listField_(fieldName) {
+        if (raw[fieldName] == null) return [];
+        if (!Array.isArray(raw[fieldName])) throw new Error(fieldName + " must be an array.");
+        return raw[fieldName];
+      }
+      var labels = listField_("labels");
+      var symbols = listField_("symbols");
+      var paths = listField_("paths");
+      if (raw.territories != null && (typeof raw.territories !== "object" || Array.isArray(raw.territories))) {
+        throw new Error("territories must be a dictionary.");
+      }
+      var territoryObject = raw.territories || {};
+      if (territoryObject.territories != null && !Array.isArray(territoryObject.territories)) {
+        throw new Error("territories.territories must be an array.");
+      }
+      var territories = territoryObject.territories || [];
+      if (labels.length + symbols.length + paths.length + territories.length > WONDERDRAFT_MAX_FEATURES) {
+        throw new Error("The export contains too many features.");
+      }
+      return {
+        sourceVersion: version,
+        width: width,
+        height: height,
+        scale: raw.scale == null ? null : Number(raw.scale),
+        theme: raw.theme || null,
+        labels: labels.map(function (label, index) {
+          if (!label || typeof label !== "object") throw new Error("Invalid label at index " + index + ".");
+          var position = wonderdraftVector2_(label.position, "labels[" + index + "].position");
+          return {
+            sourceIndex: index,
+            name: String(label.text || "").trim(),
+            text: String(label.text || ""),
+            x: position.x,
+            y: position.y,
+            u: position.x / width,
+            v: position.y / height,
+            font: String(label.font || ""),
+            size: Number(label.size) || 0,
+            rotation: Number(label.rotation) || 0,
+            curve: Number(label.curve) || 0,
+            style: label,
+            source: label
+          };
+        }),
+        symbols: symbols.map(function (symbol, index) {
+          if (!symbol || typeof symbol !== "object") throw new Error("Invalid symbol at index " + index + ".");
+          var position = wonderdraftVector2_(symbol.position, "symbols[" + index + "].position");
+          var offset = symbol.offset ? wonderdraftVector2_(symbol.offset, "symbols[" + index + "].offset") : { x: 0, y: 0 };
+          var texture = String(symbol.texture || "");
+          var sourceType = String(symbol.type || "symbol");
+          var isTree = sourceType.toLowerCase() === "tree" || /(?:^|\/)trees?\//i.test(texture);
+          var isSettlement = !isTree && (/(?:colored_town|hamlet|village|castle|city|town)/i.test(texture) ||
+            /(?:hamlet|village|settlement|castle|city|town)/i.test(sourceType));
+          return {
+            sourceIndex: index,
+            sourceType: sourceType,
+            candidateType: isTree ? "decorative" : (isSettlement ? "settlement" : "symbol"),
+            decorative: isTree,
+            texture: texture,
+            assetName: texture.split("/").pop() || texture,
+            x: position.x,
+            y: position.y,
+            u: position.x / width,
+            v: position.y / height,
+            displayOffset: offset,
+            scale: symbol.scale && symbol.scale.__wonderdraftType === "Vector2"
+              ? wonderdraftVector2_(symbol.scale, "symbols[" + index + "].scale") : { x: 1, y: 1 },
+            rotation: Number(symbol.rotation) || 0,
+            radius: Number(symbol.radius) || 0,
+            source: symbol
+          };
+        }),
+        paths: paths.map(function (path, index) {
+          if (!path || typeof path !== "object") throw new Error("Invalid path at index " + index + ".");
+          var offset = path.position ? wonderdraftVector2_(path.position, "paths[" + index + "].position") : { x: 0, y: 0 };
+          var sourcePoints = wonderdraftPointList_(path.points, "paths[" + index + "].points");
+          var points = wonderdraftTranslatePoints_(sourcePoints, offset);
+          return {
+            sourceIndex: index,
+            sourcePoints: sourcePoints,
+            positionOffset: offset,
+            points: points,
+            normalizedPoints: points.map(function (point) { return { x: point.x / width, y: point.y / height }; }),
+            lengthPixels: wonderdraftPathLength_(sourcePoints),
+            width: Number(path.width) || 0,
+            style: String(path.style || ""),
+            roughness: Number(path.roughness) || 0,
+            straight: !!path.straight,
+            source: path
+          };
+        }),
+        territories: territories.map(function (territory, index) {
+          if (!territory || typeof territory !== "object") throw new Error("Invalid territory at index " + index + ".");
+          var offset = territory.position ? wonderdraftVector2_(territory.position, "territories[" + index + "].position") : { x: 0, y: 0 };
+          var sourcePoints = wonderdraftPointList_(territory.points, "territories[" + index + "].points");
+          var points = wonderdraftTranslatePoints_(sourcePoints, offset);
+          return {
+            sourceIndex: index,
+            name: String(territory.name || "").trim(),
+            sourcePoints: sourcePoints,
+            positionOffset: offset,
+            points: points,
+            normalizedPoints: points.map(function (point) { return { x: point.x / width, y: point.y / height }; }),
+            smoothing: Number(territory.smoothing) || 0,
+            opacity: Number(territory.opacity) || 0,
+            style: String(territory.style || ""),
+            source: territory
+          };
+        }),
+        unknownConstructors: warnings || [],
+        source: raw
+      };
+    }
+
+    function parseWonderdraft(text) {
+      var parsed = wonderdraftParseText_(text);
+      return wonderdraftNormalizeMap_(parsed.value, parsed.unknownConstructors);
+    }
+
+    function wonderdraftPointInPolygon_(point, polygon) {
+      var inside = false;
+      for (var i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+        var a = polygon[i];
+        var b = polygon[j];
+        var crosses = ((a.y > point.y) !== (b.y > point.y)) &&
+          (point.x < (b.x - a.x) * (point.y - a.y) / ((b.y - a.y) || 1e-12) + a.x);
+        if (crosses) inside = !inside;
+      }
+      return inside;
+    }
+
+    function buildWonderdraftCandidates(map) {
+      var labels = (map && map.labels || []).map(function (label) {
+        return {
+          id: "label:" + label.sourceIndex,
+          kind: "label",
+          name: label.name,
+          x: label.x,
+          y: label.y,
+          u: label.u,
+          v: label.v,
+          sourceIndices: { label: label.sourceIndex },
+          source: label.source
+        };
+      });
+      var settlementSymbols = (map && map.symbols || []).filter(function (symbol) {
+        return !symbol.decorative && symbol.candidateType === "settlement";
+      });
+      var symbolCandidates = settlementSymbols.map(function (symbol) {
+        var nearest = null;
+        var nearestDistance = Infinity;
+        labels.forEach(function (label) {
+          var distance = Math.hypot(label.x - symbol.x, label.y - symbol.y);
+          if (distance < nearestDistance) { nearestDistance = distance; nearest = label; }
+        });
+        return {
+          id: "symbol:" + symbol.sourceIndex,
+          kind: "settlement",
+          name: "",
+          suggestedLabelId: nearest && nearestDistance <= 220 ? nearest.id : null,
+          suggestedLabelDistance: nearest ? nearestDistance : null,
+          x: symbol.x,
+          y: symbol.y,
+          u: symbol.u,
+          v: symbol.v,
+          sourceIndices: { symbol: symbol.sourceIndex },
+          source: symbol.source
+        };
+      });
+      symbolCandidates.forEach(function (candidate) {
+        if (!candidate.suggestedLabelId) return;
+        var pairedLabel = labels.filter(function (label) { return label.id === candidate.suggestedLabelId; })[0];
+        if (pairedLabel) {
+          pairedLabel.suggestedSymbolId = candidate.id;
+          pairedLabel.suggestedSymbolDistance = candidate.suggestedLabelDistance;
+        }
+      });
+      var territoryCandidates = (map && map.territories || []).map(function (territory) {
+        var containedLabels = labels.filter(function (label) {
+          return wonderdraftPointInPolygon_({ x: label.x, y: label.y }, territory.points);
+        });
+        return {
+          id: "territory:" + territory.sourceIndex,
+          kind: "territory",
+          name: territory.name,
+          x: territory.points.length ? territory.points[0].x : 0,
+          y: territory.points.length ? territory.points[0].y : 0,
+          sourceIndices: { territory: territory.sourceIndex },
+          suggestedLabelIds: containedLabels.map(function (label) { return label.id; }),
+          source: territory.source
+        };
+      });
+      return {
+        candidates: labels.concat(symbolCandidates, territoryCandidates),
+        decorativeSymbolCount: (map && map.symbols || []).filter(function (symbol) { return symbol.decorative; }).length,
+        otherSymbolCount: (map && map.symbols || []).filter(function (symbol) {
+          return !symbol.decorative && symbol.candidateType !== "settlement";
+        }).length
+      };
+    }
+
+    function wonderdraftIdentityText_(value) {
+      var text = String(value == null ? "" : value).trim();
+      if (text.normalize) text = text.normalize("NFKC");
+      return text.toLowerCase().replace(/\s+/g, " ");
+    }
+
+    function wonderdraftStableHash_(value) {
+      var text = String(value == null ? "" : value);
+      var first = 2166136261;
+      var second = 2246822519;
+      for (var i = 0; i < text.length; i++) {
+        var code = text.charCodeAt(i);
+        first ^= code;
+        second ^= code + (i & 255);
+        first = Math.imul ? Math.imul(first, 16777619) : ((first * 16777619) | 0);
+        second = Math.imul ? Math.imul(second, 3266489917) : ((second * 3266489917) | 0);
+      }
+      return (first >>> 0).toString(16).padStart(8, "0") + (second >>> 0).toString(16).padStart(8, "0");
+    }
+
+    function wonderdraftSourceFingerprints_(map) {
+      var occurrences = Object.create(null);
+      function key_(kind, identity, index, useIndex) {
+        var normalized = wonderdraftIdentityText_(identity);
+        var base = kind + "|" + (normalized || ("empty:" + index));
+        var occurrence = occurrences[base] || 0;
+        occurrences[base] = occurrence + 1;
+        return "wd" + WONDERDRAFT_SUPPORTED_VERSION + ":" + kind + ":" + wonderdraftStableHash_(base) + ":" +
+          (useIndex ? index : occurrence);
+      }
+      return {
+        labels: (map.labels || []).map(function (label) { return key_("label", label.text, label.sourceIndex, false); }),
+        symbols: (map.symbols || []).map(function (symbol) {
+          return key_("symbol", String(symbol.sourceType || "") + "|" + String(symbol.texture || ""), symbol.sourceIndex, true);
+        }),
+        paths: (map.paths || []).map(function (path) { return key_("path", "", path.sourceIndex, true); }),
+        territories: (map.territories || []).map(function (territory) {
+          return key_("territory", territory.name, territory.sourceIndex, !wonderdraftIdentityText_(territory.name));
+        })
+      };
+    }
+
+    function wonderdraftSourceValueHash_(value) {
+      return wonderdraftStableHash_(JSON.stringify(value == null ? null : value));
+    }
+
+    function wonderdraftToAtlasPoint_(map, point) {
+      return { x: Number(point.x), y: Number(map.height) - Number(point.y) };
+    }
+
+    function buildWonderdraftReviewCandidates(map, existingFeatures) {
+      map = map || {};
+      var fingerprints = wonderdraftSourceFingerprints_(map);
+      var oldByFingerprint = Object.create(null);
+      (existingFeatures || []).forEach(function (feature) {
+        if (feature && feature.source_fingerprint) oldByFingerprint[String(feature.source_fingerprint)] = feature;
+      });
+      var labels = map.labels || [];
+      var symbols = map.symbols || [];
+      var settlementSymbols = symbols.filter(function (symbol) {
+        return !symbol.decorative && symbol.candidateType === "settlement";
+      });
+      var pairs = [];
+      settlementSymbols.forEach(function (symbol) {
+        labels.forEach(function (label) {
+          var distance = Math.hypot(label.x - symbol.x, label.y - symbol.y);
+          if (distance <= 220) pairs.push({ labelIndex: label.sourceIndex, symbolIndex: symbol.sourceIndex, distance: distance });
+        });
+      });
+      pairs.sort(function (a, b) { return a.distance - b.distance; });
+      var pairedLabels = Object.create(null);
+      var pairedSymbols = Object.create(null);
+      var pairByLabel = Object.create(null);
+      pairs.forEach(function (pair) {
+        if (pairedLabels[pair.labelIndex] || pairedSymbols[pair.symbolIndex]) return;
+        pairedLabels[pair.labelIndex] = true;
+        pairedSymbols[pair.symbolIndex] = true;
+        pairByLabel[pair.labelIndex] = pair;
+      });
+
+      function candidate_(candidate) {
+        var sourceFeatures = (candidate.sourceFingerprints || []).map(function (fingerprint) {
+          return oldByFingerprint[fingerprint] || null;
+        }).filter(Boolean);
+        var linkedIds = [];
+        var linkStates = [];
+        sourceFeatures.forEach(function (feature) {
+          var id = Number(feature.codex_entity_id) || 0;
+          if (linkStates.indexOf(id) < 0) linkStates.push(id);
+          if (id && linkedIds.indexOf(id) < 0) linkedIds.push(id);
+        });
+        candidate.existingCodexId = linkedIds.length === 1 ? linkedIds[0] : null;
+        candidate.linkConflict = linkedIds.length > 1 || (sourceFeatures.length > 1 && linkStates.length > 1);
+        var previousPairFingerprint = null;
+        sourceFeatures.some(function (feature) {
+          var attrs = feature.source_attributes || {};
+          if (attrs.candidate_fingerprint) {
+            previousPairFingerprint = String(attrs.candidate_fingerprint);
+            return true;
+          }
+          return false;
+        });
+        candidate.pairChanged = !!(previousPairFingerprint && previousPairFingerprint !== candidate.candidateFingerprint);
+        candidate.existingFeatures = sourceFeatures;
+        candidate.diffStatus = "new";
+        if (sourceFeatures.length) {
+          var changed = sourceFeatures.some(function (feature) {
+            var current = candidate.sourceValues && candidate.sourceValues[String(feature.source_fingerprint)];
+            return current && feature.source_attributes && feature.source_attributes.source_value_hash !== current;
+          });
+          candidate.diffStatus = changed || candidate.pairChanged ? "changed" : "unchanged";
+        }
+        return candidate;
+      }
+
+      var candidates = [];
+      labels.forEach(function (label) {
+        var pair = pairByLabel[label.sourceIndex] || null;
+        var labelFingerprint = fingerprints.labels[label.sourceIndex];
+        var symbolFingerprint = pair ? fingerprints.symbols[pair.symbolIndex] : "";
+        var candidateFingerprint = "place:" + wonderdraftStableHash_(labelFingerprint + "|" + symbolFingerprint);
+        var sourceFingerprints = [labelFingerprint];
+        if (symbolFingerprint) sourceFingerprints.push(symbolFingerprint);
+        var values = Object.create(null);
+        values[labelFingerprint] = wonderdraftSourceValueHash_(label.source);
+        if (pair) values[symbolFingerprint] = wonderdraftSourceValueHash_(symbols[pair.symbolIndex].source);
+        candidates.push(candidate_({
+          id: "place-label:" + label.sourceIndex,
+          kind: "place",
+          name: label.name,
+          labelIndex: label.sourceIndex,
+          symbolIndex: pair ? pair.symbolIndex : null,
+          symbolDistance: pair ? pair.distance : null,
+          candidateFingerprint: candidateFingerprint,
+          sourceFingerprints: sourceFingerprints,
+          sourceValues: values
+        }));
+      });
+
+      settlementSymbols.forEach(function (symbol) {
+        if (pairedSymbols[symbol.sourceIndex]) return;
+        var fingerprint = fingerprints.symbols[symbol.sourceIndex];
+        var values = Object.create(null);
+        values[fingerprint] = wonderdraftSourceValueHash_(symbol.source);
+        candidates.push(candidate_({
+          id: "place-symbol:" + symbol.sourceIndex,
+          kind: "place",
+          name: "",
+          labelIndex: null,
+          symbolIndex: symbol.sourceIndex,
+          candidateFingerprint: "place:" + wonderdraftStableHash_(fingerprint),
+          sourceFingerprints: [fingerprint],
+          sourceValues: values
+        }));
+      });
+
+      (map.territories || []).forEach(function (territory) {
+        var fingerprint = fingerprints.territories[territory.sourceIndex];
+        var values = Object.create(null);
+        values[fingerprint] = wonderdraftSourceValueHash_(territory.source);
+        candidates.push(candidate_({
+          id: "territory:" + territory.sourceIndex,
+          kind: "territory",
+          name: territory.name,
+          territoryIndex: territory.sourceIndex,
+          candidateFingerprint: "territory:" + wonderdraftStableHash_(fingerprint),
+          sourceFingerprints: [fingerprint],
+          sourceValues: values
+        }));
+      });
+
+      var importedFingerprints = Object.create(null);
+      var sourceHashesByFingerprint = Object.create(null);
+      function recordSource_(kind, records) {
+        (records || []).forEach(function (record, index) {
+          var fingerprint = fingerprints[kind][index];
+          importedFingerprints[fingerprint] = true;
+          sourceHashesByFingerprint[fingerprint] = wonderdraftSourceValueHash_(record.source);
+        });
+      }
+      recordSource_("labels", map.labels);
+      recordSource_("symbols", map.symbols);
+      recordSource_("paths", map.paths);
+      recordSource_("territories", map.territories);
+      var oldImported = (existingFeatures || []).filter(function (feature) {
+        return feature && feature.source_origin === "wonderdraft" && feature.source_fingerprint;
+      });
+      var changedCount = 0;
+      var addedCount = 0;
+      var removedCount = 0;
+      var unchangedFeatureCount = 0;
+      Object.keys(importedFingerprints).forEach(function (fingerprint) {
+        var oldFeature = oldByFingerprint[fingerprint];
+        if (!oldFeature) { addedCount++; return; }
+        var oldHash = oldFeature.source_attributes && oldFeature.source_attributes.source_value_hash;
+        if (oldHash && oldHash !== sourceHashesByFingerprint[fingerprint]) changedCount++;
+        else unchangedFeatureCount++;
+      });
+      oldImported.forEach(function (feature) {
+        if (!importedFingerprints[String(feature.source_fingerprint)]) removedCount++;
+      });
+
+      return {
+        candidates: candidates,
+        fingerprints: fingerprints,
+        diff: {
+          isReimport: oldImported.length > 0,
+          added: addedCount,
+          changed: changedCount,
+          removed: removedCount,
+          unchanged: unchangedFeatureCount
+        },
+        decorativeSymbolCount: symbols.filter(function (symbol) { return symbol.decorative; }).length,
+        otherSymbolCount: symbols.filter(function (symbol) {
+          return !symbol.decorative && symbol.candidateType !== "settlement";
+        }).length
+      };
+    }
+
+    function buildWonderdraftImportFeatures(map, review) {
+      review = review || {};
+      var candidates = review.candidates || [];
+      var fingerprints = review.fingerprints || wonderdraftSourceFingerprints_(map || {});
+      var candidateByLabel = Object.create(null);
+      var candidateBySymbol = Object.create(null);
+      var candidateByTerritory = Object.create(null);
+      candidates.forEach(function (candidate) {
+        if (candidate.labelIndex != null) candidateByLabel[candidate.labelIndex] = candidate;
+        if (candidate.symbolIndex != null) candidateBySymbol[candidate.symbolIndex] = candidate;
+        if (candidate.territoryIndex != null) candidateByTerritory[candidate.territoryIndex] = candidate;
+      });
+      function linkFields_(candidate) {
+        if (!candidate) return { codex_link_mode: "preserve", codex_entity_id: null };
+        var action = String(candidate.action || "review");
+        if (action === "keep") return { codex_link_mode: "preserve", codex_entity_id: null };
+        if (action === "link") {
+          var linkedId = Number(candidate.entityId || candidate.existingCodexId) || 0;
+          if (!linkedId) throw new Error("Choose a Codex location for '" + (candidate.name || "unnamed place") + "'.");
+          return { codex_link_mode: "set", codex_entity_id: linkedId };
+        }
+        if (action === "create") {
+          var createdId = Number(candidate.createdEntityId) || 0;
+          if (!createdId) throw new Error("Create the Codex location for '" + (candidate.name || "unnamed place") + "' before importing.");
+          return { codex_link_mode: "set", codex_entity_id: createdId };
+        }
+        if (action === "unlink" || action === "ignore") return { codex_link_mode: "clear", codex_entity_id: null };
+        throw new Error("Review every location candidate before saving the map.");
+      }
+      function attrs_(kind, index, source, candidate) {
+        return {
+          source_kind: kind,
+          source_index: index,
+          source_value_hash: wonderdraftSourceValueHash_(source),
+          source: source,
+          candidate_key: candidate ? candidate.id : null,
+          candidate_fingerprint: candidate ? candidate.candidateFingerprint : null
+        };
+      }
+      function row_(type, name, geometry, style, label, fingerprint, attributes, candidate) {
+        var link = linkFields_(candidate);
+        return {
+          feature_type: type,
+          name: name || null,
+          geometry: geometry,
+          style: style || {},
+          label: label || null,
+          source_origin: "wonderdraft",
+          source_fingerprint: fingerprint,
+          source_attributes: attributes,
+          codex_link_mode: link.codex_link_mode,
+          codex_entity_id: link.codex_entity_id,
+          sort_order: 0
+        };
+      }
+      var rows = [];
+      (map.labels || []).forEach(function (label) {
+        var candidate = candidateByLabel[label.sourceIndex] || null;
+        var atlasPoint = wonderdraftToAtlasPoint_(map, label);
+        rows.push(row_("wonderdraft_label", label.text, {
+          schemaVersion: 1,
+          type: "Point",
+          coordinates: [[atlasPoint.x, atlasPoint.y]],
+          params: { source: "Wonderdraft", source_index: label.sourceIndex }
+        }, {}, {
+          text: label.text,
+          font: label.font,
+          fontSize: label.size,
+          rotate: label.rotation,
+          curvature: label.curve,
+          wonderdraft: label.source
+        }, fingerprints.labels[label.sourceIndex], attrs_("label", label.sourceIndex, label.source, candidate), candidate));
+      });
+      (map.symbols || []).forEach(function (symbol) {
+        var candidate = candidateBySymbol[symbol.sourceIndex] || null;
+        var atlasPoint = wonderdraftToAtlasPoint_(map, symbol);
+        rows.push(row_("wonderdraft_symbol", symbol.assetName, {
+          schemaVersion: 1,
+          type: "Point",
+          coordinates: [[atlasPoint.x, atlasPoint.y]],
+          params: { source: "Wonderdraft", source_index: symbol.sourceIndex }
+        }, {
+          sourceType: symbol.sourceType,
+          texture: symbol.texture,
+          assetName: symbol.assetName,
+          decorative: !!symbol.decorative,
+          displayOffset: symbol.displayOffset,
+          scale: symbol.scale,
+          rotation: symbol.rotation,
+          radius: symbol.radius
+        }, null, fingerprints.symbols[symbol.sourceIndex], attrs_("symbol", symbol.sourceIndex, symbol.source, candidate), candidate));
+      });
+      (map.paths || []).forEach(function (path) {
+        rows.push(row_("wonderdraft_path", path.style || "Path", {
+          schemaVersion: 1,
+          type: "LineString",
+          coordinates: path.points.map(function (point) {
+            var atlasPoint = wonderdraftToAtlasPoint_(map, point);
+            return [atlasPoint.x, atlasPoint.y];
+          }),
+          params: {
+            source: "Wonderdraft",
+            source_index: path.sourceIndex,
+            positionOffset: path.positionOffset,
+            width: path.width,
+            roughness: path.roughness,
+            straight: path.straight,
+            style: path.style
+          }
+        }, { width: path.width, roughness: path.roughness, style: path.style }, null,
+        fingerprints.paths[path.sourceIndex], attrs_("path", path.sourceIndex, path.source, null), null));
+      });
+      (map.territories || []).forEach(function (territory) {
+        var candidate = candidateByTerritory[territory.sourceIndex] || null;
+        rows.push(row_("wonderdraft_territory", territory.name, {
+          schemaVersion: 1,
+          type: "Polygon",
+          coordinates: territory.points.map(function (point) {
+            var atlasPoint = wonderdraftToAtlasPoint_(map, point);
+            return [atlasPoint.x, atlasPoint.y];
+          }),
+          params: {
+            source: "Wonderdraft",
+            source_index: territory.sourceIndex,
+            positionOffset: territory.positionOffset,
+            smoothing: territory.smoothing,
+            opacity: territory.opacity,
+            style: territory.style
+          }
+        }, { smoothing: territory.smoothing, opacity: territory.opacity, style: territory.style }, null,
+        fingerprints.territories[territory.sourceIndex], attrs_("territory", territory.sourceIndex, territory.source, candidate), candidate));
+      });
+      return rows;
+    }

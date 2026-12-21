@@ -2575,6 +2575,45 @@
       }
     }
 
+    function writingImageIsReferencedInLocalData_(file) {
+      var source = file || {};
+      var targetUrl = normalizeImageUrl(source.url || "");
+      var storagePath = String(source.storagePath || "").trim();
+      var references = [];
+      function matches(value) {
+        var text = String(value || "").replace(/&amp;/gi, "&").replace(/&#0*38;/gi, "&");
+        if (!text) return false;
+        if (storagePath && (text.indexOf(storagePath) !== -1 || text.indexOf(encodeURI(storagePath)) !== -1)) return true;
+        var srcMatch;
+        var srcPattern = /\bsrc\s*=\s*["']([^"']+)["']/gi;
+        while ((srcMatch = srcPattern.exec(text))) {
+          if (targetUrl && normalizeImageUrl(srcMatch[1]) === targetUrl) return true;
+        }
+        return !!(targetUrl && normalizeImageUrl(text) === targetUrl);
+      }
+      var ws = appState.writingWorkspace || {};
+      (ws.segments || []).forEach(function (segment) { references.push(segment && segment.text); });
+      Object.keys(ws.chapterHeaderImages || {}).forEach(function (key) { references.push(ws.chapterHeaderImages[key]); });
+      if (references.some(matches)) return true;
+      try {
+        for (var i = 0; i < localStorage.length; i++) {
+          var key = localStorage.key(i);
+          if (!key || key.indexOf("workspace_backup_") !== 0) continue;
+          var backup = JSON.parse(localStorage.getItem(key) || "null");
+          if (!backup) continue;
+          (backup.segments || []).forEach(function (segment) { references.push(segment && segment.text); });
+          Object.keys(backup.chapterHeaderImages || {}).forEach(function (headerKey) { references.push(backup.chapterHeaderImages[headerKey]); });
+          if (references.some(matches)) return true;
+          references = [];
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    function writingImageReferenceWarning_() {
+      return "This image is still referenced by a Writing draft, chapter header, or local recovery copy. Remove those references and save the manuscript before deleting the asset.";
+    }
+
     async function deleteSelectedImageFromLibrary() {
       const selectedUrl = normalizeImageUrl(appState.imagePicker.selectedUrl || "");
       if (!selectedUrl) {
@@ -2588,6 +2627,12 @@
 
       if (!selectedFile || !selectedFile.id) {
         setImagePickerStatus("The selected image could not be resolved.", "error");
+        return;
+      }
+      if (writingImageIsReferencedInLocalData_(selectedFile)) {
+        var referenceWarning = writingImageReferenceWarning_();
+        setImagePickerStatus(referenceWarning, "error");
+        setStatus(referenceWarning, "error");
         return;
       }
 
@@ -2686,6 +2731,12 @@
         return;
       }
       hideImageDeleteConfirm();
+      if (writingImageIsReferencedInLocalData_(file)) {
+        var referenceWarning = writingImageReferenceWarning_();
+        setImagePickerStatus(referenceWarning, "error");
+        setStatus(referenceWarning, "error");
+        return;
+      }
       var selectedUrl = normalizeImageUrl(file.url || "");
       if (!selectedUrl) return;
       appState.imagePicker.isUploading = true;
@@ -3061,8 +3112,12 @@
       const prevSelectedProject = getSelectedProject();
       if (!isSameProject && prevSelectedProject && Number(prevSelectedProject.project_id || 0)) {
         flushCurrentWorkspaceEdits(prevSelectedProject);
-        if (typeof saveWritingWorkspaceDraft === "function") saveWritingWorkspaceDraft({ autosave: true });
-        if (typeof savePlanOutline === "function") savePlanOutline();
+        if (writingAutosaveEnabled_("workspace")) {
+          if (typeof saveWritingWorkspaceDraft === "function") saveWritingWorkspaceDraft({ autosave: true }).catch(function () {});
+        } else {
+          backupWorkspaceToLocalStorage(captureWritingWorkspaceSavePayload({ autosave: true }));
+        }
+        if (writingAutosaveEnabled_("planOutline") && typeof savePlanOutline === "function") savePlanOutline();
       }
       appState.selectedRowNumber = nextRow;
       if (settings.syncSeriesFilter !== false) {
@@ -3120,7 +3175,16 @@
       }
       if (!isSameProject) {
         if (typeof saveManager !== "undefined" && typeof saveManager.cancelAll === "function") saveManager.cancelAll();
+        if (appState.writingWorkspace.saveTimer) {
+          clearTimeout(appState.writingWorkspace.saveTimer);
+          appState.writingWorkspace.saveTimer = 0;
+        }
+        if (appState.writingWorkspace.outlineSaveTimer) {
+          clearTimeout(appState.writingWorkspace.outlineSaveTimer);
+          appState.writingWorkspace.outlineSaveTimer = 0;
+        }
         appState.writingWorkspace.version += 1;
+        appState.writingWorkspace.projectEpoch = Number(appState.writingWorkspace.projectEpoch || 0) + 1;
         appState._outlineLoadState = {};
         appState._syntheticOutlineFor = "";
         appState.writingWorkspace.segments = [];
@@ -3129,6 +3193,13 @@
         appState.writingWorkspace.scope = "";
         appState.writingWorkspace.draftText = "";
         appState.writingWorkspace.savedSnapshot = "";
+        appState.writingWorkspace.loadedProjectId = "";
+        appState.writingWorkspace.writingDataLoaded = false;
+        appState.writingWorkspace.savedChapterNotes = {};
+        appState.writingWorkspace.savedChapterFixes = {};
+        appState.writingWorkspace.savedChapterHeaderImages = {};
+        appState.writingWorkspace.savedBookSettings = {};
+        appState.writingWorkspace.isSaving = false;
         appState.writingWorkspace.projectRow = 0;
         appState.writingWorkspace.chapterNotes = {};
         appState.writingWorkspace.chapterFixes = {};
@@ -3136,7 +3207,8 @@
         appState.writingWorkspace.bookSettings = {};
         appState.writingWorkspace.chapterNotesLoaded = false;
         appState.writingWorkspace.chapterFixesLoaded = false;
-        appState.writingWorkspace.draftCache = {};
+        appState.writingWorkspace.chapterHeaderImagesLoaded = false;
+        appState.writingWorkspace.bookSettingsLoaded = false;
         if (el.planOutlineGrid) el.planOutlineGrid.innerHTML = "";
         if (el.planOutlineEmpty) el.planOutlineEmpty.hidden = false;
         if (el.planOutlineContent) el.planOutlineContent.hidden = true;
@@ -3161,7 +3233,7 @@
       if (!project || !project.project_id || !sbClient) return Promise.resolve();
       var projectId = String(project.project_id || "");
       if (!appState._outlineLoadState) appState._outlineLoadState = {};
-      if (appState._outlineLoadState[projectId] != null) {
+      if (appState._outlineLoadState[projectId] === "loaded" || appState._outlineLoadState[projectId] === "empty") {
         return Promise.resolve();
       }
       var loadVersion = appState.writingWorkspace.version;
@@ -3185,7 +3257,17 @@
         appState.writingWorkspace.segments = sections.length
           ? buildWritingWorkspaceSegmentsFromSections(sections, project)
           : [];
+        appState.writingWorkspace.projectRow = Number(project.rowNumber || 0);
+        appState.writingWorkspace.loadedProjectId = projectId;
+        appState.writingWorkspace.draftText = buildWritingWorkspaceTextFromSections(sections);
         appState.writingWorkspace.savedSnapshot = JSON.stringify(appState.writingWorkspace.segments);
+        appState.writingWorkspace.savedSegmentTexts = {};
+        appState.writingWorkspace.segments.forEach(function (segment) {
+          appState.writingWorkspace.savedSegmentTexts[String(segment.key || "")] = {
+            text: String(segment.text || "").trim(),
+            title: String(segment.title || "").trim()
+          };
+        });
         getPlanOutline();
         appState.writingWorkspace.outlineSnapshot = JSON.stringify(appState.writingWorkspace.outline || {});
         snapshotOutlineChapterStates();
@@ -3199,7 +3281,8 @@
         }
       }).catch(function () {
         if (appState.writingWorkspace.version !== loadVersion) return;
-        appState._outlineLoadState[projectId] = "empty";
+        appState._outlineLoadState[projectId] = "error";
+        setStatus("Plan data could not be loaded. Existing server content was not replaced.", "error");
         refreshWorkspaceTabDisabledState();
       });
       return chain;
@@ -4083,7 +4166,7 @@
           endLine: 0,
           text: textBlock,
           cleanText: stripWritingWorkspaceMarkdown(stripHtmlTags(textBlock)),
-          wordCount: Number(section && section.wordCount != null ? section.wordCount : countWritingWorkspaceWords(textBlock)) || 0,
+          wordCount: countWritingWorkspaceWords(textBlock),
           label: title,
           parentKey: "",
           parentTitle: fallbackTitle,
@@ -4300,10 +4383,21 @@
       });
       if (!outlineChapters.length) return existingSections;
       var existingKeys = {};
+      var chapterByKey = {};
+      outlineChapters.forEach(function (chapter) { chapterByKey[String(chapter.id)] = chapter; });
       existingSections.forEach(function (s) {
         existingKeys[String(s.sectionKey || s.key || "")] = true;
       });
-      var result = existingSections.slice();
+      var result = existingSections.map(function (section) {
+        var key = String(section.sectionKey || section.key || "");
+        var chapter = chapterByKey[key];
+        if (!chapter) return section;
+        var title = String(chapter.title || "").trim();
+        if (!title || title === String(section.title || "").trim()) return section;
+        var copy = Object.assign({}, section);
+        copy.title = title;
+        return copy;
+      });
       outlineChapters.forEach(function (ch) {
         if (!existingKeys[ch.id]) {
           result.push({
@@ -4357,93 +4451,151 @@
 
     function saveWritingWorkspaceNote(projectId) {
       var segment = getWritingWorkspaceCurrentSegment();
-      if (!segment) return;
+      if (!segment) return Promise.resolve({ ok: true, skipped: true });
       var project = getSelectedProject();
       var saveProjectId = projectId || (project ? String(project.project_id || "") : "");
-      if (!saveProjectId || !Number(saveProjectId)) return;
-      var text = document.getElementById("writingInspectorNoteText").value || "";
+      if (!saveProjectId || !Number(saveProjectId)) return Promise.resolve({ ok: true, skipped: true });
+      var field = document.getElementById("writingInspectorNoteText");
+      var text = field ? field.value || "" : "";
       appState.writingWorkspace.chapterNotes[segment.key] = text;
-      callAppsScriptJson("upsertSupabaseProjectSectionNoteFromClient", [
-        saveProjectId, "notes", segment.key, text
-      ]).then(function () {
-        touchProjectRecency(Number(project && project.rowNumber || 0), "writing", "Edited " + writingSegmentActivityLabel_(segment) + " - Notes", { kind: "chapter", key: String(segment && segment.key || "") });
-      }).catch(function (err) { console.warn("Failed to save chapter notes:", err); });
+      refreshWritingWorkspaceSaveState();
+      return saveWritingWorkspaceDraft({ autosave: false, onlyDocuments: true, forceDocuments: { notes: [String(segment.key)] } }).then(function (result) {
+        if (result && result.ok) touchProjectRecency(Number(project && project.rowNumber || 0), "writing", "Edited " + writingSegmentActivityLabel_(segment) + " - Notes", { kind: "chapter", key: String(segment && segment.key || "") });
+        return result;
+      }).catch(function (error) {
+        setStatus("Chapter note save failed: " + (error && error.message ? error.message : error), "error");
+        return { ok: false, error: error };
+      });
     }
 
     function saveWritingWorkspaceFix(projectId) {
       var segment = getWritingWorkspaceCurrentSegment();
-      if (!segment) return;
+      if (!segment) return Promise.resolve({ ok: true, skipped: true });
       var project = getSelectedProject();
       var saveProjectId = projectId || (project ? String(project.project_id || "") : "");
-      if (!saveProjectId || !Number(saveProjectId)) return;
-      var text = document.getElementById("writingInspectorFixText").value || "";
+      if (!saveProjectId || !Number(saveProjectId)) return Promise.resolve({ ok: true, skipped: true });
+      var field = document.getElementById("writingInspectorFixText");
+      var text = field ? field.value || "" : "";
       appState.writingWorkspace.chapterFixes[segment.key] = text;
-      callAppsScriptJson("upsertSupabaseProjectSectionNoteFromClient", [
-        saveProjectId, "fixes", segment.key, text
-      ]).then(function () {
-        touchProjectRecency(Number(project && project.rowNumber || 0), "writing", "Edited " + writingSegmentActivityLabel_(segment) + " - Fixes", { kind: "chapter", key: String(segment && segment.key || "") });
-      }).catch(function (err) { console.warn("Failed to save chapter fixes:", err); });
+      refreshWritingWorkspaceSaveState();
+      return saveWritingWorkspaceDraft({ autosave: false, onlyDocuments: true, forceDocuments: { fixes: [String(segment.key)] } }).then(function (result) {
+        if (result && result.ok) touchProjectRecency(Number(project && project.rowNumber || 0), "writing", "Edited " + writingSegmentActivityLabel_(segment) + " - Fixes", { kind: "chapter", key: String(segment && segment.key || "") });
+        return result;
+      }).catch(function (error) {
+        setStatus("Chapter fix save failed: " + (error && error.message ? error.message : error), "error");
+        return { ok: false, error: error };
+      });
     }
 
     function initNotesAndFixesForChapter(projectId, chapterKey) {
       if (!projectId || !chapterKey || typeof callAppsScriptJson !== "function") return;
       appState.writingWorkspace.chapterNotes[chapterKey] = appState.writingWorkspace.chapterNotes[chapterKey] || "";
       appState.writingWorkspace.chapterFixes[chapterKey] = appState.writingWorkspace.chapterFixes[chapterKey] || "";
-      callAppsScriptJson("upsertSupabaseProjectSectionNoteFromClient", [projectId, "notes", chapterKey, ""]).catch(function () {});
-      callAppsScriptJson("upsertSupabaseProjectSectionNoteFromClient", [projectId, "fixes", chapterKey, ""]).catch(function () {});
+      var selected = getSelectedProject();
+      if (selected && String(selected.project_id || "") === String(projectId || "")) {
+        saveWritingWorkspaceDraft({
+          autosave: false,
+          onlyDocuments: true,
+          forceDocuments: { notes: [String(chapterKey)], fixes: [String(chapterKey)] }
+        }).catch(function (error) {
+          setStatus("New chapter notes could not be initialized: " + (error && error.message ? error.message : error), "error");
+        });
+        return;
+      }
+      Promise.all([
+        callAppsScriptJson("upsertSupabaseProjectSectionNoteFromClient", [projectId, "notes", chapterKey, ""]),
+        callAppsScriptJson("upsertSupabaseProjectSectionNoteFromClient", [projectId, "fixes", chapterKey, ""])
+      ]).catch(function (error) {
+        setStatus("New chapter notes could not be initialized: " + (error && error.message ? error.message : error), "error");
+      });
     }
 
-    function loadChapterNotesAndFixes(project) {
+    function mapWritingWorkspaceSections_(result) {
+      var output = {};
+      if (result && result.ok && Array.isArray(result.sections)) {
+        result.sections.forEach(function (section) {
+          var key = String(section.sectionKey || section.key || "");
+          if (key) output[key] = String(section.text != null ? section.text : (section.markdown_content || ""));
+        });
+      }
+      return output;
+    }
+
+    function parseWritingWorkspaceBookSettings_(result) {
+      var settings = {};
+      if (result && result.ok && Array.isArray(result.sections)) {
+        result.sections.forEach(function (section) {
+          var text = String(section.text != null ? section.text : (section.markdown_content || ""));
+          if (!text) return;
+          try {
+            var parsed = JSON.parse(text);
+            if (parsed && typeof parsed === "object") settings = parsed;
+          } catch (e) { /* ignore legacy non-JSON rows */ }
+        });
+      }
+      return settings;
+    }
+
+    function applyWritingWorkspaceChapterDocuments_(project, results, loadVersion) {
+      var selected = project || getSelectedProject();
+      if (!selected || !Number(selected.project_id || 0)) return false;
+      var current = getSelectedProject();
+      if (!current || String(current.project_id || "") !== String(selected.project_id || "")) return false;
+      if (loadVersion != null && appState.writingWorkspace.version !== loadVersion) return false;
+      var ws = appState.writingWorkspace;
+      if (results[0] && results[0].ok) {
+        ws.chapterNotes = mapWritingWorkspaceSections_(results[0]);
+        ws.savedChapterNotes = cloneWritingWorkspaceValue_(ws.chapterNotes, {});
+        ws.chapterNotesLoaded = true;
+      } else ws.chapterNotesLoaded = false;
+      if (results[1] && results[1].ok) {
+        ws.chapterFixes = mapWritingWorkspaceSections_(results[1]);
+        ws.savedChapterFixes = cloneWritingWorkspaceValue_(ws.chapterFixes, {});
+        ws.chapterFixesLoaded = true;
+      } else ws.chapterFixesLoaded = false;
+      if (results[2] && results[2].ok) {
+        ws.chapterHeaderImages = mapWritingWorkspaceSections_(results[2]);
+        ws.savedChapterHeaderImages = cloneWritingWorkspaceValue_(ws.chapterHeaderImages, {});
+        ws.chapterHeaderImagesLoaded = true;
+      } else ws.chapterHeaderImagesLoaded = false;
+      if (results[3] && results[3].ok) {
+        ws.bookSettings = parseWritingWorkspaceBookSettings_(results[3]);
+        ws.savedBookSettings = cloneWritingWorkspaceValue_(ws.bookSettings, {});
+        ws.bookSettingsLoaded = true;
+      } else ws.bookSettingsLoaded = false;
+      if (!appState.writingWorkspace.chapterNotesLoaded || !appState.writingWorkspace.chapterFixesLoaded ||
+          !appState.writingWorkspace.chapterHeaderImagesLoaded || !appState.writingWorkspace.bookSettingsLoaded) {
+        setStatus("Some Writing notes or image settings could not be loaded. Existing server data was left untouched.", "warn");
+      }
+      return true;
+    }
+
+    function loadChapterNotesAndFixes(project, preloadedResults, loadVersion) {
       var selected = project || getSelectedProject();
       if (!selected || !Number(selected.project_id || 0)) return Promise.resolve();
-      if (appState.writingWorkspace.chapterNotesLoaded && appState.writingWorkspace.chapterFixesLoaded) return Promise.resolve();
+      if (preloadedResults) {
+        applyWritingWorkspaceChapterDocuments_(selected, preloadedResults, loadVersion);
+        return Promise.resolve();
+      }
+      if (appState.writingWorkspace.chapterNotesLoaded && appState.writingWorkspace.chapterFixesLoaded &&
+          appState.writingWorkspace.chapterHeaderImagesLoaded && appState.writingWorkspace.bookSettingsLoaded) return Promise.resolve();
+      var version = loadVersion == null ? appState.writingWorkspace.version : loadVersion;
       return Promise.all([
         callAppsScriptJson("getSupabaseProjectSectionDocumentJsonFromClient", [selected.project_id, "notes"]),
         callAppsScriptJson("getSupabaseProjectSectionDocumentJsonFromClient", [selected.project_id, "fixes"]),
         callAppsScriptJson("getSupabaseProjectSectionDocumentJsonFromClient", [selected.project_id, "headers"]),
         callAppsScriptJson("getSupabaseProjectSectionDocumentJsonFromClient", [selected.project_id, "booksettings"])
       ]).then(function (results) {
-        var notesResult = results[0];
-        var fixesResult = results[1];
-        var headersResult = results[2];
-        var bookResult = results[3];
-        appState.writingWorkspace.chapterNotes = {};
-        if (notesResult && notesResult.ok && Array.isArray(notesResult.sections)) {
-          notesResult.sections.forEach(function (sec) {
-            var key = sec.sectionKey || sec.key;
-            if (key) appState.writingWorkspace.chapterNotes[key] = sec.text || sec.markdown_content || "";
-          });
+        applyWritingWorkspaceChapterDocuments_(selected, results, version);
+        cacheWritingWorkspaceDraft(selected);
+      }).catch(function (error) {
+        if (appState.writingWorkspace.version === version) {
+          appState.writingWorkspace.chapterNotesLoaded = false;
+          appState.writingWorkspace.chapterFixesLoaded = false;
+          appState.writingWorkspace.chapterHeaderImagesLoaded = false;
+          appState.writingWorkspace.bookSettingsLoaded = false;
         }
-        appState.writingWorkspace.chapterFixes = {};
-        if (fixesResult && fixesResult.ok && Array.isArray(fixesResult.sections)) {
-          fixesResult.sections.forEach(function (sec) {
-            var key = sec.sectionKey || sec.key;
-            if (key) appState.writingWorkspace.chapterFixes[key] = sec.text || sec.markdown_content || "";
-          });
-        }
-        appState.writingWorkspace.chapterHeaderImages = {};
-        if (headersResult && headersResult.ok && Array.isArray(headersResult.sections)) {
-          headersResult.sections.forEach(function (sec) {
-            var key = sec.sectionKey || sec.key;
-            if (key) appState.writingWorkspace.chapterHeaderImages[key] = sec.text || sec.markdown_content || "";
-          });
-        }
-        appState.writingWorkspace.bookSettings = {};
-        if (bookResult && bookResult.ok && Array.isArray(bookResult.sections)) {
-          bookResult.sections.forEach(function (sec) {
-            var txt = sec.text || sec.markdown_content || "";
-            if (!txt) return;
-            try {
-              var parsed = JSON.parse(txt);
-              if (parsed && typeof parsed === "object") appState.writingWorkspace.bookSettings = parsed;
-            } catch (e) { /* not JSON - ignore */ }
-          });
-        }
-        appState.writingWorkspace.chapterNotesLoaded = true;
-        appState.writingWorkspace.chapterFixesLoaded = true;
-      }).catch(function () {
-        appState.writingWorkspace.chapterNotesLoaded = true;
-        appState.writingWorkspace.chapterFixesLoaded = true;
+        setStatus("Writing notes/settings load failed: " + (error && error.message ? error.message : error), "error");
       });
     }
 
@@ -4480,12 +4632,214 @@
       updateWritingWorkspaceWordCount();
     }
 
+    function stableWritingWorkspaceValue_(value) {
+      if (Array.isArray(value)) return value.map(stableWritingWorkspaceValue_);
+      if (value && typeof value === "object") {
+        var sorted = {};
+        Object.keys(value).sort().forEach(function (key) { sorted[key] = stableWritingWorkspaceValue_(value[key]); });
+        return sorted;
+      }
+      return value;
+    }
+
+    function writingWorkspaceSegmentsForRecovery_(segments) {
+      return (Array.isArray(segments) ? segments : []).map(function (segment, index) {
+        return {
+          key: String(segment && (segment.key || segment.sectionKey || segment.section_key) || ""),
+          title: String(segment && segment.title || ""),
+          text: String(segment && (segment.text || segment.markdown_content) || ""),
+          sortOrder: Number(segment && segment.sortOrder != null ? segment.sortOrder : index + 1)
+        };
+      }).sort(function (a, b) { return a.sortOrder - b.sortOrder || a.key.localeCompare(b.key); });
+    }
+
+    function writingWorkspaceMapsMatch_(left, right) {
+      function clean(map) {
+        var output = {};
+        Object.keys(map || {}).sort().forEach(function (key) {
+          var value = String(map[key] == null ? "" : map[key]);
+          if (value !== "") output[key] = value;
+        });
+        return output;
+      }
+      return JSON.stringify(stableWritingWorkspaceValue_(clean(left))) === JSON.stringify(stableWritingWorkspaceValue_(clean(right)));
+    }
+
+    function mergeWritingWorkspaceForceDocuments_(first, second) {
+      var merged = cloneWritingWorkspaceValue_(first, {});
+      var incoming = second && typeof second === "object" ? second : {};
+      ["notes", "fixes", "headers"].forEach(function (type) {
+        var a = merged[type];
+        var b = incoming[type];
+        if (a === true || b === true) {
+          merged[type] = true;
+          return;
+        }
+        var keys = (Array.isArray(a) ? a : []).concat(Array.isArray(b) ? b : []).map(String);
+        if (keys.length) merged[type] = keys.filter(function (key, index) { return key && keys.indexOf(key) === index; });
+      });
+      if (merged.booksettings || incoming.booksettings) merged.booksettings = true;
+      return merged;
+    }
+
+    function writingPendingDocumentKeys_(pending, type, map) {
+      var request = pending && pending[type];
+      if (request === true) return Object.keys(map || {});
+      return Array.isArray(request) ? request.map(String).filter(Boolean) : [];
+    }
+
+    function writingBackupHasPendingMap_(backup, type) {
+      var request = backup && backup.pendingDocuments && backup.pendingDocuments[type];
+      return request === true || Array.isArray(request) && request.length > 0;
+    }
+
+    function writingBackupPendingMapDiffers_(backup, type, serverMap, serverLoaded) {
+      if (!serverLoaded) return false;
+      var mapKey = type === "notes" ? "chapterNotes" : (type === "fixes" ? "chapterFixes" : "chapterHeaderImages");
+      var backupMap = backup && backup[mapKey] || {};
+      var keys = writingPendingDocumentKeys_(backup && backup.pendingDocuments, type, backupMap);
+      return keys.some(function (key) {
+        return writingWorkspaceMapValue_(backupMap, key) !== writingWorkspaceMapValue_(serverMap, key);
+      });
+    }
+
+    function writingBackupDiffersFromServer_(backup, serverState) {
+      if (!backup || !serverState) return false;
+      if (backup.workspaceLoaded !== false && Array.isArray(backup.segments) && serverState.workspaceLoaded) {
+        if (JSON.stringify(writingWorkspaceSegmentsForRecovery_(backup.segments)) !==
+            JSON.stringify(writingWorkspaceSegmentsForRecovery_(serverState.displaySegments || serverState.segments))) return true;
+      }
+      if (backup.outlineLoaded && serverState.outlineLoaded &&
+          JSON.stringify(stableWritingWorkspaceValue_(backup.outline || {})) !==
+          JSON.stringify(stableWritingWorkspaceValue_(serverState.outline || {}))) return true;
+      if (backup.chapterNotesLoaded && serverState.notesLoaded && !writingWorkspaceMapsMatch_(backup.chapterNotes, serverState.chapterNotes)) return true;
+      if (backup.chapterFixesLoaded && serverState.fixesLoaded && !writingWorkspaceMapsMatch_(backup.chapterFixes, serverState.chapterFixes)) return true;
+      if (backup.chapterHeaderImagesLoaded && serverState.headersLoaded && !writingWorkspaceMapsMatch_(backup.chapterHeaderImages, serverState.chapterHeaderImages)) return true;
+      if (backup.bookSettingsLoaded && serverState.bookSettingsLoaded &&
+          JSON.stringify(stableWritingWorkspaceValue_(backup.bookSettings || {})) !==
+          JSON.stringify(stableWritingWorkspaceValue_(serverState.bookSettings || {}))) return true;
+      if (writingBackupPendingMapDiffers_(backup, "notes", serverState.chapterNotes, serverState.notesLoaded) ||
+          writingBackupPendingMapDiffers_(backup, "fixes", serverState.chapterFixes, serverState.fixesLoaded) ||
+          writingBackupPendingMapDiffers_(backup, "headers", serverState.chapterHeaderImages, serverState.headersLoaded)) return true;
+      if (backup.pendingDocuments && backup.pendingDocuments.booksettings && serverState.bookSettingsLoaded &&
+          JSON.stringify(stableWritingWorkspaceValue_(backup.bookSettings || {})) !==
+          JSON.stringify(stableWritingWorkspaceValue_(serverState.bookSettings || {}))) return true;
+      return false;
+    }
+
+    function writingBackupHasUnavailableServerFields_(backup, serverState) {
+      if (!backup || !serverState) return false;
+      return !!((backup.workspaceLoaded !== false && !serverState.workspaceLoaded) ||
+        (backup.outlineLoaded && !serverState.outlineLoaded) ||
+        (backup.chapterNotesLoaded && !serverState.notesLoaded) ||
+        (backup.chapterFixesLoaded && !serverState.fixesLoaded) ||
+        (backup.chapterHeaderImagesLoaded && !serverState.headersLoaded) ||
+        (backup.bookSettingsLoaded && !serverState.bookSettingsLoaded) ||
+        (writingPendingDocumentKeys_(backup.pendingDocuments, "notes", backup.chapterNotes).length && !serverState.notesLoaded) ||
+        (writingPendingDocumentKeys_(backup.pendingDocuments, "fixes", backup.chapterFixes).length && !serverState.fixesLoaded) ||
+        (writingPendingDocumentKeys_(backup.pendingDocuments, "headers", backup.chapterHeaderImages).length && !serverState.headersLoaded) ||
+        (backup.pendingDocuments && backup.pendingDocuments.booksettings && !serverState.bookSettingsLoaded));
+    }
+
+    function applyWritingWorkspaceRecoveryState_(backup, project, serverState, useBackupAsBaseline) {
+      if (!backup || !project) return false;
+      var ws = appState.writingWorkspace;
+      var projectId = String(project.project_id || "");
+      if (backup.workspaceLoaded !== false && Array.isArray(backup.segments)) {
+        ws.segments = buildWritingWorkspaceSegmentsFromSections(backup.segments, project);
+        ws.draftText = buildWritingWorkspaceTextFromSections(ws.segments);
+        ws.scope = String(backup.scope || "");
+        if (useBackupAsBaseline) ws.savedSnapshot = String(backup.savedSnapshot || (ws.segments.length ? "" : "[]"));
+        else if (serverState && serverState.workspaceLoaded) ws.savedSnapshot = String(serverState.savedSnapshot || JSON.stringify(serverState.segments || []));
+      }
+      if (backup.outlineLoaded && backup.outline) {
+        ws.outline = cloneWritingWorkspaceValue_(backup.outline, {});
+        if (useBackupAsBaseline) ws.outlineSnapshot = String(backup.outlineSnapshot || "");
+        else if (serverState && serverState.outlineLoaded) ws.outlineSnapshot = String(serverState.savedOutlineSnapshot || JSON.stringify(serverState.outline || {}));
+        appState._syntheticOutlineFor = "";
+      }
+      if (backup.chapterNotesLoaded) {
+        ws.chapterNotes = cloneWritingWorkspaceValue_(backup.chapterNotes, {});
+        ws.savedChapterNotes = useBackupAsBaseline
+          ? cloneWritingWorkspaceValue_(backup.savedChapterNotes, {})
+          : cloneWritingWorkspaceValue_(serverState && serverState.notesLoaded ? serverState.chapterNotes : backup.savedChapterNotes, {});
+        ws.chapterNotesLoaded = true;
+      } else {
+        var pendingNoteKeys = writingPendingDocumentKeys_(backup.pendingDocuments, "notes", backup.chapterNotes);
+        if (pendingNoteKeys.length) {
+          ws.chapterNotes = cloneWritingWorkspaceValue_(serverState && serverState.notesLoaded ? serverState.chapterNotes : ws.chapterNotes, {});
+          pendingNoteKeys.forEach(function (key) { ws.chapterNotes[key] = writingWorkspaceMapValue_(backup.chapterNotes, key); });
+          ws.savedChapterNotes = useBackupAsBaseline || !(serverState && serverState.notesLoaded)
+            ? cloneWritingWorkspaceValue_(backup.savedChapterNotes, {})
+            : cloneWritingWorkspaceValue_(serverState.chapterNotes, {});
+          ws.chapterNotesLoaded = !!(serverState && serverState.notesLoaded);
+        }
+      }
+      if (backup.chapterFixesLoaded) {
+        ws.chapterFixes = cloneWritingWorkspaceValue_(backup.chapterFixes, {});
+        ws.savedChapterFixes = useBackupAsBaseline
+          ? cloneWritingWorkspaceValue_(backup.savedChapterFixes, {})
+          : cloneWritingWorkspaceValue_(serverState && serverState.fixesLoaded ? serverState.chapterFixes : backup.savedChapterFixes, {});
+        ws.chapterFixesLoaded = true;
+      } else {
+        var pendingFixKeys = writingPendingDocumentKeys_(backup.pendingDocuments, "fixes", backup.chapterFixes);
+        if (pendingFixKeys.length) {
+          ws.chapterFixes = cloneWritingWorkspaceValue_(serverState && serverState.fixesLoaded ? serverState.chapterFixes : ws.chapterFixes, {});
+          pendingFixKeys.forEach(function (key) { ws.chapterFixes[key] = writingWorkspaceMapValue_(backup.chapterFixes, key); });
+          ws.savedChapterFixes = useBackupAsBaseline || !(serverState && serverState.fixesLoaded)
+            ? cloneWritingWorkspaceValue_(backup.savedChapterFixes, {})
+            : cloneWritingWorkspaceValue_(serverState.chapterFixes, {});
+          ws.chapterFixesLoaded = !!(serverState && serverState.fixesLoaded);
+        }
+      }
+      if (backup.chapterHeaderImagesLoaded) {
+        ws.chapterHeaderImages = cloneWritingWorkspaceValue_(backup.chapterHeaderImages, {});
+        ws.savedChapterHeaderImages = useBackupAsBaseline
+          ? cloneWritingWorkspaceValue_(backup.savedChapterHeaderImages, {})
+          : cloneWritingWorkspaceValue_(serverState && serverState.headersLoaded ? serverState.chapterHeaderImages : backup.savedChapterHeaderImages, {});
+        ws.chapterHeaderImagesLoaded = true;
+      } else {
+        var pendingHeaderKeys = writingPendingDocumentKeys_(backup.pendingDocuments, "headers", backup.chapterHeaderImages);
+        if (pendingHeaderKeys.length) {
+          ws.chapterHeaderImages = cloneWritingWorkspaceValue_(serverState && serverState.headersLoaded ? serverState.chapterHeaderImages : ws.chapterHeaderImages, {});
+          pendingHeaderKeys.forEach(function (key) { ws.chapterHeaderImages[key] = writingWorkspaceMapValue_(backup.chapterHeaderImages, key); });
+          ws.savedChapterHeaderImages = useBackupAsBaseline || !(serverState && serverState.headersLoaded)
+            ? cloneWritingWorkspaceValue_(backup.savedChapterHeaderImages, {})
+            : cloneWritingWorkspaceValue_(serverState.chapterHeaderImages, {});
+          ws.chapterHeaderImagesLoaded = !!(serverState && serverState.headersLoaded);
+        }
+      }
+      if (backup.bookSettingsLoaded) {
+        ws.bookSettings = cloneWritingWorkspaceValue_(backup.bookSettings, {});
+        ws.savedBookSettings = useBackupAsBaseline
+          ? cloneWritingWorkspaceValue_(backup.savedBookSettings, {})
+          : cloneWritingWorkspaceValue_(serverState && serverState.bookSettingsLoaded ? serverState.bookSettings : backup.savedBookSettings, {});
+        ws.bookSettingsLoaded = true;
+      } else if (backup.pendingDocuments && backup.pendingDocuments.booksettings) {
+        ws.bookSettings = cloneWritingWorkspaceValue_(backup.bookSettings, {});
+        ws.savedBookSettings = useBackupAsBaseline || !(serverState && serverState.bookSettingsLoaded)
+          ? cloneWritingWorkspaceValue_(backup.savedBookSettings, {})
+          : cloneWritingWorkspaceValue_(serverState.bookSettings, {});
+        ws.bookSettingsLoaded = !!(serverState && serverState.bookSettingsLoaded);
+      }
+      ws.loadedProjectId = projectId;
+      if (backup.workspaceLoaded !== false) ws.writingDataLoaded = true;
+      ws.projectRow = Number(project.rowNumber || 0);
+      if (!appState._outlineLoadState) appState._outlineLoadState = {};
+      if (backup.outlineLoaded) {
+        appState._outlineLoadState[projectId] = (ws.outline && Array.isArray(ws.outline.acts) && ws.outline.acts.length) ? "loaded" : "empty";
+      }
+      return true;
+    }
+
     function loadWritingWorkspaceDraft(forceRefresh, loadVersion) {
       var project = getSelectedProject();
       if (!project) {
         appState.writingWorkspace.draftText = "";
         appState.writingWorkspace.segments = [];
         appState.writingWorkspace.projectRow = 0;
+        appState.writingWorkspace.loadedProjectId = "";
+        appState.writingWorkspace.writingDataLoaded = false;
         renderWritingWorkspaceScopeOptions();
         renderWritingWorkspaceEditor(null);
         renderWritingCodexList(null);
@@ -4493,7 +4847,9 @@
         refreshWritingWorkspaceSaveState();
         return Promise.resolve("");
       }
-      if (!forceRefresh && appState.writingWorkspace.projectRow === Number(project.rowNumber || 0) && appState.writingWorkspace.draftText) {
+      if (!forceRefresh && !!appState.writingWorkspace.writingDataLoaded &&
+          String(appState.writingWorkspace.loadedProjectId || "") === String(project.project_id || "") &&
+          appState.writingWorkspace.projectRow === Number(project.rowNumber || 0)) {
         renderWritingWorkspaceScopeOptions();
         renderWritingWorkspaceEditor(project);
         renderWritingCodexList(project);
@@ -4503,6 +4859,7 @@
       }
       var fallback = String(project.short_summary || "").trim();
       appState.writingWorkspace.projectRow = Number(project.rowNumber || 0);
+      appState.writingWorkspace.loadedProjectId = "";
       if (el.writingWorkspaceTitle) el.writingWorkspaceTitle.textContent = project.title || "Untitled";
       setWritingWorkspaceMeta(project, "");
       renderWritingCodexList(project);
@@ -4515,6 +4872,8 @@
           project
         );
         appState.writingWorkspace.savedSnapshot = JSON.stringify(appState.writingWorkspace.segments);
+        appState.writingWorkspace.loadedProjectId = String(project.project_id || "");
+        appState.writingWorkspace.writingDataLoaded = true;
         renderWritingWorkspaceScopeOptions();
         renderWritingWorkspaceEditor(project);
         renderWritingCodexList(project);
@@ -4528,101 +4887,179 @@
         el.writingWorkspaceEmpty.hidden = false;
         el.writingWorkspaceEmpty.textContent = "Loading manuscript...";
       }
-      return Promise.all([
-        callAppsScriptJson("getSupabaseProjectSectionDocumentJsonFromClient", [project.project_id, "draft"]),
-        callAppsScriptJson("getSupabaseProjectOutlineJsonFromClient", [project.project_id])
-      ]).then(function (results) {
-          var result = results[0];
-          var outlineResult = results[1];
-          if (appState.writingWorkspace.version !== loadVersion) return fallback;
-          var sections = Array.isArray(result && result.sections) ? result.sections : [];
-          var text = buildWritingWorkspaceTextFromSections(sections) || String(result && result.text || "").trim() || fallback;
-          appState.writingWorkspace.draftText = text;
-          appState.writingWorkspace.lastSavedAt = "";
-          appState.writingWorkspace.segments = sections.length
-            ? buildWritingWorkspaceSegmentsFromSections(sections, project)
-            : [];
-          appState.writingWorkspace.savedSnapshot = JSON.stringify(appState.writingWorkspace.segments);
-          appState.writingWorkspace.savedSegmentTexts = {};
-          appState.writingWorkspace.segments.forEach(function (seg) {
-            appState.writingWorkspace.savedSegmentTexts[String(seg.key || "")] = {
-              text: String(seg.text || "").trim(),
-              title: String(seg.title || "").trim()
-            };
-          });
-          var outlineValue = outlineResult && outlineResult.ok ? outlineResult.outline : null;
-          var hasOutlineActs = !!(outlineValue && Array.isArray(outlineValue.acts) && outlineValue.acts.length);
-          if (hasOutlineActs) {
-            appState.writingWorkspace.outline = outlineValue;
-            sortOutlineBySortOrder_(appState.writingWorkspace.outline);
-          } else if (outlineValue && appState._syntheticOutlineFor !== String(project.project_id || "")) {
-            appState.writingWorkspace.outline = outlineValue;
-          }
-          if (!appState._outlineLoadState) appState._outlineLoadState = {};
-          appState._outlineLoadState[String(project.project_id || "")] = hasOutlineActs ? "loaded" : "empty";
-          getPlanOutline();
-          reconcileLegacyKeysIfNeeded(project);
-          appState.writingWorkspace.outlineSnapshot = JSON.stringify(appState.writingWorkspace.outline || {});
-          snapshotOutlineChapterStates();
-          var syncedSections = syncOutlineChaptersToSections(sections, project);
-          if (syncedSections.length !== sections.length) {
-            sections = syncedSections;
-            appState.writingWorkspace.segments = buildWritingWorkspaceSegmentsFromSections(sections, project);
-            appState.writingWorkspace.draftText = buildWritingWorkspaceTextFromSections(sections);
-            appState.writingWorkspace.savedSnapshot = JSON.stringify(appState.writingWorkspace.segments);
-            appState.writingWorkspace.savedSegmentTexts = {};
-            appState.writingWorkspace.segments.forEach(function (seg) {
-              appState.writingWorkspace.savedSegmentTexts[String(seg.key || "")] = {
-                text: String(seg.text || "").trim(),
-                title: String(seg.title || "").trim()
-              };
-            });
-          }
-          refreshWorkspaceTabDisabledState();
-          cacheWritingWorkspaceDraft(project);
-          renderWritingWorkspaceScopeOptions();
-          renderWritingWorkspaceEditor(project);
-          renderWritingCodexList(project);
-          renderPlanOutline();
-          loadChapterNotesAndFixes(project).then(function () {
-            renderWritingWorkspaceNotes();
-            renderWritingWorkspaceFixes();
-          });
-
-          refreshWritingWorkspaceSaveState();
-          return text;
-        })
-        .catch(function () {
-          if (appState.writingWorkspace.version !== loadVersion) return fallback;
-          var backup = loadWorkspaceBackupFromLocalStorage(Number(project.project_id || 0));
-          if (backup && backup.segments && backup.segments.length) {
-            appState.writingWorkspace.draftText = backup.draftText || "";
-            appState.writingWorkspace.segments = backup.segments;
-            appState.writingWorkspace.savedSnapshot = backup.savedSnapshot || JSON.stringify(backup.segments);
-            appState.writingWorkspace.scope = backup.scope || "";
-            appState.writingWorkspace.outline = backup.outline || {};
-            setStatus("Loaded workspace from local backup (Supabase unreachable).", "warn");
-          } else {
-            appState.writingWorkspace.draftText = fallback;
-            appState.writingWorkspace.lastSavedAt = "";
-            appState.writingWorkspace.segments = [];
-            appState.writingWorkspace.savedSnapshot = JSON.stringify(appState.writingWorkspace.segments);
-            appState.writingWorkspace.savedSegmentTexts = {};
-          }
-          if (!appState._outlineLoadState) appState._outlineLoadState = {};
-          var backupOutlineActs = !!(appState.writingWorkspace.outline && Array.isArray(appState.writingWorkspace.outline.acts) && appState.writingWorkspace.outline.acts.length);
-          appState._outlineLoadState[String(project.project_id || "")] = backupOutlineActs ? "loaded" : "empty";
-          reconcileLegacyKeysIfNeeded(project);
-          refreshWorkspaceTabDisabledState();
-          cacheWritingWorkspaceDraft(project);
-          renderWritingWorkspaceScopeOptions();
-          renderWritingWorkspaceEditor(project);
-          renderWritingCodexList(project);
-          renderPlanOutline();
-
-          refreshWritingWorkspaceSaveState();
-          return fallback;
+      function safeLoad_(method, args) {
+        return callAppsScriptJson(method, args).then(function (result) { return result; }, function (error) {
+          return { ok: false, error: error };
         });
+      }
+      return Promise.all([
+        safeLoad_("getSupabaseProjectSectionDocumentJsonFromClient", [project.project_id, "draft"]),
+        safeLoad_("getSupabaseProjectOutlineJsonFromClient", [project.project_id]),
+        safeLoad_("getSupabaseProjectSectionDocumentJsonFromClient", [project.project_id, "notes"]),
+        safeLoad_("getSupabaseProjectSectionDocumentJsonFromClient", [project.project_id, "fixes"]),
+        safeLoad_("getSupabaseProjectSectionDocumentJsonFromClient", [project.project_id, "headers"]),
+        safeLoad_("getSupabaseProjectSectionDocumentJsonFromClient", [project.project_id, "booksettings"])
+      ]).then(function (results) {
+        if (appState.writingWorkspace.version !== loadVersion) return fallback;
+        var draftResult = results[0];
+        var outlineResult = results[1];
+        if (!draftResult || !draftResult.ok) throw (draftResult && draftResult.error) || new Error("Manuscript load failed.");
+        if (!outlineResult || !outlineResult.ok) throw (outlineResult && outlineResult.error) || new Error("Outline load failed.");
+
+        var sections = Array.isArray(draftResult.sections) ? draftResult.sections : [];
+        var serverSegments = sections.length ? buildWritingWorkspaceSegmentsFromSections(sections, project) : [];
+        var outlineValue = outlineResult.outline && typeof outlineResult.outline === "object" ? outlineResult.outline : { acts: [] };
+        var hasOutlineActs = !!(Array.isArray(outlineValue.acts) && outlineValue.acts.length);
+        appState.writingWorkspace.projectRow = Number(project.rowNumber || 0);
+        appState.writingWorkspace.loadedProjectId = String(project.project_id || "");
+        appState.writingWorkspace.writingDataLoaded = true;
+        appState.writingWorkspace.lastSavedAt = "";
+        appState.writingWorkspace.segments = serverSegments;
+        appState.writingWorkspace.savedSnapshot = JSON.stringify(serverSegments);
+        appState.writingWorkspace.savedSegmentTexts = {};
+        serverSegments.forEach(function (segment) {
+          appState.writingWorkspace.savedSegmentTexts[String(segment.key || "")] = {
+            text: String(segment.text || "").trim(),
+            title: String(segment.title || "").trim()
+          };
+        });
+        appState.writingWorkspace.outline = outlineValue;
+        sortOutlineBySortOrder_(appState.writingWorkspace.outline);
+        if (!appState._outlineLoadState) appState._outlineLoadState = {};
+        appState._outlineLoadState[String(project.project_id || "")] = hasOutlineActs ? "loaded" : "empty";
+        getPlanOutline();
+        appState.writingWorkspace.outlineSnapshot = JSON.stringify(appState.writingWorkspace.outline || {});
+        snapshotOutlineChapterStates();
+        var syncedSections = syncOutlineChaptersToSections(sections, project);
+        appState.writingWorkspace.segments = syncedSections.length
+          ? buildWritingWorkspaceSegmentsFromSections(syncedSections, project)
+          : serverSegments;
+        reconcileLegacyKeysIfNeeded(project);
+        appState.writingWorkspace.draftText = buildWritingWorkspaceTextFromSections(appState.writingWorkspace.segments) ||
+          String(draftResult.text || "").trim() || fallback;
+        var serverState = {
+          workspaceLoaded: true,
+          segments: serverSegments,
+          displaySegments: appState.writingWorkspace.segments.slice(),
+          savedSnapshot: JSON.stringify(serverSegments),
+          outlineLoaded: true,
+          outline: cloneWritingWorkspaceValue_(appState.writingWorkspace.outline, {}),
+          savedOutlineSnapshot: String(appState.writingWorkspace.outlineSnapshot || ""),
+          notesLoaded: !!(results[2] && results[2].ok),
+          fixesLoaded: !!(results[3] && results[3].ok),
+          headersLoaded: !!(results[4] && results[4].ok),
+          bookSettingsLoaded: !!(results[5] && results[5].ok),
+          chapterNotes: mapWritingWorkspaceSections_(results[2]),
+          chapterFixes: mapWritingWorkspaceSections_(results[3]),
+          chapterHeaderImages: mapWritingWorkspaceSections_(results[4]),
+          bookSettings: parseWritingWorkspaceBookSettings_(results[5])
+        };
+        applyWritingWorkspaceChapterDocuments_(project, results.slice(2), loadVersion);
+        cacheWritingWorkspaceDraft(project);
+
+        var backup = loadWorkspaceBackupFromLocalStorage(project.project_id);
+        var restoreBackup = false;
+        var restoreSaveOptions = { autosave: false };
+        var backupServerIncomplete = writingBackupHasUnavailableServerFields_(backup, serverState);
+        if (backup && writingBackupDiffersFromServer_(backup, serverState)) {
+          var stamp = Number(backup.timestamp || 0);
+          var when = stamp ? new Date(stamp).toLocaleString() : "an unknown time";
+          var accepted = typeof window !== "undefined" && typeof window.confirm === "function" && window.confirm(
+            "A local Writing recovery copy from " + when + " differs from the server copy for '" + String(project.title || "this project") + "'.\n\n" +
+            "Restore the local copy and save it to the server? Choose Cancel to keep the server version."
+          );
+          if (accepted) {
+            applyWritingWorkspaceRecoveryState_(backup, project, serverState, false);
+            restoreBackup = true;
+            if (backupServerIncomplete) {
+              restoreSaveOptions.preserveRecoveryCopy = true;
+              restoreSaveOptions.forceDraft = !!backup.workspaceLoaded;
+              restoreSaveOptions.forceOutline = !!backup.outlineLoaded;
+              restoreSaveOptions.forceDocuments = mergeWritingWorkspaceForceDocuments_(backup.pendingDocuments, {
+                notes: writingBackupHasPendingMap_(backup, "notes") ? backup.pendingDocuments.notes : (backup.chapterNotesLoaded ? true : undefined),
+                fixes: writingBackupHasPendingMap_(backup, "fixes") ? backup.pendingDocuments.fixes : (backup.chapterFixesLoaded ? true : undefined),
+                headers: writingBackupHasPendingMap_(backup, "headers") ? backup.pendingDocuments.headers : (backup.chapterHeaderImagesLoaded ? true : undefined),
+                booksettings: backup.bookSettingsLoaded ? true : undefined
+              });
+            }
+            setStatus("Restored the local Writing recovery copy. Saving it now...", "warn");
+          } else {
+            if (!backupServerIncomplete) clearWorkspaceBackup(project.project_id);
+            setStatus(backupServerIncomplete
+              ? "Kept available server data. Some Writing records could not be verified; the local recovery copy was retained."
+              : "Kept the server Writing copy and discarded the local recovery copy.", "warn");
+          }
+        } else if (backup) {
+          if (backupServerIncomplete) {
+            applyWritingWorkspaceRecoveryState_(backup, project, serverState, false);
+            setStatus("Some Writing records could not be verified. Used the saved local copy for those records and retained it for another check.", "warn");
+          } else clearWorkspaceBackup(project.project_id);
+        }
+
+        refreshWorkspaceTabDisabledState();
+        renderWritingWorkspaceScopeOptions();
+        renderWritingWorkspaceEditor(project);
+        renderWritingCodexList(project);
+        renderPlanOutline();
+        renderWritingWorkspaceNotes();
+        renderWritingWorkspaceFixes();
+        refreshWritingWorkspaceSaveState();
+        cacheWritingWorkspaceDraft(project);
+
+        if (restoreBackup) {
+          saveWritingWorkspaceDraft(restoreSaveOptions).catch(function () {});
+        } else if (JSON.stringify(appState.writingWorkspace.segments) !== String(appState.writingWorkspace.savedSnapshot || "") ||
+                   (hasOutlineActs && JSON.stringify(appState.writingWorkspace.outline || {}) !== String(appState.writingWorkspace.outlineSnapshot || ""))) {
+          scheduleWritingWorkspaceAutoSave();
+        }
+        return appState.writingWorkspace.draftText;
+      }).catch(function (error) {
+        if (appState.writingWorkspace.version !== loadVersion) return fallback;
+        var backup = loadWorkspaceBackupFromLocalStorage(project.project_id);
+        var backupHasDraft = !!(backup && backup.workspaceLoaded !== false && Array.isArray(backup.segments));
+        var backupHasOutline = !!(backup && backup.outlineLoaded && backup.outline);
+        if (backupHasDraft || backupHasOutline) {
+          var backupState = {
+            workspaceLoaded: backupHasDraft,
+            segments: backup.segments || [],
+            outlineLoaded: !!backup.outlineLoaded,
+            outline: backup.outline || {},
+            notesLoaded: !!backup.chapterNotesLoaded,
+            fixesLoaded: !!backup.chapterFixesLoaded,
+            headersLoaded: !!backup.chapterHeaderImagesLoaded,
+            bookSettingsLoaded: !!backup.bookSettingsLoaded,
+            chapterNotes: backup.chapterNotes || {},
+            chapterFixes: backup.chapterFixes || {},
+            chapterHeaderImages: backup.chapterHeaderImages || {},
+            bookSettings: backup.bookSettings || {}
+          };
+          applyWritingWorkspaceRecoveryState_(backup, project, backupState, true);
+          if (backupHasDraft) appState.writingWorkspace.writingDataLoaded = true;
+          setStatus("Supabase could not be reached. Loaded the local Writing recovery copy; it has not been synced.", "warn");
+        } else {
+          appState.writingWorkspace.draftText = fallback;
+          appState.writingWorkspace.lastSavedAt = "";
+          appState.writingWorkspace.segments = [];
+          appState.writingWorkspace.savedSnapshot = "[]";
+          appState.writingWorkspace.loadedProjectId = "";
+          appState.writingWorkspace.writingDataLoaded = false;
+          appState.writingWorkspace.savedSegmentTexts = {};
+          setStatus("Writing data could not be loaded: " + (error && error.message ? error.message : error), "error");
+        }
+        if (!appState._outlineLoadState) appState._outlineLoadState = {};
+        var backupOutlineActs = !!(appState.writingWorkspace.outline && Array.isArray(appState.writingWorkspace.outline.acts) && appState.writingWorkspace.outline.acts.length);
+        appState._outlineLoadState[String(project.project_id || "")] = backupHasOutline ? (backupOutlineActs ? "loaded" : "empty") : "error";
+        refreshWorkspaceTabDisabledState();
+        if (appState.writingWorkspace.loadedProjectId) cacheWritingWorkspaceDraft(project);
+        renderWritingWorkspaceScopeOptions();
+        renderWritingWorkspaceEditor(project);
+        renderWritingCodexList(project);
+        renderPlanOutline();
+        renderWritingWorkspaceNotes();
+        renderWritingWorkspaceFixes();
+        refreshWritingWorkspaceSaveState();
+        return appState.writingWorkspace.draftText || fallback;
+      });
     }
 
     function openWritingWorkspace() {
@@ -4632,6 +5069,8 @@
         appState.writingWorkspace.segments = [];
         appState.writingWorkspace.scope = "";
         appState.writingWorkspace.projectRow = 0;
+        appState.writingWorkspace.loadedProjectId = "";
+        appState.writingWorkspace.writingDataLoaded = false;
         renderWritingWorkspaceScopeOptions();
         renderWritingWorkspaceEditor(null);
         renderWritingCodexList(null);
@@ -4643,7 +5082,9 @@
       var projectRow = Number(project.rowNumber || 0);
       var projectId = Number(project.project_id || 0);
       var cached = projectId ? (appState.writingWorkspace.draftCache["p-" + projectId] || null) : null;
-      var isSameProject = appState.writingWorkspace.projectRow === projectRow && appState.writingWorkspace.segments.length > 0;
+      var isSameProject = !!appState.writingWorkspace.writingDataLoaded &&
+        String(appState.writingWorkspace.loadedProjectId || "") === String(projectId || "") &&
+        appState.writingWorkspace.projectRow === projectRow;
       if (isSameProject) {
         setWritingWorkspaceFilter(appState.writingWorkspace.filter);
         setWritingWorkspaceSidebarTab(appState.writingWorkspace.sidebarTab);
@@ -4670,6 +5111,8 @@
         appState.writingWorkspace.segments = cached.segments.slice();
         appState.writingWorkspace.scope = String(cached.scope || "");
         appState.writingWorkspace.savedSnapshot = String(cached.savedSnapshot || "");
+        appState.writingWorkspace.loadedProjectId = String(projectId || "");
+        appState.writingWorkspace.writingDataLoaded = !!cached.writingDataLoaded;
         appState.writingWorkspace.lastSavedAt = String(cached.lastSavedAt || "");
         appState.writingWorkspace.savedSegmentTexts = Object.assign({}, cached.savedSegmentTexts || {});
         appState.writingWorkspace.outline = cached.outline && cached.outline.acts ? cached.outline : null;
@@ -4682,8 +5125,14 @@
         appState.writingWorkspace.chapterFixes = cached.chapterFixes ? JSON.parse(JSON.stringify(cached.chapterFixes)) : {};
         appState.writingWorkspace.chapterHeaderImages = cached.chapterHeaderImages ? JSON.parse(JSON.stringify(cached.chapterHeaderImages)) : {};
         appState.writingWorkspace.bookSettings = cached.bookSettings ? JSON.parse(JSON.stringify(cached.bookSettings)) : {};
-        appState.writingWorkspace.chapterNotesLoaded = true;
-        appState.writingWorkspace.chapterFixesLoaded = true;
+        appState.writingWorkspace.savedChapterNotes = cached.savedChapterNotes ? JSON.parse(JSON.stringify(cached.savedChapterNotes)) : {};
+        appState.writingWorkspace.savedChapterFixes = cached.savedChapterFixes ? JSON.parse(JSON.stringify(cached.savedChapterFixes)) : {};
+        appState.writingWorkspace.savedChapterHeaderImages = cached.savedChapterHeaderImages ? JSON.parse(JSON.stringify(cached.savedChapterHeaderImages)) : {};
+        appState.writingWorkspace.savedBookSettings = cached.savedBookSettings ? JSON.parse(JSON.stringify(cached.savedBookSettings)) : {};
+        appState.writingWorkspace.chapterNotesLoaded = !!cached.chapterNotesLoaded;
+        appState.writingWorkspace.chapterFixesLoaded = !!cached.chapterFixesLoaded;
+        appState.writingWorkspace.chapterHeaderImagesLoaded = !!cached.chapterHeaderImagesLoaded;
+        appState.writingWorkspace.bookSettingsLoaded = !!cached.bookSettingsLoaded;
         appState.writingWorkspace.projectRow = projectRow;
         setWritingWorkspaceFilter(appState.writingWorkspace.filter);
         setWritingWorkspaceSidebarTab(appState.writingWorkspace.sidebarTab);
@@ -4706,12 +5155,27 @@
         } else {
           renderPlanOutline();
         }
+        if (projectId) loadWritingWorkspaceDraft(true, version);
         return;
       }
       appState.writingWorkspace.draftText = "";
       appState.writingWorkspace.segments = [];
       appState.writingWorkspace.scope = "";
       appState.writingWorkspace.savedSnapshot = "";
+      appState.writingWorkspace.loadedProjectId = "";
+      appState.writingWorkspace.writingDataLoaded = false;
+      appState.writingWorkspace.savedChapterNotes = {};
+      appState.writingWorkspace.savedChapterFixes = {};
+      appState.writingWorkspace.savedChapterHeaderImages = {};
+      appState.writingWorkspace.savedBookSettings = {};
+      appState.writingWorkspace.chapterNotes = {};
+      appState.writingWorkspace.chapterFixes = {};
+      appState.writingWorkspace.chapterHeaderImages = {};
+      appState.writingWorkspace.bookSettings = {};
+      appState.writingWorkspace.chapterNotesLoaded = false;
+      appState.writingWorkspace.chapterFixesLoaded = false;
+      appState.writingWorkspace.chapterHeaderImagesLoaded = false;
+      appState.writingWorkspace.bookSettingsLoaded = false;
       appState.writingWorkspace.lastSavedAt = "";
       setWritingWorkspaceFilter(appState.writingWorkspace.filter);
       setWritingWorkspaceSidebarTab(appState.writingWorkspace.sidebarTab);
@@ -4759,9 +5223,10 @@
     function cacheWritingWorkspaceDraft(project) {
       var selected = project || getSelectedProject();
       var projectId = Number(selected && selected.project_id || 0);
-      if (!projectId) return;
+      if (!projectId || String(appState.writingWorkspace.loadedProjectId || "") !== String(projectId)) return;
       var segments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
       appState.writingWorkspace.draftCache["p-" + projectId] = {
+        projectId: String(projectId),
         draftText: String(appState.writingWorkspace.draftText || ""),
         segments: segments.map(function (s) {
           return {
@@ -4783,33 +5248,270 @@
         savedSnapshot: String(appState.writingWorkspace.savedSnapshot || ""),
         lastSavedAt: String(appState.writingWorkspace.lastSavedAt || ""),
         projectRow: Number(selected && selected.rowNumber || 0),
+        loadedProjectId: String(appState.writingWorkspace.loadedProjectId || ""),
+        writingDataLoaded: !!appState.writingWorkspace.writingDataLoaded,
+        projectEpoch: Number(appState.writingWorkspace.projectEpoch || 0),
         savedSegmentTexts: Object.assign({}, appState.writingWorkspace.savedSegmentTexts || {}),
         outline: JSON.parse(JSON.stringify(appState.writingWorkspace.outline || {})),
         outlineSnapshot: String(appState.writingWorkspace.outlineSnapshot || ""),
         chapterNotes: JSON.parse(JSON.stringify(appState.writingWorkspace.chapterNotes || {})),
         chapterFixes: JSON.parse(JSON.stringify(appState.writingWorkspace.chapterFixes || {})),
         chapterHeaderImages: JSON.parse(JSON.stringify(appState.writingWorkspace.chapterHeaderImages || {})),
-        bookSettings: JSON.parse(JSON.stringify(appState.writingWorkspace.bookSettings || {}))
+        bookSettings: JSON.parse(JSON.stringify(appState.writingWorkspace.bookSettings || {})),
+        savedOutlineSnapshot: String(appState.writingWorkspace.outlineSnapshot || ""),
+        savedChapterNotes: JSON.parse(JSON.stringify(appState.writingWorkspace.savedChapterNotes || {})),
+        savedChapterFixes: JSON.parse(JSON.stringify(appState.writingWorkspace.savedChapterFixes || {})),
+        savedChapterHeaderImages: JSON.parse(JSON.stringify(appState.writingWorkspace.savedChapterHeaderImages || {})),
+        savedBookSettings: JSON.parse(JSON.stringify(appState.writingWorkspace.savedBookSettings || {})),
+        chapterNotesLoaded: !!appState.writingWorkspace.chapterNotesLoaded,
+        chapterFixesLoaded: !!appState.writingWorkspace.chapterFixesLoaded,
+        chapterHeaderImagesLoaded: !!appState.writingWorkspace.chapterHeaderImagesLoaded,
+        bookSettingsLoaded: !!appState.writingWorkspace.bookSettingsLoaded,
+        outlineLoaded: !!(appState._outlineLoadState && appState._outlineLoadState[String(projectId)] != null)
       };
     }
 
-    function backupWorkspaceToLocalStorage() {
-      var project = getSelectedProject();
-      if (!project) return;
-      var projectId = Number(project.project_id || 0);
-      if (!projectId) return;
-      if (typeof flushCurrentWorkspaceEdits === "function") flushCurrentWorkspaceEdits();
-      var segments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
+    function cloneWritingWorkspaceValue_(value, fallback) {
+      var source = value == null ? fallback : value;
+      if (source == null) source = {};
+      try { return JSON.parse(JSON.stringify(source)); }
+      catch (e) { return Array.isArray(source) ? source.slice() : {}; }
+    }
+
+    function writingWorkspaceJson_(value) {
+      return JSON.stringify(value == null ? {} : value);
+    }
+
+    function writingWorkspaceMapValue_(value, key) {
+      return Object.prototype.hasOwnProperty.call(value || {}, key) ? String(value[key] == null ? "" : value[key]) : "";
+    }
+
+    function captureWritingWorkspaceSavePayload(options) {
+      var settings = options && typeof options === "object" ? options : {};
+      var project = settings.project || getSelectedProject();
+      var projectId = String(project && project.project_id || "");
+      if (!project || !Number(projectId)) return null;
+
+      var currentProject = getSelectedProject();
+      var isSelected = !!(currentProject && String(currentProject.project_id || "") === projectId);
+      var ws = appState.writingWorkspace || {};
+      var activeStateMatches = String(ws.loadedProjectId || "") === projectId;
+      var cached = !activeStateMatches && ws.draftCache
+        ? (ws.draftCache["p-" + projectId] || null)
+        : null;
+      var source = activeStateMatches ? ws : (cached || {});
+      var segments = cloneWritingWorkspaceValue_(source.segments, []);
+      if (!Array.isArray(segments)) segments = [];
+      var scope = String(source.scope || "");
+
+      if (activeStateMatches && isSelected && el.writingWorkspaceEditor) {
+        var target = segments.find(function (segment) { return String(segment.key) === scope; }) || null;
+        if (target) {
+          target.text = String(getWritingWorkspaceEditorHtml() || "").trim();
+          target.wordCount = countWritingWorkspaceWords(target.text);
+          target.cleanText = stripWritingWorkspaceMarkdown(stripHtmlTags(target.text));
+        }
+      }
+
+      var outline = cloneWritingWorkspaceValue_(source.outline, {});
+      var notes = cloneWritingWorkspaceValue_(source.chapterNotes, {});
+      var fixes = cloneWritingWorkspaceValue_(source.chapterFixes, {});
+      var headers = cloneWritingWorkspaceValue_(source.chapterHeaderImages, {});
+      var bookSettings = cloneWritingWorkspaceValue_(source.bookSettings, {});
+      var savedSnapshot = String(source.savedSnapshot || "");
+      var savedOutlineSnapshot = String(source.savedOutlineSnapshot || source.outlineSnapshot || "");
+      var snapshot = JSON.stringify(segments);
+      var outlineSnapshot = JSON.stringify(outline);
+      var outlineLoaded = activeStateMatches
+        ? !!(appState._outlineLoadState && appState._outlineLoadState[projectId] != null)
+        : !!source.outlineLoaded;
+      var workspaceLoaded = (activeStateMatches && !!ws.writingDataLoaded) ||
+        (String(source.loadedProjectId || "") === projectId && !!source.writingDataLoaded);
+      var notesLoaded = !!source.chapterNotesLoaded;
+      var fixesLoaded = !!source.chapterFixesLoaded;
+      var headersLoaded = !!source.chapterHeaderImagesLoaded;
+      var bookSettingsLoaded = !!source.bookSettingsLoaded;
+      var savedNotes = cloneWritingWorkspaceValue_(source.savedChapterNotes, {});
+      var savedFixes = cloneWritingWorkspaceValue_(source.savedChapterFixes, {});
+      var savedHeaders = cloneWritingWorkspaceValue_(source.savedChapterHeaderImages, {});
+      var savedBookSettings = cloneWritingWorkspaceValue_(source.savedBookSettings, {});
+      var priorRecoveryBackup = loadWorkspaceBackupFromLocalStorage(projectId);
+      var explicitForceDocuments = cloneWritingWorkspaceValue_(settings.forceDocuments, {});
+      var forceDocuments = mergeWritingWorkspaceForceDocuments_(
+        priorRecoveryBackup && priorRecoveryBackup.pendingDocuments,
+        explicitForceDocuments
+      );
+      var sequence = Number(ws.saveSequence || 0) + 1;
+      ws.saveSequence = sequence;
+      var capturedAt = Date.now();
+      var payload = {
+        _writingWorkspaceSnapshot: true,
+        projectId: projectId,
+        projectRow: Number(project.rowNumber || 0),
+        projectTitle: String(project.title || "Project"),
+        autosave: settings.autosave !== false,
+        forceDraft: !!settings.forceDraft,
+        forceOutline: !!settings.forceOutline,
+        onlyDocuments: !!settings.onlyDocuments,
+        preserveRecoveryCopy: !!settings.preserveRecoveryCopy,
+        explicitForceDocuments: explicitForceDocuments,
+        forceDocuments: forceDocuments,
+        pendingDocuments: cloneWritingWorkspaceValue_(forceDocuments, {}),
+        sequence: sequence,
+        projectEpoch: Number(ws.projectEpoch || 0),
+        workspaceLoaded: workspaceLoaded,
+        outlineLoaded: outlineLoaded,
+        notesLoaded: notesLoaded,
+        fixesLoaded: fixesLoaded,
+        headersLoaded: headersLoaded,
+        bookSettingsLoaded: bookSettingsLoaded,
+        segments: segments,
+        snapshot: snapshot,
+        savedSnapshot: savedSnapshot,
+        outline: outline,
+        outlineSnapshot: outlineSnapshot,
+        savedOutlineSnapshot: savedOutlineSnapshot,
+        draftChanged: workspaceLoaded && snapshot !== savedSnapshot,
+        outlineChanged: outlineLoaded && outlineSnapshot !== savedOutlineSnapshot,
+        syntheticOutline: String(appState._syntheticOutlineFor || "") === projectId,
+        scope: scope,
+        chapterNotes: notes,
+        chapterFixes: fixes,
+        chapterHeaderImages: headers,
+        bookSettings: bookSettings,
+        savedChapterNotes: savedNotes,
+        savedChapterFixes: savedFixes,
+        savedChapterHeaderImages: savedHeaders,
+        savedBookSettings: savedBookSettings,
+        savedSegmentTexts: cloneWritingWorkspaceValue_(source.savedSegmentTexts, {}),
+        capturedAt: capturedAt,
+        snapshotId: projectId + ":" + capturedAt + ":" + sequence
+      };
+
+      if (activeStateMatches) {
+        if (!appState._latestWritingWorkspaceSnapshots) appState._latestWritingWorkspaceSnapshots = {};
+        appState._latestWritingWorkspaceSnapshots[projectId] = {
+          sequence: sequence,
+          snapshot: snapshot,
+          outlineSnapshot: outlineSnapshot,
+          notesSnapshot: JSON.stringify(notes),
+          fixesSnapshot: JSON.stringify(fixes),
+          headersSnapshot: JSON.stringify(headers),
+          bookSettingsSnapshot: JSON.stringify(bookSettings),
+          capturedAt: capturedAt
+        };
+      }
+      return payload;
+    }
+
+    function backupWorkspaceToLocalStorage(savePayload) {
+      var payload = savePayload && savePayload._writingWorkspaceSnapshot
+        ? savePayload
+        : captureWritingWorkspaceSavePayload();
+      if (!payload || !Number(payload.projectId)) return false;
       try {
-        localStorage.setItem("workspace_backup_" + projectId, JSON.stringify({
-          segments: segments,
-          outline: appState.writingWorkspace.outline || {},
-          scope: appState.writingWorkspace.scope || "",
-          draftText: appState.writingWorkspace.draftText || "",
-          savedSnapshot: appState.writingWorkspace.savedSnapshot || "",
-          timestamp: Date.now()
-        }));
-      } catch (e) {}
+        var prior = loadWorkspaceBackupFromLocalStorage(payload.projectId) || {};
+        var pendingDocuments = mergeWritingWorkspaceForceDocuments_(prior.pendingDocuments, payload.forceDocuments);
+        var backup = {
+          projectId: payload.projectId,
+          snapshotId: payload.snapshotId || "",
+          projectRow: payload.projectRow,
+          workspaceLoaded: !!payload.workspaceLoaded,
+          outlineLoaded: !!payload.outlineLoaded,
+          segments: payload.segments,
+          outline: payload.outline,
+          scope: payload.scope,
+          outlineSnapshot: payload.savedOutlineSnapshot || "",
+          chapterNotes: payload.chapterNotes,
+          chapterFixes: payload.chapterFixes,
+          chapterHeaderImages: payload.chapterHeaderImages,
+          bookSettings: payload.bookSettings,
+          savedChapterNotes: payload.savedChapterNotes,
+          savedChapterFixes: payload.savedChapterFixes,
+          savedChapterHeaderImages: payload.savedChapterHeaderImages,
+          savedBookSettings: payload.savedBookSettings,
+          chapterNotesLoaded: payload.notesLoaded,
+          chapterFixesLoaded: payload.fixesLoaded,
+          chapterHeaderImagesLoaded: payload.headersLoaded,
+          bookSettingsLoaded: payload.bookSettingsLoaded,
+          pendingDocuments: pendingDocuments,
+          timestamp: payload.capturedAt || Date.now()
+        };
+        [
+          { type: "notes", field: "chapterNotes", loaded: payload.notesLoaded },
+          { type: "fixes", field: "chapterFixes", loaded: payload.fixesLoaded },
+          { type: "headers", field: "chapterHeaderImages", loaded: payload.headersLoaded }
+        ].forEach(function (item) {
+          if (item.loaded) return;
+          writingPendingDocumentKeys_(prior.pendingDocuments, item.type, prior[item.field]).forEach(function (key) {
+            if (!Object.prototype.hasOwnProperty.call(backup[item.field] || {}, key) &&
+                Object.prototype.hasOwnProperty.call(prior[item.field] || {}, key)) {
+              backup[item.field][key] = prior[item.field][key];
+            }
+          });
+        });
+        if (!payload.workspaceLoaded && prior.workspaceLoaded) {
+          backup.workspaceLoaded = true;
+          backup.segments = prior.segments;
+          backup.scope = prior.scope;
+          if (prior.savedSnapshot) backup.savedSnapshot = prior.savedSnapshot;
+        }
+        if (!payload.outlineLoaded && prior.outlineLoaded) {
+          backup.outlineLoaded = true;
+          backup.outline = prior.outline;
+          backup.outlineSnapshot = prior.outlineSnapshot;
+        }
+        if (!payload.notesLoaded && prior.chapterNotesLoaded) {
+          backup.chapterNotes = prior.chapterNotes;
+          backup.savedChapterNotes = prior.savedChapterNotes;
+          backup.chapterNotesLoaded = true;
+        }
+        if (!payload.fixesLoaded && prior.chapterFixesLoaded) {
+          backup.chapterFixes = prior.chapterFixes;
+          backup.savedChapterFixes = prior.savedChapterFixes;
+          backup.chapterFixesLoaded = true;
+        }
+        if (!payload.headersLoaded && prior.chapterHeaderImagesLoaded) {
+          backup.chapterHeaderImages = prior.chapterHeaderImages;
+          backup.savedChapterHeaderImages = prior.savedChapterHeaderImages;
+          backup.chapterHeaderImagesLoaded = true;
+        }
+        if (!payload.bookSettingsLoaded && prior.bookSettingsLoaded) {
+          backup.bookSettings = prior.bookSettings;
+          backup.savedBookSettings = prior.savedBookSettings;
+          backup.bookSettingsLoaded = true;
+        }
+        [
+          { type: "notes", field: "chapterNotes", savedField: "savedChapterNotes" },
+          { type: "fixes", field: "chapterFixes", savedField: "savedChapterFixes" },
+          { type: "headers", field: "chapterHeaderImages", savedField: "savedChapterHeaderImages" }
+        ].forEach(function (item) {
+          var keys = writingPendingDocumentKeys_(payload.explicitForceDocuments, item.type, payload[item.field]);
+          keys.forEach(function (key) {
+            backup[item.field][key] = writingWorkspaceMapValue_(payload[item.field], key);
+            if (Object.prototype.hasOwnProperty.call(payload[item.savedField] || {}, key)) {
+              backup[item.savedField][key] = payload[item.savedField][key];
+            }
+          });
+        });
+        if (payload.explicitForceDocuments && payload.explicitForceDocuments.booksettings) {
+          backup.bookSettings = payload.bookSettings;
+          backup.savedBookSettings = payload.savedBookSettings;
+        }
+        localStorage.setItem("workspace_backup_" + payload.projectId, JSON.stringify(backup));
+        payload.localBackupStored = true;
+        return true;
+      } catch (e) {
+        payload.localBackupStored = false;
+        setStatus("Local Writing recovery copy could not be stored: " + (e && e.message ? e.message : e), "error");
+        return false;
+      }
+    }
+
+    function writingRecoveryNote_(payload) {
+      return payload && payload.localBackupStored === false
+        ? "Local recovery copy could not be stored."
+        : "Local recovery copy retained.";
     }
 
     function loadWorkspaceBackupFromLocalStorage(projectId) {
@@ -4824,6 +5526,39 @@
       try { localStorage.removeItem("workspace_backup_" + projectId); } catch (e) {}
     }
 
+    function clearWorkspaceBackupIfMatches_(payload) {
+      if (!payload || !payload.projectId) return false;
+      var existing = loadWorkspaceBackupFromLocalStorage(payload.projectId);
+      if (!existing) return false;
+      if (existing.snapshotId && payload.snapshotId && existing.snapshotId !== payload.snapshotId) return false;
+      var sameContent = JSON.stringify(existing.segments || []) === JSON.stringify(payload.segments || []) &&
+        JSON.stringify(existing.outline || {}) === JSON.stringify(payload.outline || {}) &&
+        JSON.stringify(existing.chapterNotes || {}) === JSON.stringify(payload.chapterNotes || {}) &&
+        JSON.stringify(existing.chapterFixes || {}) === JSON.stringify(payload.chapterFixes || {}) &&
+        JSON.stringify(existing.chapterHeaderImages || {}) === JSON.stringify(payload.chapterHeaderImages || {}) &&
+        JSON.stringify(existing.bookSettings || {}) === JSON.stringify(payload.bookSettings || {});
+      if (!sameContent) return false;
+      clearWorkspaceBackup(payload.projectId);
+      return true;
+    }
+
+    function writingWorkspaceHasUnsavedChanges_() {
+      var project = getSelectedProject();
+      if (!project || !Number(project.project_id || 0)) return false;
+      var ws = appState.writingWorkspace || {};
+      if (String(ws.loadedProjectId || "") !== String(project.project_id || "")) return false;
+      var segments = Array.isArray(ws.segments) ? ws.segments : [];
+      if (JSON.stringify(segments) !== String(ws.savedSnapshot || "")) return true;
+      if (appState._outlineLoadState && appState._outlineLoadState[String(project.project_id)] != null &&
+          String(appState._syntheticOutlineFor || "") !== String(project.project_id || "") &&
+          JSON.stringify(ws.outline || {}) !== String(ws.outlineSnapshot || "")) return true;
+      if (JSON.stringify(ws.chapterNotes || {}) !== JSON.stringify(ws.savedChapterNotes || {})) return true;
+      if (JSON.stringify(ws.chapterFixes || {}) !== JSON.stringify(ws.savedChapterFixes || {})) return true;
+      if (JSON.stringify(ws.chapterHeaderImages || {}) !== JSON.stringify(ws.savedChapterHeaderImages || {})) return true;
+      if (JSON.stringify(ws.bookSettings || {}) !== JSON.stringify(ws.savedBookSettings || {})) return true;
+      return false;
+    }
+
     function refreshWritingWorkspaceSaveState() {
       var project = getSelectedProject();
       if (!project) {
@@ -4834,10 +5569,7 @@
         updateWritingWorkspaceSaveState("saving", "Saving...");
         return;
       }
-      var segments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
-      var currentSnapshot = JSON.stringify(segments);
-      var isDirty = currentSnapshot !== String(appState.writingWorkspace.savedSnapshot || "");
-      if (isDirty) {
+      if (writingWorkspaceHasUnsavedChanges_()) {
         updateWritingWorkspaceSaveState("dirty", "Unsaved changes");
         return;
       }
@@ -4850,16 +5582,30 @@
 
     function scheduleWritingWorkspaceAutoSave() {
       var sm = typeof saveManager !== "undefined" ? saveManager : null;
+      var payload = captureWritingWorkspaceSavePayload({ autosave: true });
+      if (!payload || !payload.workspaceLoaded) return false;
+      backupWorkspaceToLocalStorage(payload);
       if (sm) {
-        if (sm.schedule("workspace", { autosave: true })) return;
+        var config = sm.getConfig();
+        if (!config.enabled || !config.areas.workspace || !config.areas.workspace.enabled) return false;
+        if (sm._registered && sm._registered.workspace) return sm.schedule("workspace", payload);
+        return false;
       }
       if (appState.writingWorkspace.saveTimer) {
         clearTimeout(appState.writingWorkspace.saveTimer);
       }
       appState.writingWorkspace.saveTimer = setTimeout(function () {
         appState.writingWorkspace.saveTimer = 0;
-        saveWritingWorkspaceDraft({ autosave: true });
+        saveWritingWorkspaceDraft(payload).catch(function () {});
       }, 1800);
+      return true;
+    }
+
+    function writingAutosaveEnabled_(areaName) {
+      var sm = typeof saveManager !== "undefined" ? saveManager : null;
+      if (!sm) return true;
+      var config = sm.getConfig();
+      return !!(config && config.enabled && config.areas && config.areas[areaName] && config.areas[areaName].enabled);
     }
 
     function refreshWritingWorkspaceStructureFromEditor() {
@@ -4883,93 +5629,347 @@
 
     function flushCurrentWorkspaceEdits(projectForSaves) {
       var project = projectForSaves || getSelectedProject();
-      var projectId = project ? String(project.project_id || "") : "";
       var scope = String(appState.writingWorkspace.scope || "");
       var segments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
       var target = segments.find(function (item) { return item.key === scope; }) || null;
       if (target && el.writingWorkspaceEditor) {
         target.text = String(el.writingWorkspaceEditor.innerHTML || "").replace(/\r\n/g, "\n").trim();
+        target.wordCount = countWritingWorkspaceWords(target.text);
       }
-      if (el.writingInspectorNoteText) saveWritingWorkspaceNote(projectId);
-      if (el.writingInspectorFixText) saveWritingWorkspaceFix(projectId);
+      var isSelected = !!(project && getSelectedProject() && String(project.project_id || "") === String(getSelectedProject().project_id || ""));
+      if (isSelected && el.writingInspectorNoteText) saveWritingWorkspaceNote(project.project_id).catch(function () {});
+      if (isSelected && el.writingInspectorFixText) saveWritingWorkspaceFix(project.project_id).catch(function () {});
+    }
+
+    var _writingWorkspaceSaveChains = Object.create(null);
+
+    function enqueueWritingWorkspaceSave_(projectId, operation) {
+      var key = String(projectId || "");
+      var previous = _writingWorkspaceSaveChains[key] || Promise.resolve();
+      var run = previous.catch(function () {}).then(operation);
+      _writingWorkspaceSaveChains[key] = run.catch(function () {});
+      return run;
+    }
+
+    function isWritingPayloadCurrent_(payload, fieldName) {
+      var latestByProject = appState._latestWritingWorkspaceSnapshots || {};
+      var latest = latestByProject[String(payload.projectId || "")];
+      if (!latest || Number(latest.sequence || 0) <= Number(payload.sequence || 0)) return true;
+      var valueForField = {
+        draft: "snapshot",
+        outline: "outlineSnapshot",
+        notes: "notesSnapshot",
+        fixes: "fixesSnapshot",
+        headers: "headersSnapshot",
+        booksettings: "bookSettingsSnapshot"
+      }[fieldName];
+      var payloadValue = {
+        draft: payload.snapshot,
+        outline: payload.outlineSnapshot,
+        notes: JSON.stringify(payload.chapterNotes || {}),
+        fixes: JSON.stringify(payload.chapterFixes || {}),
+        headers: JSON.stringify(payload.chapterHeaderImages || {}),
+        booksettings: JSON.stringify(payload.bookSettings || {})
+      }[fieldName];
+      return !valueForField || latest[valueForField] === payloadValue;
+    }
+
+    function getWritingWorkspaceChangedMapKeys_(current, saved, forced, includeDiff) {
+      var keys = [];
+      var seen = {};
+      Object.keys(current || {}).concat(Object.keys(saved || {})).forEach(function (key) {
+        if (seen[key]) return;
+        seen[key] = true;
+        if (includeDiff && writingWorkspaceMapValue_(current, key) !== writingWorkspaceMapValue_(saved, key)) keys.push(key);
+      });
+      if (forced === true) {
+        Object.keys(current || {}).forEach(function (key) { if (keys.indexOf(key) === -1) keys.push(key); });
+      } else if (Array.isArray(forced)) {
+        forced.forEach(function (key) {
+          var safeKey = String(key || "");
+          if (safeKey && keys.indexOf(safeKey) === -1) keys.push(safeKey);
+        });
+      }
+      return keys;
+    }
+
+    function writingWorkspaceHasUnforcedMapChanges_(current, saved, forced) {
+      var changed = getWritingWorkspaceChangedMapKeys_(current, saved, [], true);
+      var forcedKeys = forced === true ? Object.keys(current || {}) : (Array.isArray(forced) ? forced.map(String) : []);
+      return changed.some(function (key) { return forcedKeys.indexOf(key) === -1; });
+    }
+
+    function persistWritingWorkspaceMap_(payload, docType, current, saved, forced, includeDiff) {
+      var keys = getWritingWorkspaceChangedMapKeys_(current, saved, forced, includeDiff);
+      if (!keys.length) return Promise.resolve({ ok: true, savedKeys: [], skipped: true });
+      var requests = keys.map(function (key) {
+        return callAppsScriptJson("upsertSupabaseProjectSectionNoteFromClient", [
+          payload.projectId, docType, key, writingWorkspaceMapValue_(current, key)
+        ]).then(function () {
+          return { key: key, ok: true };
+        }, function (error) {
+          return { key: key, ok: false, error: error };
+        });
+      });
+      return Promise.all(requests).then(function (results) {
+        var savedKeys = results.filter(function (result) { return result.ok; }).map(function (result) { return result.key; });
+        var failed = results.filter(function (result) { return !result.ok; });
+        return {
+          ok: failed.length === 0,
+          savedKeys: savedKeys,
+          failedKeys: failed.map(function (result) { return result.key; }),
+          error: failed.length ? failed[0].error : null
+        };
+      });
+    }
+
+    function updateSavedWritingWorkspaceMap_(payload, stateKey, payloadMap, savedKeys) {
+      var selected = getSelectedProject();
+      if (!payload || !selected || String(selected.project_id || "") !== String(payload.projectId || "") ||
+          String(appState.writingWorkspace.loadedProjectId || "") !== String(payload.projectId || "") ||
+          Number(appState.writingWorkspace.projectEpoch || 0) !== Number(payload.projectEpoch || 0)) return;
+      var savedMapKey = "saved" + stateKey.charAt(0).toUpperCase() + stateKey.slice(1);
+      var savedMap = cloneWritingWorkspaceValue_(appState.writingWorkspace[savedMapKey], {});
+      (savedKeys || []).forEach(function (key) {
+        if (Object.prototype.hasOwnProperty.call(payloadMap || {}, key)) savedMap[key] = payloadMap[key];
+        else delete savedMap[key];
+      });
+      appState.writingWorkspace[savedMapKey] = savedMap;
+    }
+
+    function updateSavedWritingWorkspaceSegments_(payload) {
+      var selected = getSelectedProject();
+      if (!selected || String(selected.project_id || "") !== String(payload.projectId || "") ||
+          String(appState.writingWorkspace.loadedProjectId || "") !== String(payload.projectId || "") ||
+          Number(appState.writingWorkspace.projectEpoch || 0) !== Number(payload.projectEpoch || 0)) return;
+      appState.writingWorkspace.savedSnapshot = payload.snapshot;
+      appState.writingWorkspace.savedSegmentTexts = {};
+      payload.segments.forEach(function (segment) {
+        appState.writingWorkspace.savedSegmentTexts[String(segment.key || "")] = {
+          text: String(segment.text || "").trim(),
+          title: String(segment.title || "").trim()
+        };
+      });
+    }
+
+    function updateSavedWritingWorkspaceOutline_(payload) {
+      var selected = getSelectedProject();
+      if (!selected || String(selected.project_id || "") !== String(payload.projectId || "") ||
+          Number(appState.writingWorkspace.projectEpoch || 0) !== Number(payload.projectEpoch || 0)) return;
+      appState.writingWorkspace.outlineSnapshot = payload.outlineSnapshot;
+      if (JSON.stringify(appState.writingWorkspace.outline || {}) === payload.outlineSnapshot) snapshotOutlineChapterStates();
+    }
+
+    function makeWritingSaveStage_(name, request) {
+      return Promise.resolve().then(request).then(function (result) {
+        if (result && result.ok === false) return { name: name, ok: false, error: new Error(result.error || (name + " save failed.")) };
+        if (result && result.skipped) return Object.assign({ name: name }, result);
+        return Object.assign({ name: name, ok: true }, result && typeof result === "object" ? result : {});
+      }, function (error) {
+        return { name: name, ok: false, error: error };
+      });
+    }
+
+    function executeWritingWorkspaceSavePayload_(payload) {
+      var current = getSelectedProject();
+      var isActive = !!(current && String(current.project_id || "") === String(payload.projectId || "") &&
+        String(appState.writingWorkspace.loadedProjectId || "") === String(payload.projectId || "") &&
+        Number(appState.writingWorkspace.projectEpoch || 0) === Number(payload.projectEpoch || 0));
+      if (isActive) {
+        appState.writingWorkspace.isSaving = true;
+        setWritingWorkspaceMeta(current, payload.autosave ? "Autosaving..." : "Saving...");
+        refreshWritingWorkspaceSaveState();
+      }
+
+      var forceDocs = payload.forceDocuments || {};
+      var stages = [];
+      var mayAutoSaveDraft = !payload.autosave || writingAutosaveEnabled_("workspace");
+      var mayAutoSaveOutline = !payload.autosave || writingAutosaveEnabled_("planOutline");
+      var pendingAreas = [];
+      if (payload.preserveRecoveryCopy) pendingAreas.push("server verification");
+      if (payload.draftChanged && (payload.onlyDocuments || !payload.workspaceLoaded || !mayAutoSaveDraft)) pendingAreas.push("draft");
+      if (payload.outlineChanged && !payload.syntheticOutline && (payload.onlyDocuments || !payload.outlineLoaded || !mayAutoSaveOutline)) pendingAreas.push("outline");
+      if ((payload.onlyDocuments || !payload.notesLoaded)
+          ? writingWorkspaceHasUnforcedMapChanges_(payload.chapterNotes, payload.savedChapterNotes, forceDocs.notes)
+          : false) pendingAreas.push("notes");
+      if ((payload.onlyDocuments || !payload.fixesLoaded)
+          ? writingWorkspaceHasUnforcedMapChanges_(payload.chapterFixes, payload.savedChapterFixes, forceDocs.fixes)
+          : false) pendingAreas.push("fixes");
+      if ((payload.onlyDocuments || !payload.headersLoaded)
+          ? writingWorkspaceHasUnforcedMapChanges_(payload.chapterHeaderImages, payload.savedChapterHeaderImages, forceDocs.headers)
+          : false) pendingAreas.push("headers");
+      if (payload.onlyDocuments
+          ? (JSON.stringify(payload.bookSettings || {}) !== JSON.stringify(payload.savedBookSettings || {}) && !forceDocs.booksettings)
+          : (!payload.bookSettingsLoaded && JSON.stringify(payload.bookSettings || {}) !== JSON.stringify(payload.savedBookSettings || {}) && !forceDocs.booksettings)) pendingAreas.push("book settings");
+
+      if (!payload.onlyDocuments && mayAutoSaveDraft && payload.workspaceLoaded && (payload.draftChanged || payload.forceDraft) && isWritingPayloadCurrent_(payload, "draft")) {
+        stages.push(makeWritingSaveStage_("draft", function () {
+          return callAppsScriptJson("saveSupabaseProjectSectionDocumentJsonFromClient", [
+            payload.projectId,
+            "draft",
+            String(payload.projectTitle || "Project").trim() + " - Draft",
+            payload.snapshot,
+            payload.projectRow
+          ]);
+        }));
+      } else if (!payload.onlyDocuments && payload.draftChanged && !isWritingPayloadCurrent_(payload, "draft")) {
+        stages.push(Promise.resolve({ name: "draft", ok: true, skipped: true, reason: "superseded" }));
+      }
+
+      if (!payload.onlyDocuments && mayAutoSaveOutline && payload.outlineLoaded && !payload.syntheticOutline &&
+          (payload.outlineChanged || payload.forceOutline) && isWritingPayloadCurrent_(payload, "outline")) {
+        stages.push(makeWritingSaveStage_("outline", function () {
+          return executePlanOutlineSave(payload.projectId, payload.outlineSnapshot, payload);
+        }));
+      } else if (!payload.onlyDocuments && payload.outlineChanged && mayAutoSaveOutline && !isWritingPayloadCurrent_(payload, "outline")) {
+        stages.push(Promise.resolve({ name: "outline", ok: true, skipped: true, reason: "superseded" }));
+      }
+
+      var noteKeys = getWritingWorkspaceChangedMapKeys_(payload.chapterNotes, payload.savedChapterNotes, forceDocs.notes,
+        !payload.onlyDocuments && payload.notesLoaded);
+      if (noteKeys.length && isWritingPayloadCurrent_(payload, "notes")) {
+        stages.push(makeWritingSaveStage_("notes", function () {
+          return persistWritingWorkspaceMap_(payload, "notes", payload.chapterNotes, payload.savedChapterNotes, noteKeys, false);
+        }));
+      } else if (noteKeys.length) stages.push(Promise.resolve({ name: "notes", ok: true, skipped: true, reason: "superseded" }));
+
+      var fixKeys = getWritingWorkspaceChangedMapKeys_(payload.chapterFixes, payload.savedChapterFixes, forceDocs.fixes,
+        !payload.onlyDocuments && payload.fixesLoaded);
+      if (fixKeys.length && isWritingPayloadCurrent_(payload, "fixes")) {
+        stages.push(makeWritingSaveStage_("fixes", function () {
+          return persistWritingWorkspaceMap_(payload, "fixes", payload.chapterFixes, payload.savedChapterFixes, fixKeys, false);
+        }));
+      } else if (fixKeys.length) stages.push(Promise.resolve({ name: "fixes", ok: true, skipped: true, reason: "superseded" }));
+
+      var headerKeys = getWritingWorkspaceChangedMapKeys_(payload.chapterHeaderImages, payload.savedChapterHeaderImages, forceDocs.headers,
+        !payload.onlyDocuments && payload.headersLoaded);
+      if (headerKeys.length && isWritingPayloadCurrent_(payload, "headers")) {
+        stages.push(makeWritingSaveStage_("headers", function () {
+          return persistWritingWorkspaceMap_(payload, "headers", payload.chapterHeaderImages, payload.savedChapterHeaderImages, headerKeys, false);
+        }));
+      } else if (headerKeys.length) stages.push(Promise.resolve({ name: "headers", ok: true, skipped: true, reason: "superseded" }));
+
+      var bookSettingsChanged = !payload.onlyDocuments && JSON.stringify(payload.bookSettings || {}) !== JSON.stringify(payload.savedBookSettings || {});
+      if ((bookSettingsChanged && payload.bookSettingsLoaded || forceDocs.booksettings) && isWritingPayloadCurrent_(payload, "booksettings")) {
+        stages.push(makeWritingSaveStage_("booksettings", function () {
+          return callAppsScriptJson("upsertSupabaseProjectSectionNoteFromClient", [
+            payload.projectId, "booksettings", "settings", JSON.stringify(payload.bookSettings || {})
+          ]).then(function () { return { ok: true, savedKeys: ["settings"] }; });
+        }));
+      } else if (bookSettingsChanged && !isWritingPayloadCurrent_(payload, "booksettings")) {
+        stages.push(Promise.resolve({ name: "booksettings", ok: true, skipped: true, reason: "superseded" }));
+      }
+
+      if (!stages.length) {
+        if (isActive) {
+          appState.writingWorkspace.isSaving = false;
+          if (pendingAreas.length) {
+            setWritingWorkspaceMeta(current, "Some changes are still unsaved");
+            setStatus("Writing changes remain unsaved (" + Array.from(new Set(pendingAreas)).join(", ") + "). " + writingRecoveryNote_(payload), "warn");
+          }
+          refreshWritingWorkspaceSaveState();
+        }
+        if (!pendingAreas.length) clearWorkspaceBackupIfMatches_(payload);
+        return Promise.resolve({ ok: true, unchanged: !pendingAreas.length, pending: pendingAreas.length > 0, pendingAreas: pendingAreas });
+      }
+
+      return Promise.all(stages).then(function (outcomes) {
+        var byName = {};
+        outcomes.forEach(function (outcome) { byName[outcome.name] = outcome; });
+        if (byName.draft && byName.draft.ok && !byName.draft.skipped) updateSavedWritingWorkspaceSegments_(payload);
+        if (byName.outline && byName.outline.ok && !byName.outline.skipped) updateSavedWritingWorkspaceOutline_(payload);
+        if (byName.notes && byName.notes.savedKeys) updateSavedWritingWorkspaceMap_(payload, "chapterNotes", payload.chapterNotes, byName.notes.savedKeys);
+        if (byName.fixes && byName.fixes.savedKeys) updateSavedWritingWorkspaceMap_(payload, "chapterFixes", payload.chapterFixes, byName.fixes.savedKeys);
+        if (byName.headers && byName.headers.savedKeys) updateSavedWritingWorkspaceMap_(payload, "chapterHeaderImages", payload.chapterHeaderImages, byName.headers.savedKeys);
+        if (byName.booksettings && byName.booksettings.ok) {
+          var selected = getSelectedProject();
+          if (selected && String(selected.project_id || "") === String(payload.projectId || "") &&
+              Number(appState.writingWorkspace.projectEpoch || 0) === Number(payload.projectEpoch || 0)) {
+            appState.writingWorkspace.savedBookSettings = cloneWritingWorkspaceValue_(payload.bookSettings, {});
+          }
+        }
+
+        var failures = outcomes.filter(function (outcome) { return !outcome.ok; });
+        var wrote = outcomes.some(function (outcome) { return outcome.ok && !outcome.skipped; });
+        var superseded = outcomes.some(function (outcome) { return outcome.skipped && outcome.reason === "superseded"; });
+        var latestProject = getSelectedProject();
+        var stillActive = !!(latestProject && String(latestProject.project_id || "") === String(payload.projectId || "") &&
+          String(appState.writingWorkspace.loadedProjectId || "") === String(payload.projectId || "") &&
+          Number(appState.writingWorkspace.projectEpoch || 0) === Number(payload.projectEpoch || 0));
+        if (stillActive) {
+          appState.writingWorkspace.isSaving = false;
+          if (wrote) {
+            appState.writingWorkspace.lastSavedAt = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+            cacheWritingWorkspaceDraft(latestProject);
+            renderWritingWorkspaceScopeOptions();
+            renderWritingWorkspaceInspector(latestProject);
+            renderWritingChapterList(latestProject);
+            renderPlanOutline();
+          }
+          setWritingWorkspaceMeta(latestProject, failures.length || pendingAreas.length ? "Some changes are still unsaved" :
+            (appState.writingWorkspace.lastSavedAt ? "Saved " + appState.writingWorkspace.lastSavedAt : ""));
+          refreshWritingWorkspaceSaveState();
+        }
+
+        if (!failures.length && !superseded && !pendingAreas.length) {
+          clearWorkspaceBackupIfMatches_(payload);
+          if (wrote) {
+            var target = payload.segments.find(function (segment) { return String(segment.key || "") === String(payload.scope || ""); }) || null;
+            touchProjectRecency(payload.projectRow, "writing", "Edited " + (target ? writingSegmentActivityLabel_(target) : "Manuscript"), {
+              kind: target ? "chapter" : "writing",
+              key: String(target && target.key || "")
+            });
+            setStatus((payload.autosave ? "Writing autosaved" : "Writing saved") +
+              (payload.projectTitle ? ": " + payload.projectTitle : "") + ".", "ok");
+          }
+          return { ok: true, outcomes: outcomes, unchanged: !wrote };
+        }
+
+        var names = failures.map(function (failure) { return failure.name; });
+        if (failures.length) {
+          var details = failures.map(function (failure) {
+            var reason = failure.error && failure.error.message ? failure.error.message : failure.error;
+            if (failure.failedKeys && failure.failedKeys.length) reason = "failed for " + failure.failedKeys.join(", ");
+            return failure.name + (reason ? " (" + reason + ")" : "");
+          }).join("; ");
+          var recoveryNote = writingRecoveryNote_(payload);
+          var error = new Error("Writing save incomplete. " + (wrote ? "Some changes were saved; " : "") + details + ". " + recoveryNote);
+          error.outcomes = outcomes;
+          setStatus(error.message, "error");
+          throw error;
+        }
+        if (superseded) {
+          setStatus("A newer Writing edit is waiting to save. " + writingRecoveryNote_(payload), "warn");
+          return { ok: true, superseded: true, outcomes: outcomes };
+        }
+        if (pendingAreas.length) {
+          var pendingLabel = Array.from(new Set(pendingAreas)).join(", ");
+          setStatus("Saved available Writing changes; " + pendingLabel + " still unsaved. " + writingRecoveryNote_(payload), "warn");
+          return { ok: true, pending: true, pendingAreas: pendingAreas, outcomes: outcomes };
+        }
+        return { ok: true, outcomes: outcomes };
+      }).catch(function (error) {
+        var active = getSelectedProject();
+        if (active && String(active.project_id || "") === String(payload.projectId || "") &&
+            Number(appState.writingWorkspace.projectEpoch || 0) === Number(payload.projectEpoch || 0)) {
+          appState.writingWorkspace.isSaving = false;
+          setWritingWorkspaceMeta(active, "Save failed");
+          refreshWritingWorkspaceSaveState();
+        }
+        throw error;
+      });
     }
 
     function saveWritingWorkspaceDraft(options) {
-      var settings = options && typeof options === "object" ? options : {};
-      var project = getSelectedProject();
-      if (!project || !Number(project.project_id || 0)) return Promise.resolve(null);
-      var saveProjectId = String(project.project_id || "");
-      var stillCurrent = function () {
-        var current = getSelectedProject();
-        return current && String(current.project_id || "") === saveProjectId;
-      };
-      if (!stillCurrent()) return Promise.resolve(null);
-      var scope = String(appState.writingWorkspace.scope || "");
-      var segments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
-      var target = segments.find(function (item) { return item.key === scope; }) || null;
-      if (target) {
-        target.text = String(getWritingWorkspaceEditorHtml() || "").trim();
-      }
-      var snapshot = JSON.stringify(segments);
-      if (snapshot === String(appState.writingWorkspace.savedSnapshot || "")) {
-        if (!settings.autosave) setWritingWorkspaceMeta(project, appState.writingWorkspace.lastSavedAt ? ("Saved " + appState.writingWorkspace.lastSavedAt) : "Saved");
-        refreshWritingWorkspaceSaveState();
-        return Promise.resolve(null);
-      }
-      appState.writingWorkspace.isSaving = true;
-      setWritingWorkspaceMeta(project, settings.autosave ? "Autosaving..." : "Saving...");
-      refreshWritingWorkspaceSaveState();
-      backupWorkspaceToLocalStorage();
-      var savedSnapshotCapture = snapshot;
-      var savedSegmentsCapture = JSON.parse(snapshot);
-      var draftPromise = callAppsScriptJson("saveSupabaseProjectSectionDocumentJsonFromClient", [
-        project.project_id,
-        "draft",
-        String(project.title || "Project").trim() + " - Draft",
-        savedSnapshotCapture,
-        Number(project.rowNumber || 0)
-      ]);
-      var outlinePromise = typeof savePlanOutline === "function" ? savePlanOutline() : Promise.resolve(null);
-      return Promise.all([draftPromise, outlinePromise]).then(function () {
-        if (!stillCurrent()) {
-          appState.writingWorkspace.isSaving = false;
-          return null;
-        }
-        appState.writingWorkspace.isSaving = false;
-        touchProjectRecency(Number(project.rowNumber || 0), "writing", "Edited " + writingSegmentActivityLabel_(target), { kind: "chapter", key: String(target && target.key || "") });
-        appState.writingWorkspace.draftText = savedSegmentsCapture.map(function (s) { return String(s.text || "").trim(); }).join("\n\n");
-        appState.writingWorkspace.lastSavedAt = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-        appState.writingWorkspace.segments = buildWritingWorkspaceSegmentsFromSections(savedSegmentsCapture, project);
-        appState.writingWorkspace.savedSnapshot = JSON.stringify(appState.writingWorkspace.segments);
-        appState.writingWorkspace.savedSegmentTexts = {};
-        appState.writingWorkspace.segments.forEach(function (seg) {
-          appState.writingWorkspace.savedSegmentTexts[String(seg.key || "")] = {
-            text: String(seg.text || "").trim(),
-            title: String(seg.title || "").trim()
-          };
-        });
-          cacheWritingWorkspaceDraft(project);
-          clearWorkspaceBackup(Number(project.project_id || 0));
-          renderWritingWorkspaceScopeOptions();
-        renderWritingWorkspaceInspector(project);
-        renderWritingChapterList(project);
-        renderPlanOutline();
-        setWritingWorkspaceMeta(project, "Saved " + appState.writingWorkspace.lastSavedAt);
-        refreshWritingWorkspaceSaveState();
-        var wsTitle = String(project && project.title || "").trim();
-        setStatus((settings.autosave ? "Workspace autosaved" : "Workspace saved") + (wsTitle ? ": " + wsTitle : "") + ".", "ok");
-        return true;
-      }).catch(function (error) {
-        if (!stillCurrent()) {
-          appState.writingWorkspace.isSaving = false;
-          return null;
-        }
-        appState.writingWorkspace.isSaving = false;
-        setWritingWorkspaceMeta(project, "Save failed");
-        refreshWritingWorkspaceSaveState();
-        var wsErrTitle = String(project && project.title || "").trim();
-        setStatus("Workspace save failed" + (wsErrTitle ? " (" + wsErrTitle + ")" : "") + ": " + (error && error.message ? error.message : error), "error");
-        return null;
+      var payload = options && options._writingWorkspaceSnapshot
+        ? options
+        : captureWritingWorkspaceSavePayload(options);
+      if (!payload || !Number(payload.projectId)) return Promise.resolve({ ok: false, skipped: true });
+      var hasForcedDocuments = Object.keys(payload.forceDocuments || {}).length > 0;
+      if (!payload.workspaceLoaded && !payload.outlineLoaded && !hasForcedDocuments) return Promise.resolve({ ok: true, skipped: true });
+      backupWorkspaceToLocalStorage(payload);
+      return enqueueWritingWorkspaceSave_(payload.projectId, function () {
+        return executeWritingWorkspaceSavePayload_(payload);
       });
     }
 
@@ -5014,17 +6014,24 @@
         if (!appState._outlineLoadState) appState._outlineLoadState = {};
         appState._outlineLoadState[currentProjectId] = "loaded";
       }
+      var payload = captureWritingWorkspaceSavePayload({ autosave: true });
+      if (!payload || !payload.outlineLoaded) return false;
+      backupWorkspaceToLocalStorage(payload);
       var sm = typeof saveManager !== "undefined" ? saveManager : null;
       if (sm) {
-        if (sm.schedule("planOutline", {})) return;
+        var config = sm.getConfig();
+        if (!config.enabled || !config.areas.planOutline || !config.areas.planOutline.enabled) return false;
+        if (sm._registered && sm._registered.planOutline) return sm.schedule("planOutline", payload);
+        return false;
       }
       if (appState.writingWorkspace.outlineSaveTimer) {
         clearTimeout(appState.writingWorkspace.outlineSaveTimer);
       }
       appState.writingWorkspace.outlineSaveTimer = setTimeout(function () {
         appState.writingWorkspace.outlineSaveTimer = 0;
-        savePlanOutline();
+        savePlanOutline(payload);
       }, 3000);
+      return true;
     }
 
     function snapshotOutlineChapterStates() {
@@ -5038,56 +6045,55 @@
       appState.writingWorkspace.savedOutlineChapterStates = states;
     }
 
-    var _outlineSaveChain = Promise.resolve();
-
-    function savePlanOutline() {
-      var project = getSelectedProject();
-      if (!project || !Number(project.project_id || 0)) return Promise.resolve(null);
-      var saveProjectId = String(project.project_id || "");
-      if (appState._syntheticOutlineFor === saveProjectId) {
-        appState.writingWorkspace.outlineSnapshot = JSON.stringify(appState.writingWorkspace.outline || {});
-        snapshotOutlineChapterStates();
-        if (typeof updateAllPlanChapterDots === "function") updateAllPlanChapterDots();
-        if (typeof refreshWritingWorkspaceSaveState === "function") refreshWritingWorkspaceSaveState();
-        return Promise.resolve(null);
+    function savePlanOutline(options) {
+      var payload = options && options._writingWorkspaceSnapshot
+        ? options
+        : captureWritingWorkspaceSavePayload({ autosave: true });
+      if (!payload || !Number(payload.projectId) || !payload.outlineLoaded) return Promise.resolve({ ok: true, skipped: true });
+      if (payload.autosave && !writingAutosaveEnabled_("planOutline")) {
+        backupWorkspaceToLocalStorage(payload);
+        return Promise.resolve({ ok: true, skipped: true, disabled: true });
       }
-      var snapshot = JSON.stringify(appState.writingWorkspace.outline || {});
-      if (snapshot === String(appState.writingWorkspace.outlineSnapshot || "")) {
-        return Promise.resolve(null);
+      if (payload.syntheticOutline || !payload.outlineChanged && !payload.forceOutline) {
+        return Promise.resolve({ ok: true, unchanged: true });
       }
-      var run = _outlineSaveChain.then(function () {
-        return executePlanOutlineSave(saveProjectId, snapshot);
+      backupWorkspaceToLocalStorage(payload);
+      return enqueueWritingWorkspaceSave_(payload.projectId, function () {
+        if (!isWritingPayloadCurrent_(payload, "outline")) return { ok: true, skipped: true, reason: "superseded" };
+        return executePlanOutlineSave(payload.projectId, payload.outlineSnapshot, payload).then(function (result) {
+          updateSavedWritingWorkspaceOutline_(payload);
+          var selected = getSelectedProject();
+          if (selected && String(selected.project_id || "") === String(payload.projectId || "") &&
+              Number(appState.writingWorkspace.projectEpoch || 0) === Number(payload.projectEpoch || 0)) {
+            appState.writingWorkspace.lastSavedAt = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+            if (typeof updateAllPlanChapterDots === "function") updateAllPlanChapterDots();
+            if (typeof refreshWritingWorkspaceSaveState === "function") refreshWritingWorkspaceSaveState();
+            if (typeof updateSidebarSaveBadge === "function") updateSidebarSaveBadge();
+            setStatus("Plan outline saved" + (payload.projectTitle ? ": " + payload.projectTitle : "") + ".", "ok");
+          }
+          return result || { ok: true };
+        });
+      }).catch(function (error) {
+        backupWorkspaceToLocalStorage(payload);
+        setStatus("Outline save failed" + (payload.projectTitle ? " (" + payload.projectTitle + ")" : "") + ": " +
+          (error && error.message ? error.message : error) + ". " + writingRecoveryNote_(payload), "error");
+        return { ok: false, error: error };
       });
-      _outlineSaveChain = run.catch(function () {});
-      return run;
     }
 
-    function executePlanOutlineSave(saveProjectId, snapshot) {
-      var stillCurrent = function () {
-        var current = getSelectedProject();
-        return current && String(current.project_id || "") === saveProjectId;
-      };
-      return callAppsScriptJson("saveSupabaseProjectOutlineJsonFromClient", [
-        saveProjectId,
-        snapshot
-      ]).then(function () {
-        if (!stillCurrent()) return null;
-        appState.writingWorkspace.outlineSnapshot = snapshot;
-        snapshotOutlineChapterStates();
-        if (typeof updateAllPlanChapterDots === "function") updateAllPlanChapterDots();
-        appState.writingWorkspace.lastSavedAt = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-        if (typeof refreshWritingWorkspaceSaveState === "function") refreshWritingWorkspaceSaveState();
-        if (typeof updateSidebarSaveBadge === "function") updateSidebarSaveBadge();
-        var project = getSelectedProject();
-        touchProjectRecency(Number(project && project.rowNumber || 0), "planning", "Edited Plan Outline", { kind: "plan" });
-        var ot = String(project && project.title || "").trim();
-        setStatus("Plan outline saved" + (ot ? ": " + ot : "") + ".", "ok");
-        return true;
-      }).catch(function (error) {
-        if (!stillCurrent()) return null;
-        backupWorkspaceToLocalStorage();
-        setStatus("Outline save failed: " + (error && error.message ? error.message : error), "error");
-        return null;
+    function executePlanOutlineSave(saveProjectId, snapshot, payload) {
+      return callAppsScriptJson("saveSupabaseProjectOutlineJsonFromClient", [saveProjectId, snapshot]).then(function (result) {
+        if (result && result.ok === false) throw new Error(result.error || "Plan outline save failed.");
+        var selected = getSelectedProject();
+        if (selected && String(selected.project_id || "") === String(saveProjectId || "") &&
+            (!payload || Number(appState.writingWorkspace.projectEpoch || 0) === Number(payload.projectEpoch || 0))) {
+          appState.writingWorkspace.outlineSnapshot = snapshot;
+          if (JSON.stringify(appState.writingWorkspace.outline || {}) === snapshot) snapshotOutlineChapterStates();
+          if (typeof refreshWritingWorkspaceSaveState === "function") refreshWritingWorkspaceSaveState();
+          if (typeof updateSidebarSaveBadge === "function") updateSidebarSaveBadge();
+        }
+        if (payload && payload.projectRow) touchProjectRecency(Number(payload.projectRow), "planning", "Edited Plan Outline", { kind: "plan" });
+        return { ok: true };
       });
     }
 
@@ -5180,9 +6186,13 @@
       var project = getSelectedProject();
       var projectId = project ? String(project.project_id || "") : "";
       if (!projectId || !Number(projectId)) return;
-      callAppsScriptJson("upsertSupabaseProjectSectionNoteFromClient", [
-        projectId, "headers", key, String(url || "")
-      ]).catch(function (err) { console.warn("Failed to save header image:", err); });
+      var safeKey = String(key || "");
+      if (!safeKey) return;
+      refreshWritingWorkspaceSaveState();
+      return saveWritingWorkspaceDraft({ autosave: false, onlyDocuments: true, forceDocuments: { headers: [safeKey] } }).catch(function (error) {
+        setStatus("Chapter header image save failed: " + (error && error.message ? error.message : error), "error");
+        return { ok: false, error: error };
+      });
     }
 
     // A lone image at the top of the editor = the chapter's header illustration.
@@ -7742,6 +8752,13 @@ var notes = result.notes || [];
         .listIdeaNotes(JSON.stringify(filters));
     }
 
+    function atlasExitFocusMode_() {
+      if (!document.body || !document.body.classList.contains("atlas-focus-mode")) return;
+      document.body.classList.remove("atlas-focus-mode");
+      if (el.atlasWorkspaceFocusButton) el.atlasWorkspaceFocusButton.textContent = "Focus";
+      if (typeof atlasOnFocusModeChanged === "function") atlasOnFocusModeChanged(false);
+    }
+
     function switchHubTab(tabName) {
       var safeTab = String(tabName || "studio").trim().toLowerCase();
       if (["home", "studio", "inbox", "publishing", "marketing", "resources"].indexOf(safeTab) === -1) safeTab = "studio";
@@ -7749,6 +8766,7 @@ var notes = result.notes || [];
       // can hard-hide studio-only panels over HOME / INBOX even if a stray
       // switchMainTab() un-hides them. Must run BEFORE the early return.
       document.body.dataset.hubTab = safeTab;
+      if (safeTab !== "studio") atlasExitFocusMode_();
       if (activeHubTab === safeTab) return;
       activeHubTab = safeTab;
 
@@ -13203,6 +14221,8 @@ var notes = result.notes || [];
     <?!= include('scripts/sce-connections'); ?>
     <?!= include('scripts/sce-inspector'); ?>
     <?!= include('scripts/atlas-core'); ?>
+    <?!= include('scripts/wonderdraft-import'); ?>
+    <?!= include('scripts/atlas-terrain'); ?>
     <?!= include('scripts/atlas-engine'); ?>
     <?!= include('scripts/atlas-assets'); ?>
     <?!= include('scripts/atlas-render'); ?>
@@ -13210,6 +14230,7 @@ var notes = result.notes || [];
     <?!= include('scripts/atlas-history'); ?>
     <?!= include('scripts/atlas-editor'); ?>
     <?!= include('scripts/atlas-workspace'); ?>
+    <?!= include('scripts/atlas-wonderdraft'); ?>
 
     <?!= include('scripts/resources-editor'); ?>
 
@@ -13218,8 +14239,7 @@ var notes = result.notes || [];
         .loadConfig()
         .register("workspace", {
           saveFn: function (opts) {
-            opts = opts || {};
-            return saveWritingWorkspaceDraft({ autosave: opts.autosave !== false });
+            return saveWritingWorkspaceDraft(opts || {});
           }
         })
         .register("projectDetails", {
@@ -13229,7 +14249,12 @@ var notes = result.notes || [];
           }
         })
         .register("planOutline", {
-          saveFn: function () { return savePlanOutline(); }
+          saveFn: function (payload) {
+            return savePlanOutline(payload).then(function (result) {
+              if (result && result.ok === false) throw result.error || new Error("Plan outline save failed.");
+              return result;
+            });
+          }
         })
         .register("resources", {
           saveFn: function () {

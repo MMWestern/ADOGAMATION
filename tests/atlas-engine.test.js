@@ -129,6 +129,8 @@ function makeEnv() {
     handled === true && map._animateToZoom === 2 &&
     map._animatingZoom === true && env.state.moves[env.state.moves.length - 1] === 2,
     "handled=" + handled + " target=" + map._animateToZoom);
+  log("retargets retain the zoom where the running transform began",
+    map._atlasZoomStartZoom === 0 && map._zoom === 2);
   log("a retarget keeps the running transition (does not restart the class/timer dance)",
     !env.state.classes.some(function (c) { return c[0] === "add"; }));
 }
@@ -156,8 +158,10 @@ function makeEnv() {
   env.api.atlasEnableLiveInteraction_(map);
 
   map._animateZoom({ lat: 1 }, 1, true);
+  const animationStartZoom = map._atlasZoomStartZoom;
   const firstId = Array.from(env.state.timers.keys())[0];
   map._animateZoom({ lat: 1 }, 2, false);
+  const retainedStartZoom = map._atlasZoomStartZoom;
   const secondId = Array.from(env.state.timers.keys())[0];
   map._animateZoom({ lat: 1 }, 3, false);
   log("the transition-end timer restarts on every retarget (no early-commit snap)",
@@ -166,7 +170,8 @@ function makeEnv() {
     env.state.cleared.indexOf(secondId) !== -1,
     "cleared=" + JSON.stringify(env.state.cleared) + " live=" + env.state.timers.size);
   log("every retarget re-aims the animate-to target the commit will land on",
-    map._animateToZoom === 3 && map._zoom === 3 && env.state.moves.length === 3);
+    map._animateToZoom === 3 && map._zoom === 3 && env.state.moves.length === 3 &&
+    animationStartZoom === 0 && retainedStartZoom === animationStartZoom);
   log("the retarget timer matches the gentler CSS zoom duration",
     env.api.atlasZoomAnimationMs === 350 &&
     Array.from(env.state.timers.values())[0].ms === env.api.atlasZoomAnimationMs);
@@ -210,7 +215,7 @@ log("transformed map layers are compositor-promoted (paint every frame while int
 log("wheel and button zoom use finer steps at a gentler speed",
   /zoomSnap: opts\.zoomSnap != null \? opts\.zoomSnap : 0\.125/.test(engineSrc) &&
   /zoomDelta: opts\.zoomDelta != null \? opts\.zoomDelta : 0\.25/.test(engineSrc) &&
-  /wheelPxPerZoomLevel: opts\.wheelPxPerZoomLevel \|\| 120/.test(engineSrc) &&
+  /wheelPxPerZoomLevel: opts\.wheelPxPerZoomLevel \|\| 480/.test(engineSrc) &&
   /wheelDebounceTime: opts\.wheelDebounceTime != null \? opts\.wheelDebounceTime : 50/.test(engineSrc) &&
   /var ATLAS_ZOOM_ANIMATION_MS = 350/.test(engineSrc));
 
@@ -239,6 +244,37 @@ log("the live-interaction shim wraps the vendored Leaflet 1.9.4 internals explic
 // 8. Every map the engine creates gets the shim (no map left frozen).
 log("atlasCreateMap installs live interaction on every map it creates",
   /function atlasCreateMap[\s\S]*?atlasEnableLiveInteraction_\(map\);[\s\S]*?return map;/.test(engineSrc));
+
+const boundsMinSource = engineSrc.match(/function atlasUpdateBoundsMinZoom_\(map\) \{[\s\S]*?\n    \}/);
+let updateBoundsMinZoom = null;
+try {
+  updateBoundsMinZoom = new Function("L", boundsMinSource[0] + "\nreturn atlasUpdateBoundsMinZoom_;")({
+    point: function (x, y) { return { x: x, y: y }; }
+  });
+} catch (e) {}
+{
+  const map = {
+    atlasMinZoomToBounds: true,
+    atlasBounds: {},
+    atlasFitBoundsPadding: [0, 0],
+    atlasConfiguredMinZoom: -16,
+    options: { minZoom: -0.5 },
+    size: { x: 1800, y: 1200 },
+    getSize: function () { return this.size; },
+    getBoundsZoom: function (_bounds, _inside, padding) {
+      this.lastFitMin = this.options.minZoom;
+      this.lastPadding = padding;
+      return this.size.x > 1000 ? -0.5 : -1.25;
+    },
+    setMinZoom: function (zoom) { this.options.minZoom = zoom; }
+  };
+  const wideUpdated = updateBoundsMinZoom && updateBoundsMinZoom(map);
+  map.size = { x: 800, y: 600 };
+  const narrowUpdated = updateBoundsMinZoom && updateBoundsMinZoom(map);
+  log("Wonderdraft minimum zoom follows the viewport and removes outside-map margins",
+    !!wideUpdated && !!narrowUpdated && map.lastFitMin === -16 &&
+    map.lastPadding.x === 0 && map.lastPadding.y === 0 && map.options.minZoom === -1.25);
+}
 
 // ---- drawn extent: revealed content must already exist ----
 // Leaflet's SVG canvas covers the view + padding and CLIPS everything

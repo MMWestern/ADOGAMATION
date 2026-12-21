@@ -146,14 +146,25 @@
           if (!row) throw new Error('Image asset not found.');
           var bucket = 'project-images';
           var prefixes = [String(row.storage_path || '').trim(), String(row.thumbnail_path || '').trim()].filter(Boolean);
-          var delStorage = prefixes.length
-            ? sbClient.storage.from(bucket).remove(prefixes).then(function (sr) { if (sr.error) throw sr.error; return null; })
-            : Promise.resolve(null);
-          var delRow = sbClient.from('image_assets').delete().eq('id', safeFileId).then(function () { return null; });
-          var clearProjects = sbClient.from('projects').update({ project_image_url: '' }).eq('project_image_url', safeImageUrl).then(function () { return null; });
-          var clearSeries = sbClient.from('series').update({ series_image_url: '' }).eq('series_image_url', safeImageUrl).then(function () { return null; });
-          return Promise.all([delStorage, delRow, clearProjects, clearSeries]).then(function () {
-            return JSON.stringify({ ok: true, backend: 'supabase', updatedRows: 0 });
+          return _assertWritingImageAssetUnused_(row, safeImageUrl).then(function () {
+            var delStorage = prefixes.length
+              ? sbClient.storage.from(bucket).remove(prefixes).then(function (sr) { if (sr.error) throw sr.error; return null; })
+              : Promise.resolve(null);
+            var delRow = sbClient.from('image_assets').delete().eq('id', safeFileId).then(function (dr) {
+              if (dr.error) throw dr.error;
+              return null;
+            });
+            var clearProjects = sbClient.from('projects').update({ project_image_url: '' }).eq('project_image_url', safeImageUrl).then(function (pr) {
+              if (pr.error) throw pr.error;
+              return null;
+            });
+            var clearSeries = sbClient.from('series').update({ series_image_url: '' }).eq('series_image_url', safeImageUrl).then(function (sr) {
+              if (sr.error) throw sr.error;
+              return null;
+            });
+            return Promise.all([delStorage, delRow, clearProjects, clearSeries]).then(function () {
+              return JSON.stringify({ ok: true, backend: 'supabase', updatedRows: 0 });
+            });
           });
         });
       } catch (e) {
@@ -207,8 +218,69 @@
           var baseUrl = 'https://bmssizjfkowberhhpyff.supabase.co/storage/v1/object/public/' + bucket + '/';
           var croppedUrl = safePath ? baseUrl + safePath : '';
           return JSON.stringify({ ok: true, cropData: cropData, croppedUrl: croppedUrl });
-        });
+      });
     });
+
+    function _normalizeWritingImageReference_(value) {
+      var text = String(value || '').replace(/&amp;/gi, '&').replace(/&#0*38;/gi, '&').trim();
+      if (!text) return '';
+      var driveFile = text.match(/drive\.google\.com\/file\/d\/([^/?]+)/i);
+      var driveId = text.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+      if (driveFile || driveId) return 'https://drive.google.com/image/' + (driveFile ? driveFile[1] : driveId[1]);
+      try {
+        var parsed = new URL(text);
+        return parsed.origin + parsed.pathname;
+      } catch (e) {
+        return text.split(/[?#]/)[0];
+      }
+    }
+
+    function _writingSectionReferencesImage_(content, storagePaths, imageUrl) {
+      var text = String(content || '').replace(/&amp;/gi, '&').replace(/&#0*38;/gi, '&');
+      var candidates = (storagePaths || []).map(function (path) { return String(path || '').trim(); }).filter(Boolean);
+      var decoded = text;
+      try { decoded = decodeURIComponent(text); } catch (e) {}
+      if (candidates.some(function (path) {
+        var encoded = path;
+        try { encoded = encodeURI(path); } catch (e) {}
+        return text.indexOf(path) !== -1 || decoded.indexOf(path) !== -1 || text.indexOf(encoded) !== -1;
+      })) return true;
+
+      var target = _normalizeWritingImageReference_(imageUrl);
+      if (!target) return false;
+      var srcPattern = /\bsrc\s*=\s*["']([^"']+)["']/gi;
+      var match;
+      while ((match = srcPattern.exec(text))) {
+        if (_normalizeWritingImageReference_(match[1]) === target) return true;
+      }
+      return _normalizeWritingImageReference_(text) === target;
+    }
+
+    function _assertWritingImageAssetUnused_(asset, imageUrl) {
+      var paths = [asset && asset.storage_path, asset && asset.thumbnail_path].filter(Boolean);
+      return sbClient.from('document_sections')
+        .select('doc_type,section_key,markdown_content')
+        .in('doc_type', ['draft', 'headers'])
+        .limit(5000)
+        .then(function (res) {
+          if (res.error) throw res.error;
+          var rows = res.data || [];
+          var reference = null;
+          rows.some(function (row) {
+            if (!_writingSectionReferencesImage_(row.markdown_content, paths, imageUrl)) return false;
+            reference = row;
+            return true;
+          });
+          if (reference) {
+            var label = String(reference.section_key || 'a Writing section');
+            throw new Error('Image is still referenced by Writing (' + label + '). Remove it from the manuscript/header and save before deleting the image.');
+          }
+          if (rows.length >= 5000) {
+            throw new Error('Could not verify all Writing references safely. The image was not deleted; try again after reviewing your manuscript references.');
+          }
+          return true;
+        });
+    }
 
     // --- Resources ---
     _sbDefine('listGeneralResourcesFromClient', function () {

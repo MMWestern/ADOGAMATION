@@ -256,13 +256,17 @@
     _sbDefine('saveSupabaseProjectSectionDocumentJsonFromClient', function (projectId, docType, title, sectionsJson, recencyProjectId) {
       var sections = JSON.parse(sectionsJson);
       var upsertRows = sections.map(function (s) {
+        var body = String(s.text || '');
+        var count = s.wordCount != null && isFinite(Number(s.wordCount))
+          ? Math.max(0, Math.floor(Number(s.wordCount)))
+          : countWritingWordsFromHtml_(body);
         return {
           project_id: projectId,
           doc_type: docType,
           section_key: s.sectionKey || s.key || '',
           title: s.title || '',
-          markdown_content: s.text || '',
-          word_count: (s.text || '').split(/\s+/).filter(function (w) { return w.length > 0; }).length,
+          markdown_content: body,
+          word_count: count,
           sort_order: s.sortOrder || 0
         };
       });
@@ -274,6 +278,23 @@
           });
         });
     });
+
+    function countWritingWordsFromHtml_(value) {
+      var text = String(value || '')
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+        .replace(/<\/(?:p|div|li|h[1-6]|blockquote|section|article|tr)\s*>/gi, ' ')
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&nbsp;|&#0*160;|&#x0*a0;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#0*39;|&apos;/gi, "'")
+        .trim();
+      return text ? text.split(/\s+/).filter(Boolean).length : 0;
+    }
 
     _sbDefine('upsertSupabaseProjectSectionNoteFromClient', function (projectId, docType, sectionKey, markdownContent) {
       return sbClient.from('document_sections').upsert({
@@ -292,12 +313,13 @@
     });
 
     _sbDefine('saveSupabaseProjectDocumentJsonFromClient', function (projectId, docType, title, markdownText) {
+      var text = String(markdownText || '');
       var payload = {
         project_id: projectId,
         doc_type: docType,
         title: title || '',
-        markdown_content: markdownText || '',
-        word_count: (markdownText || '').split(/\s+/).filter(function (w) { return w.length > 0; }).length
+        markdown_content: text,
+        word_count: countWritingWordsFromHtml_(text)
       };
       // Atomic upsert where the (project_id, doc_type) unique constraint
       // exists - but some databases do not have it, and PostgREST rejects the

@@ -1,0 +1,367 @@
+    // ============================================================
+    // ATLAS TERRAIN - deterministic, non-destructive land sculpting.
+    //
+    // The matte is rebuilt from ordered terrain_stroke feature rows.
+    // This keeps edits compact, portable, and compatible with the
+    // existing revision-checked feature/history pipeline: no bitmap is
+    // sent to storage for every brush dab.
+    // ============================================================
+
+    var ATLAS_TERRAIN_MAX_AXIS = 3072;
+    var ATLAS_TERRAIN_MIN_CELL_SIZE = 0.25;
+
+    function atlasTerrainClamp_(value, min, max) {
+      return Math.max(min, Math.min(max, Number(value)));
+    }
+
+    function atlasTerrainSmoothstep_(edge0, edge1, value) {
+      if (edge0 === edge1) return value < edge0 ? 0 : 1;
+      var t = atlasTerrainClamp_((value - edge0) / (edge1 - edge0), 0, 1);
+      return t * t * (3 - 2 * t);
+    }
+
+    function atlasTerrainCreateField_(mapWidth, mapHeight) {
+      var width = Math.max(1, Number(mapWidth) || 1200);
+      var height = Math.max(1, Number(mapHeight) || 800);
+      var cellSize = Math.max(ATLAS_TERRAIN_MIN_CELL_SIZE,
+        width / ATLAS_TERRAIN_MAX_AXIS, height / ATLAS_TERRAIN_MAX_AXIS);
+      var cols = Math.max(1, Math.ceil(width / cellSize));
+      var rows = Math.max(1, Math.ceil(height / cellSize));
+      var values = new Float32Array(cols * rows);
+      values.fill(-1); // sea level starts below the land threshold (0)
+      return {
+        mapWidth: width,
+        mapHeight: height,
+        cellSize: cellSize,
+        width: cols,
+        height: rows,
+        values: values
+      };
+    }
+
+    // Stable integer hash -> smooth value noise. Brush roughness stays
+    // coherent at the coast instead of flickering as per-pixel static.
+    function atlasTerrainHash_(x, y, seed) {
+      var n = (Number(seed) >>> 0) ^ Math.imul(Number(x) | 0, 0x45d9f3b) ^ Math.imul(Number(y) | 0, 0x27d4eb2d);
+      n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+      n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+      n ^= n >>> 16;
+      return (n >>> 0) / 4294967295;
+    }
+
+    function atlasTerrainValueNoise_(x, y, seed) {
+      var x0 = Math.floor(x);
+      var y0 = Math.floor(y);
+      var tx = x - x0;
+      var ty = y - y0;
+      tx = tx * tx * (3 - 2 * tx);
+      ty = ty * ty * (3 - 2 * ty);
+      var a = atlasTerrainHash_(x0, y0, seed);
+      var b = atlasTerrainHash_(x0 + 1, y0, seed);
+      var c = atlasTerrainHash_(x0, y0 + 1, seed);
+      var d = atlasTerrainHash_(x0 + 1, y0 + 1, seed);
+      var top = a + (b - a) * tx;
+      var bottom = c + (d - c) * tx;
+      return top + (bottom - top) * ty;
+    }
+
+    // Marching-squares shoreline segments let the display add a sharp
+    // vector coast over the raster matte. The heightfield stays compact,
+    // but zoomed-in coastlines no longer expose the backing-cell pixels.
+    function atlasTerrainContourSegments_(field, level, bounds) {
+      var threshold = level != null ? Number(level) : 0;
+      var segments = [];
+      var minCellX = bounds ? Math.max(0, Math.floor(bounds.minX)) : 0;
+      var maxCellX = bounds ? Math.min(field.width - 2, Math.ceil(bounds.maxX)) : field.width - 2;
+      var minCellY = bounds ? Math.max(0, Math.floor(bounds.minY)) : 0;
+      var maxCellY = bounds ? Math.min(field.height - 2, Math.ceil(bounds.maxY)) : field.height - 2;
+      function edgePoint_(a, b, va, vb) {
+        var denom = vb - va;
+        var t = denom ? atlasTerrainClamp_((threshold - va) / denom, 0, 1) : 0.5;
+        return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+      }
+      for (var gy = minCellY; gy <= maxCellY; gy++) {
+        var y0 = Math.min(field.mapHeight, (gy + 0.5) * field.cellSize);
+        var y1 = Math.min(field.mapHeight, (gy + 1.5) * field.cellSize);
+        for (var gx = minCellX; gx <= maxCellX; gx++) {
+          var x0 = Math.min(field.mapWidth, (gx + 0.5) * field.cellSize);
+          var x1 = Math.min(field.mapWidth, (gx + 1.5) * field.cellSize);
+          var blv = field.values[gy * field.width + gx];
+          var brv = field.values[gy * field.width + gx + 1];
+          var trv = field.values[(gy + 1) * field.width + gx + 1];
+          var tlv = field.values[(gy + 1) * field.width + gx];
+          var mask = (blv >= threshold ? 1 : 0) | (brv >= threshold ? 2 : 0) |
+            (trv >= threshold ? 4 : 0) | (tlv >= threshold ? 8 : 0);
+          if (mask === 0 || mask === 15) continue;
+          var bl = { x: x0, y: y0 };
+          var br = { x: x1, y: y0 };
+          var tr = { x: x1, y: y1 };
+          var tl = { x: x0, y: y1 };
+          var edge = [
+            edgePoint_(bl, br, blv, brv),
+            edgePoint_(br, tr, brv, trv),
+            edgePoint_(tr, tl, trv, tlv),
+            edgePoint_(tl, bl, tlv, blv)
+          ];
+          var pairs;
+          switch (mask) {
+            case 1: pairs = [[3, 0]]; break;
+            case 2: pairs = [[0, 1]]; break;
+            case 3: pairs = [[3, 1]]; break;
+            case 4: pairs = [[1, 2]]; break;
+            case 5:
+              pairs = (blv + brv + trv + tlv) / 4 >= threshold ? [[0, 1], [2, 3]] : [[3, 0], [1, 2]];
+              break;
+            case 6: pairs = [[0, 2]]; break;
+            case 7: pairs = [[3, 2]]; break;
+            case 8: pairs = [[2, 3]]; break;
+            case 9: pairs = [[0, 2]]; break;
+            case 10:
+              pairs = (blv + brv + trv + tlv) / 4 >= threshold ? [[0, 3], [1, 2]] : [[0, 1], [2, 3]];
+              break;
+            case 11: pairs = [[1, 2]]; break;
+            case 12: pairs = [[1, 3]]; break;
+            case 13: pairs = [[0, 1]]; break;
+            case 14: pairs = [[3, 0]]; break;
+          }
+          (pairs || []).forEach(function (pair) {
+            var segment = [edge[pair[0]], edge[pair[1]]];
+            segment.cellX = gx;
+            segment.cellY = gy;
+            segments.push(segment);
+          });
+        }
+      }
+      return segments;
+    }
+
+    function atlasTerrainGenerateField_(field, params) {
+      params = params || {};
+      var seed = Number(params.seed) || 0;
+      var random = atlasSeededRandom(seed);
+      var count = Math.floor(Number(params.islandCount));
+      if (!isFinite(count) || count < 1) count = 2 + Math.floor(random() * 3);
+      count = Math.max(1, Math.min(6, count));
+      var roughness = atlasTerrainClamp_(params.roughness != null ? params.roughness : 0.65, 0, 1);
+      var islands = [];
+      for (var i = 0; i < count; i++) {
+        islands.push({
+          x: 0.16 + random() * 0.68,
+          y: 0.16 + random() * 0.68,
+          rx: 0.11 + random() * 0.19,
+          ry: 0.11 + random() * 0.19
+        });
+      }
+      for (var gy = 0; gy < field.height; gy++) {
+        var ny = ((gy + 0.5) * field.cellSize) / field.mapHeight;
+        for (var gx = 0; gx < field.width; gx++) {
+          var nx = ((gx + 0.5) * field.cellSize) / field.mapWidth;
+          var landHeight = -1;
+          islands.forEach(function (island) {
+            var dx = (nx - island.x) / island.rx;
+            var dy = (ny - island.y) / island.ry;
+            landHeight = Math.max(landHeight, 1 - Math.sqrt(dx * dx + dy * dy));
+          });
+          var noise = atlasTerrainValueNoise_(nx * 5, ny * 5, seed) * 0.55 +
+            atlasTerrainValueNoise_(nx * 13, ny * 13, seed + 17) * 0.3 +
+            atlasTerrainValueNoise_(nx * 31, ny * 31, seed + 53) * 0.15 - 0.5;
+          field.values[gy * field.width + gx] = atlasTerrainClamp_(landHeight + noise * roughness * 0.7, -1, 1);
+        }
+      }
+      return field;
+    }
+
+    function atlasTerrainStrokePoints_(feature) {
+      var coordinates = feature && feature.geometry && feature.geometry.coordinates;
+      return (Array.isArray(coordinates) ? coordinates : []).map(function (point) {
+        if (Array.isArray(point)) return { x: Number(point[0]), y: Number(point[1]) };
+        return { x: Number(point && point.x), y: Number(point && point.y) };
+      }).filter(function (point) {
+        return isFinite(point.x) && isFinite(point.y);
+      });
+    }
+
+    function atlasTerrainApplyBrushDab_(field, center, params, dose) {
+      var operation = params.operation;
+      var radius = Math.max(field.cellSize, Number(params.radius) || 24);
+      var roughness = atlasTerrainClamp_(params.roughness != null ? params.roughness : 0.65, 0, 1);
+      var strength = atlasTerrainClamp_(params.strength != null ? params.strength : 0.35, 0.01, 1);
+      var seed = Number(params.seed) || 0;
+      var roughBrush = operation === "raise" || operation === "lower";
+      var minX = Math.max(0, Math.floor((center.x - radius * (roughBrush ? 1 + roughness * 0.45 : 1)) / field.cellSize));
+      var maxX = Math.min(field.width - 1, Math.ceil((center.x + radius * (roughBrush ? 1 + roughness * 0.45 : 1)) / field.cellSize));
+      var minY = Math.max(0, Math.floor((center.y - radius * (roughBrush ? 1 + roughness * 0.45 : 1)) / field.cellSize));
+      var maxY = Math.min(field.height - 1, Math.ceil((center.y + radius * (roughBrush ? 1 + roughness * 0.45 : 1)) / field.cellSize));
+
+      for (var gy = minY; gy <= maxY; gy++) {
+        var mapY = (gy + 0.5) * field.cellSize;
+        for (var gx = minX; gx <= maxX; gx++) {
+          var mapX = (gx + 0.5) * field.cellSize;
+          var dx = mapX - center.x;
+          var dy = mapY - center.y;
+          var noise = roughBrush ? atlasTerrainValueNoise_(gx / 5, gy / 5, seed) : 0.5;
+          var radiusScale = roughBrush ? 1 + (noise - 0.5) * roughness * 0.9 : 1;
+          var normalized = Math.sqrt(dx * dx + dy * dy) / (radius * radiusScale);
+          if (normalized >= 1) continue;
+          var index = gy * field.width + gx;
+          var value = field.values[index];
+          if (operation === "draw" || operation === "erase") {
+            var coverage = 1 - atlasTerrainSmoothstep_(0.86, 1, normalized);
+            var target = operation === "draw" ? (coverage * 2 - 1) : (1 - coverage * 2);
+            field.values[index] = operation === "draw" ? Math.max(value, target) : Math.min(value, target);
+          } else if (roughBrush) {
+            var influence = 1 - atlasTerrainSmoothstep_(0.2, 1, normalized);
+            var texture = 1 - roughness * 0.3 + roughness * noise * 0.6;
+            var delta = strength * dose * influence * texture;
+            field.values[index] = atlasTerrainClamp_(value + (operation === "raise" ? delta : -delta), -1, 1);
+          }
+        }
+      }
+    }
+
+    function atlasTerrainApplySegment_(field, a, b, params, includeStart) {
+      var radius = Math.max(field.cellSize, Number(params.radius) || 24);
+      var spacing = Math.max(field.cellSize, radius * 0.28);
+      var distance = Math.hypot(b.x - a.x, b.y - a.y);
+      var steps = Math.max(1, Math.ceil(distance / spacing));
+      var dose = distance > 0 ? (distance / steps) / radius : 1;
+      var firstStep = includeStart === false ? 1 : 0;
+      for (var step = firstStep; step <= steps; step++) {
+        var t = step / steps;
+        atlasTerrainApplyBrushDab_(field, {
+          x: a.x + (b.x - a.x) * t,
+          y: a.y + (b.y - a.y) * t
+        }, params, dose);
+      }
+      return field;
+    }
+
+    function atlasTerrainApplyStroke_(field, feature) {
+      var params = feature && feature.geometry && feature.geometry.params || {};
+      if (params.operation === "generate") return atlasTerrainGenerateField_(field, params);
+      if (["draw", "erase", "raise", "lower"].indexOf(params.operation) < 0) return field;
+      var points = atlasTerrainStrokePoints_(feature);
+      if (!points.length) return field;
+      if (points.length === 1) {
+        atlasTerrainApplyBrushDab_(field, points[0], params, 1);
+        return field;
+      }
+      for (var i = 1; i < points.length; i++) {
+        atlasTerrainApplySegment_(field, points[i - 1], points[i], params, i === 1);
+      }
+      return field;
+    }
+
+    function atlasTerrainBytesToBase64_(bytes) {
+      var binary = "";
+      var chunkSize = 32768;
+      for (var start = 0; start < bytes.length; start += chunkSize) {
+        var end = Math.min(bytes.length, start + chunkSize);
+        var chunk = [];
+        for (var i = start; i < end; i++) chunk.push(bytes[i]);
+        binary += String.fromCharCode.apply(null, chunk);
+      }
+      return btoa(binary);
+    }
+
+    function atlasTerrainBase64ToBytes_(encoded) {
+      var binary = atob(String(encoded || ""));
+      var bytes = new Uint8Array(binary.length);
+      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    }
+
+    // Bake a compact 8-bit height raster into the base feature. The
+    // recent brush strokes remain separate records for undo/redo.
+    function atlasTerrainSnapshotParams_(field, throughFeature) {
+      var bytes = new Uint8Array(field.values.length);
+      for (var i = 0; i < field.values.length; i++) {
+        bytes[i] = Math.round((atlasTerrainClamp_(field.values[i], -1, 1) + 1) * 127.5);
+      }
+      return {
+        operation: "snapshot",
+        encoding: "height-gray8-base64",
+        width: field.width,
+        height: field.height,
+        mapWidth: field.mapWidth,
+        mapHeight: field.mapHeight,
+        data: atlasTerrainBytesToBase64_(bytes),
+        bakedThrough: throughFeature ? {
+          id: Number(throughFeature.id) || 0,
+          sortOrder: Number(throughFeature.sort_order) || 0
+        } : null
+      };
+    }
+
+    function atlasTerrainApplySnapshot_(field, params) {
+      params = params || {};
+      if (params.encoding !== "height-gray8-base64") return false;
+      var sourceWidth = Math.max(1, Math.floor(Number(params.width) || 0));
+      var sourceHeight = Math.max(1, Math.floor(Number(params.height) || 0));
+      var bytes;
+      try { bytes = atlasTerrainBase64ToBytes_(params.data); } catch (e) { return false; }
+      if (bytes.length !== sourceWidth * sourceHeight) return false;
+      var valueAt_ = function (x, y) { return bytes[y * sourceWidth + x] / 127.5 - 1; };
+      for (var gy = 0; gy < field.height; gy++) {
+        var sourceY = Math.max(0, Math.min(sourceHeight - 1,
+          ((gy + 0.5) / field.height) * sourceHeight - 0.5));
+        var y0 = Math.floor(sourceY);
+        var y1 = Math.min(sourceHeight - 1, y0 + 1);
+        var ty = sourceY - y0;
+        for (var gx = 0; gx < field.width; gx++) {
+          var sourceX = Math.max(0, Math.min(sourceWidth - 1,
+            ((gx + 0.5) / field.width) * sourceWidth - 0.5));
+          var x0 = Math.floor(sourceX);
+          var x1 = Math.min(sourceWidth - 1, x0 + 1);
+          var tx = sourceX - x0;
+          var top = valueAt_(x0, y0) + (valueAt_(x1, y0) - valueAt_(x0, y0)) * tx;
+          var bottom = valueAt_(x0, y1) + (valueAt_(x1, y1) - valueAt_(x0, y1)) * tx;
+          field.values[gy * field.width + gx] = top + (bottom - top) * ty;
+        }
+      }
+      return true;
+    }
+
+    function atlasTerrainBaseFeature_(features, layerId) {
+      return (features || []).filter(function (feature) {
+        return feature && feature.feature_type === "terrain_base" && Number(feature.layer_id) === Number(layerId);
+      }).slice().sort(function (a, b) {
+        var revision = (Number(b.revision) || 0) - (Number(a.revision) || 0);
+        return revision || (Number(b.id) || 0) - (Number(a.id) || 0);
+      })[0] || null;
+    }
+
+    function atlasTerrainStrokeOrder_(a, b) {
+      var idDifference = (Number(a.id) || 0) - (Number(b.id) || 0);
+      if (idDifference) return idDifference;
+      var order = (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
+      return order;
+    }
+
+    function atlasTerrainStrokeIsAfter_(feature, bakedThrough) {
+      if (!bakedThrough) return true;
+      var featureId = Number(feature.id) || 0;
+      var throughId = Number(bakedThrough.id) || 0;
+      if (featureId && throughId) return featureId > throughId;
+      var order = (Number(feature.sort_order) || 0) - (Number(bakedThrough.sortOrder) || 0);
+      return order > 0 || (order === 0 && featureId > throughId);
+    }
+
+    function atlasTerrainUnbakedStrokes_(features, layerId) {
+      var base = atlasTerrainBaseFeature_(features, layerId);
+      var bakedThrough = base && base.geometry && base.geometry.params && base.geometry.params.bakedThrough;
+      return (features || []).filter(function (feature) {
+        return feature && feature.feature_type === "terrain_stroke" &&
+          Number(feature.layer_id) === Number(layerId) && atlasTerrainStrokeIsAfter_(feature, bakedThrough);
+      }).slice().sort(atlasTerrainStrokeOrder_);
+    }
+
+    function atlasTerrainRebuildField_(features, layerId, mapWidth, mapHeight) {
+      var field = atlasTerrainCreateField_(mapWidth, mapHeight);
+      var base = atlasTerrainBaseFeature_(features, layerId);
+      var params = base && base.geometry && base.geometry.params || {};
+      if (base) atlasTerrainApplySnapshot_(field, params);
+      var strokes = atlasTerrainUnbakedStrokes_(features, layerId);
+      strokes.forEach(function (feature) { atlasTerrainApplyStroke_(field, feature); });
+      return field;
+    }

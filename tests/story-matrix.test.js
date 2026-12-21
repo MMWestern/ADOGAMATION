@@ -1916,7 +1916,11 @@ const lossyMigrations = migrationNames.filter(function (f) {
 const spineMigrations = migrationNames.filter(function (f) { return /^202612/.test(f); });
 const spineRewrites = spineMigrations.filter(function (f) {
   const sql = fs.readFileSync(path.join(ROOT, "migrations", f), "utf8");
-  return /\b(UPDATE\s+[a-z_]+|DELETE\s+FROM|TRUNCATE|DROP\s+(TABLE|COLUMN)|ALTER\s+TABLE[^\n]*\bDROP\s+COLUMN)\b/i.test(sql);
+  // Runtime RPC bodies may contain UPDATE statements that execute only
+  // when a user imports/reimports data. Strip function bodies before
+  // checking that the migration itself performs no backfill rewrite.
+  const ddlOnly = sql.replace(/CREATE OR REPLACE FUNCTION[\s\S]*?\bAS\s+(\$[A-Za-z_0-9]*\$)[\s\S]*?\1\s*;/gi, "");
+  return /\b(UPDATE\s+(?!SET\b)[a-z_]+|DELETE\s+FROM|TRUNCATE|DROP\s+(TABLE|COLUMN)|ALTER\s+TABLE[^\n]*\bDROP\s+COLUMN)\b/i.test(ddlOnly);
 });
 log("no migration deletes rows or drops live tables (only the old prototype cleanup may)",
   migrationNames.length > 0 && lossyMigrations.length === 0, lossyMigrations.join(", "));

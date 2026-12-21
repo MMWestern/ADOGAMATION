@@ -1,0 +1,815 @@
+    // ============================================================
+    // ATLAS WONDERDRAFT IMPORT WORKFLOW
+    // File validation, review UI, private upload, and transactional
+    // revision commit. The rendered source image remains the only painted artwork;
+    // imported records are reference/hit-test geometry, not a second
+    // rendering pass over labels and symbols already baked into it.
+    // ============================================================
+
+    var ATLAS_WONDERDRAFT_MAX_IMAGE_BYTES = 100 * 1024 * 1024;
+
+    function atlasBeginWonderdraftImport_(mapId) {
+      var id = Number(mapId) || 0;
+      var record = id
+        ? (atlasWorkspace.maps || []).filter(function (map) { return Number(map.id) === id; })[0]
+        : null;
+      if (id && !record) {
+        atlasWorkspace.status = "The selected map could not be found.";
+        renderAtlasWorkspace();
+        return;
+      }
+      atlasWonderdraftReleasePreview_(atlasWorkspace.wonderdraftImport);
+      var selectedProject = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+      atlasWorkspace.creating = false;
+      atlasWorkspace.importing = true;
+      atlasWorkspace.status = "";
+      atlasWorkspace.wonderdraftImport = {
+        mode: id ? "reimport" : "new",
+        mapId: id || null,
+        seriesId: Number((record && record.series_id) || (selectedProject && selectedProject.series_id) || 0),
+        mapName: record ? String(record.name || "Untitled map") : "",
+        ownerLocationId: Number(record && record.owner_location_id) || null,
+        imageFile: null,
+        imageFormat: null,
+        sourceFile: null,
+        imageUrl: "",
+        parsedMap: null,
+        review: null,
+        decisions: Object.create(null),
+        reviewPage: 0,
+        imageDimensions: null,
+        dimensionsMatch: false,
+        realWidth: record && record.calibration_method === "dimensions" && record.units_per_map_unit
+          ? Number(record.units_per_map_unit) * Number(record.map_width || 0) : "",
+        units: String(record && record.units || "mi"),
+        parsing: false,
+        saving: false,
+        status: "",
+        error: "",
+        revisionId: null,
+        uploadedPaths: []
+      };
+      if (typeof atlasEditor !== "undefined") {
+        atlasEditorCancelDrawing_();
+        atlasEditor.selectedFeatureId = null;
+        atlasEditor.selectedVertexIndex = null;
+        atlasEditor.tool = "select";
+      }
+      renderAtlasWorkspace();
+    }
+
+    function atlasWonderdraftReleasePreview_(state) {
+      if (!state || !state.imageUrl) return;
+      try { URL.revokeObjectURL(state.imageUrl); } catch (e) {}
+      state.imageUrl = "";
+    }
+
+    function atlasCancelWonderdraftImport_() {
+      var state = atlasWorkspace.wonderdraftImport;
+      if (state && state.saving) return;
+      atlasWonderdraftReleasePreview_(state);
+      atlasWorkspace.importing = false;
+      atlasWorkspace.wonderdraftImport = null;
+      atlasWorkspace.status = "";
+      renderAtlasWorkspace();
+    }
+
+    function atlasWonderdraftSeriesId_(state) {
+      if (state && Number(state.seriesId)) return Number(state.seriesId);
+      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+      var record = state && state.mapId
+        ? (atlasWorkspace.maps || []).filter(function (map) { return Number(map.id) === Number(state.mapId); })[0]
+        : null;
+      return Number((record && record.series_id) || (project && project.series_id) || 0);
+    }
+
+    function atlasWonderdraftCandidateDescription_(candidate, map) {
+      var parts = [];
+      if (candidate.labelIndex != null) {
+        var label = (map.labels || []).filter(function (item) { return item.sourceIndex === candidate.labelIndex; })[0];
+        parts.push("Label: " + (label && label.text ? label.text : "(empty label)"));
+      }
+      if (candidate.symbolIndex != null) {
+        var symbol = (map.symbols || []).filter(function (item) { return item.sourceIndex === candidate.symbolIndex; })[0];
+        parts.push("Symbol: " + (symbol && (symbol.assetName || symbol.sourceType) || "settlement"));
+        if (candidate.symbolDistance != null) parts.push(Math.round(candidate.symbolDistance) + " px from label");
+      }
+      if (candidate.territoryIndex != null) {
+        var territory = (map.territories || []).filter(function (item) { return item.sourceIndex === candidate.territoryIndex; })[0];
+        parts.push("Wonderdraft territory" + (territory && territory.name ? ": " + territory.name : ""));
+      }
+      return parts.join(" · ");
+    }
+
+    function atlasWonderdraftCandidateName_(candidate, map) {
+      if (candidate.name) return String(candidate.name);
+      if (candidate.symbolIndex != null) {
+        var symbol = (map.symbols || []).filter(function (item) { return item.sourceIndex === candidate.symbolIndex; })[0];
+        return String(symbol && symbol.assetName || "");
+      }
+      return "";
+    }
+
+    function atlasWonderdraftEnsureDecisions_(state) {
+      if (!state || !state.review) return;
+      state.review.candidates.forEach(function (candidate) {
+        if (state.decisions[candidate.id]) return;
+        state.decisions[candidate.id] = {
+          action: candidate.existingCodexId && !candidate.pairChanged && !candidate.linkConflict ? "keep" : "review",
+          entityId: Number(candidate.existingCodexId) || null,
+          name: atlasWonderdraftCandidateName_(candidate, state.parsedMap),
+          createdEntityId: null
+        };
+      });
+    }
+
+    function renderAtlasWonderdraftImportSection_() {
+      var body = el.atlasInspectorBody;
+      var state = atlasWorkspace.wonderdraftImport;
+      if (!body || !state) return;
+      var isReimport = state.mode === "reimport";
+      var seriesId = atlasWonderdraftSeriesId_(state);
+      body.innerHTML =
+        '<div class="atlas-wonderdraft-import">' +
+        '<div class="atlas-form-title">' + (isReimport ? "Review Wonderdraft reimport" : "Import Wonderdraft map") + '</div>' +
+        '<p class="tiny muted">Wonderdraft owns the artwork. This imports its rendered image and extracted TXT; labels and symbols are not painted again.</p>' +
+        (isReimport ? '<div class="atlas-wonderdraft-current-map"><span class="tiny muted">Map</span><strong id="atlasWonderdraftCurrentMap"></strong></div>' :
+          '<label class="atlas-form-field"><span>Map name</span><input id="atlasWonderdraftMapName" type="text" maxlength="160" /></label>' +
+          '<label class="atlas-form-field"><span>Parent Codex location</span><select id="atlasWonderdraftOwner"></select></label>') +
+        '<div class="atlas-wonderdraft-files">' +
+        '<label class="atlas-form-field"><span>Rendered map image (PNG, JPEG, or WebP)</span><input id="atlasWonderdraftPng" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" /></label>' +
+        '<div class="tiny muted" id="atlasWonderdraftPngName"></div>' +
+        '<label class="atlas-form-field"><span>Extracted Wonderdraft TXT</span><input id="atlasWonderdraftTxt" type="file" accept=".txt,text/plain" /></label>' +
+        '<div class="tiny muted" id="atlasWonderdraftTxtName"></div>' +
+        '</div>' +
+        '<div class="atlas-form-row atlas-wonderdraft-scale-row">' +
+        '<label class="atlas-form-field"><span>Real-world map width (optional)</span><input id="atlasWonderdraftRealWidth" type="number" min="0" step="any" placeholder="Unscaled" /></label>' +
+        '<label class="atlas-form-field"><span>Unit</span><select id="atlasWonderdraftUnits"><option value="mi">mi</option><option value="km">km</option><option value="m">m</option><option value="ly">ly</option></select></label>' +
+        '</div>' +
+        '<div class="tiny muted">A blank width keeps the map schematic; imported coordinates remain source pixels.</div>' +
+        '<div class="atlas-form-actions">' +
+        '<button type="button" class="atlas-primary-btn" id="atlasWonderdraftValidate"' + (state.parsing || state.saving ? ' disabled' : '') + '>Validate and preview</button>' +
+        '<button type="button" id="atlasWonderdraftCancel"' + (state.saving ? ' disabled' : '') + '>Cancel</button>' +
+        '</div>' +
+        '<div class="tiny atlas-form-status" id="atlasWonderdraftStatus"></div>' +
+        '<div class="atlas-wonderdraft-preview-host" id="atlasWonderdraftPreviewHost"></div>' +
+        '<div id="atlasWonderdraftReviewHost"></div>' +
+        '<div class="atlas-form-actions atlas-wonderdraft-save-actions">' +
+        '<button type="button" class="atlas-primary-btn" id="atlasWonderdraftSave"' +
+          (!state.review || state.parsing || state.saving || !state.dimensionsMatch ? ' disabled' : '') + '>' +
+          (state.saving ? "Saving…" : (isReimport ? "Save reviewed revision" : "Import map")) + '</button>' +
+        '</div>' +
+        '<div class="tiny muted">Private source files are retained for each revision. Reimport never silently changes existing Codex links.</div>' +
+        '</div>';
+
+      var currentMapEl = body.querySelector("#atlasWonderdraftCurrentMap");
+      if (currentMapEl) currentMapEl.textContent = String(state.mapName || "Untitled map");
+      var mapNameEl = body.querySelector("#atlasWonderdraftMapName");
+      if (mapNameEl) {
+        mapNameEl.value = String(state.mapName || "");
+        mapNameEl.addEventListener("input", function () { state.mapName = mapNameEl.value; });
+      }
+      var ownerEl = body.querySelector("#atlasWonderdraftOwner");
+      if (ownerEl) {
+        atlasPopulateCodexEntitySelect_(ownerEl, atlasCodexEntitiesForSeries_(seriesId), state.ownerLocationId, "location", "(No parent location)");
+        ownerEl.addEventListener("change", function () { state.ownerLocationId = Number(ownerEl.value) || null; });
+      }
+      var widthEl = body.querySelector("#atlasWonderdraftRealWidth");
+      if (widthEl) {
+        widthEl.value = state.realWidth === "" ? "" : String(state.realWidth);
+        widthEl.addEventListener("input", function () { state.realWidth = widthEl.value; });
+      }
+      var unitsEl = body.querySelector("#atlasWonderdraftUnits");
+      if (unitsEl) {
+        unitsEl.value = state.units || "mi";
+        unitsEl.addEventListener("change", function () { state.units = unitsEl.value; });
+      }
+      var imageInput = body.querySelector("#atlasWonderdraftPng");
+      if (imageInput) imageInput.addEventListener("change", function () {
+        var file = imageInput.files && imageInput.files[0];
+        if (!file) return;
+        atlasWonderdraftReleasePreview_(state);
+        state.imageFile = file;
+        state.imageFormat = null;
+        state.imageUrl = URL.createObjectURL(file);
+        state.parsedMap = null;
+        state.review = null;
+        state.error = "";
+        state.dimensionsMatch = false;
+        renderAtlasWonderdraftImportSection_();
+      });
+      var sourceInput = body.querySelector("#atlasWonderdraftTxt");
+      if (sourceInput) sourceInput.addEventListener("change", function () {
+        var file = sourceInput.files && sourceInput.files[0];
+        if (!file) return;
+        state.sourceFile = file;
+        state.parsedMap = null;
+        state.review = null;
+        state.error = "";
+        state.dimensionsMatch = false;
+        if (state.mode === "new" && !state.mapName) {
+          state.mapName = String(file.name || "Wonderdraft map").replace(/\.wonderdraft_map\.txt$/i, "").replace(/\.txt$/i, "");
+        }
+        renderAtlasWonderdraftImportSection_();
+      });
+      var pngNameEl = body.querySelector("#atlasWonderdraftPngName");
+      var txtNameEl = body.querySelector("#atlasWonderdraftTxtName");
+      if (pngNameEl) pngNameEl.textContent = state.imageFile ? String(state.imageFile.name || "Map image selected") : "No map image selected.";
+      if (txtNameEl) txtNameEl.textContent = state.sourceFile ? String(state.sourceFile.name || "TXT selected") : "No TXT selected.";
+      var validateBtn = body.querySelector("#atlasWonderdraftValidate");
+      validateBtn.addEventListener("click", atlasValidateWonderdraftFiles_);
+      body.querySelector("#atlasWonderdraftCancel").addEventListener("click", atlasCancelWonderdraftImport_);
+      var saveBtn = body.querySelector("#atlasWonderdraftSave");
+      saveBtn.addEventListener("click", atlasSaveWonderdraftImport_);
+      var statusEl = body.querySelector("#atlasWonderdraftStatus");
+      statusEl.textContent = state.error || state.status || "";
+      statusEl.classList.toggle("is-error", !!state.error);
+      statusEl.classList.toggle("is-ok", !state.error && !!state.status);
+
+      atlasRenderWonderdraftPreview_(body.querySelector("#atlasWonderdraftPreviewHost"), state);
+      atlasRenderWonderdraftReview_(body.querySelector("#atlasWonderdraftReviewHost"), state, seriesId);
+    }
+
+    function atlasRenderWonderdraftPreview_(host, state) {
+      if (!host) return;
+      if (!state || !state.parsedMap || !state.imageUrl) {
+        host.innerHTML = "";
+        return;
+      }
+      var map = state.parsedMap;
+      var svg = [];
+      var overlayBudget = 10000;
+      function sampledPoints_(points, limit) {
+        if (points.length <= limit) return points;
+        var sampled = [];
+        var step = (points.length - 1) / Math.max(1, limit - 1);
+        for (var i = 0; i < limit; i++) sampled.push(points[Math.round(i * step)]);
+        state.previewOverlaySimplified = true;
+        return sampled;
+      }
+      state.previewOverlaySimplified = false;
+      (map.paths || []).forEach(function (path) {
+        if (overlayBudget < 2) { state.previewOverlaySimplified = true; return; }
+        var selected = sampledPoints_(path.points, Math.min(2000, overlayBudget));
+        overlayBudget -= selected.length;
+        var points = selected.map(function (point) { return point.x + "," + point.y; }).join(" ");
+        if (points) svg.push('<polyline points="' + points + '" class="atlas-wonderdraft-preview-path" />');
+      });
+      (map.territories || []).forEach(function (territory) {
+        if (overlayBudget < 2) { state.previewOverlaySimplified = true; return; }
+        var selected = sampledPoints_(territory.points, Math.min(2000, overlayBudget));
+        overlayBudget -= selected.length;
+        var points = selected.map(function (point) { return point.x + "," + point.y; }).join(" ");
+        if (points) svg.push('<polygon points="' + points + '" class="atlas-wonderdraft-preview-territory" />');
+      });
+      if ((map.labels || []).length > 2000) state.previewOverlaySimplified = true;
+      (map.labels || []).slice(0, 2000).forEach(function (label) {
+        svg.push('<circle cx="' + label.x + '" cy="' + label.y + '" r="24" class="atlas-wonderdraft-preview-label" />');
+      });
+      var settlementSymbols = (map.symbols || []).filter(function (symbol) {
+        return !symbol.decorative && symbol.candidateType === "settlement";
+      });
+      if (settlementSymbols.length > 2000) state.previewOverlaySimplified = true;
+      settlementSymbols.slice(0, 2000).forEach(function (symbol) {
+        svg.push('<circle cx="' + symbol.x + '" cy="' + symbol.y + '" r="34" class="atlas-wonderdraft-preview-symbol" />');
+      });
+      host.innerHTML = '<div class="atlas-wonderdraft-preview-caption">Import preview · ' + map.width + ' × ' + map.height + ' px · ' +
+        map.labels.length + ' labels · ' + map.symbols.length + ' symbols (' + (state.review ? state.review.decorativeSymbolCount : 0) + ' decorative) · ' +
+        map.paths.length + ' paths · ' + map.territories.length + ' territories</div>' +
+        '<div class="atlas-wonderdraft-preview" style="aspect-ratio:' + map.width + '/' + map.height + '">' +
+        '<img alt="Wonderdraft map image preview" />' +
+        '<svg viewBox="0 0 ' + map.width + ' ' + map.height + '" preserveAspectRatio="none" aria-hidden="true">' + svg.join("") + '</svg>' +
+        '</div>';
+      host.querySelector("img").src = state.imageUrl;
+      if (map.unknownConstructors && map.unknownConstructors.length) {
+        var warning = document.createElement("div");
+        warning.className = "tiny muted atlas-wonderdraft-warning";
+        warning.textContent = "Unknown Godot constructors were retained as source values: " + Array.from(new Set(map.unknownConstructors)).join(", ");
+        host.appendChild(warning);
+      }
+      if (state.previewOverlaySimplified) {
+        var simplified = document.createElement("div");
+        simplified.className = "tiny muted atlas-wonderdraft-warning";
+        simplified.textContent = "Preview overlays were simplified for performance; the import keeps full source geometry.";
+        host.appendChild(simplified);
+      }
+    }
+
+    function atlasRenderWonderdraftReview_(host, state, seriesId) {
+      if (!host) return;
+      if (!state || !state.review || !state.parsedMap) {
+        host.innerHTML = "";
+        return;
+      }
+      atlasWonderdraftEnsureDecisions_(state);
+      var review = state.review;
+      var diff = review.diff || {};
+      var isReimport = state.mode === "reimport";
+      var pageSize = 100;
+      var pageCount = Math.max(1, Math.ceil(review.candidates.length / pageSize));
+      state.reviewPage = Math.max(0, Math.min(pageCount - 1, Number(state.reviewPage) || 0));
+      var pageStart = state.reviewPage * pageSize;
+      var pageEnd = Math.min(review.candidates.length, pageStart + pageSize);
+      host.innerHTML =
+        '<section class="atlas-wonderdraft-review">' +
+        '<div class="atlas-form-title">Review location candidates</div>' +
+        (isReimport ? '<div class="atlas-wonderdraft-diff">Revision diff · ' + Number(diff.added || 0) + ' added · ' +
+          Number(diff.changed || 0) + ' changed · ' + Number(diff.removed || 0) + ' removed · ' + Number(diff.unchanged || 0) + ' unchanged</div>' : '') +
+        '<p class="tiny muted">Choose whether each named label or settlement symbol should link to an existing Codex location, create one, or remain unlinked. Suggested label/symbol pairs are reviewable and never auto-linked.</p>' +
+        '<div class="atlas-wonderdraft-pagination"><span id="atlasWonderdraftCandidateRange"></span>' +
+        '<div class="atlas-form-actions"><button type="button" data-wd-page="prev">Previous</button><button type="button" data-wd-page="next">Next</button></div></div>' +
+        '<div class="atlas-wonderdraft-candidate-list"></div>' +
+        '</section>';
+      var list = host.querySelector(".atlas-wonderdraft-candidate-list");
+      if (!review.candidates.length) {
+        host.querySelector(".atlas-wonderdraft-pagination").hidden = true;
+        list.innerHTML = '<div class="tiny muted">No location or territory candidates were found. Imported source geometry will still be retained.</div>';
+        return;
+      }
+      host.querySelector("#atlasWonderdraftCandidateRange").textContent =
+        "Showing " + (pageStart + 1) + "–" + pageEnd + " of " + review.candidates.length + " candidates";
+      var prevPage = host.querySelector('[data-wd-page="prev"]');
+      var nextPage = host.querySelector('[data-wd-page="next"]');
+      prevPage.disabled = state.reviewPage <= 0;
+      nextPage.disabled = state.reviewPage >= pageCount - 1;
+      if (pageCount <= 1) host.querySelector(".atlas-wonderdraft-pagination").hidden = true;
+      prevPage.addEventListener("click", function () {
+        state.reviewPage = Math.max(0, state.reviewPage - 1);
+        renderAtlasWonderdraftImportSection_();
+      });
+      nextPage.addEventListener("click", function () {
+        state.reviewPage = Math.min(pageCount - 1, state.reviewPage + 1);
+        renderAtlasWonderdraftImportSection_();
+      });
+      var locationEntities = atlasCodexEntitiesForSeries_(seriesId).filter(function (entity) {
+        return atlasCodexEntityTypeKey_(entity) === "location";
+      }).slice().sort(function (a, b) { return String(a.name || "").localeCompare(String(b.name || "")); });
+      list.innerHTML = review.candidates.slice(pageStart, pageEnd).map(function (candidate, pageIndex) {
+        var index = pageStart + pageIndex;
+        var decision = state.decisions[candidate.id] || {};
+        var status = candidate.diffStatus || "new";
+        return '<article class="atlas-wonderdraft-candidate" data-wd-candidate="' + index + '">' +
+          '<div class="atlas-wonderdraft-candidate-heading"><strong class="atlas-wonderdraft-candidate-title"></strong>' +
+          '<span class="atlas-wonderdraft-diff-tag"></span></div>' +
+          '<div class="tiny muted atlas-wonderdraft-candidate-source"></div>' +
+          '<div class="tiny atlas-wonderdraft-candidate-notice" hidden></div>' +
+          '<label class="atlas-form-field"><span>Codex entry name</span><input type="text" data-wd-field="name" maxlength="180" /></label>' +
+          '<label class="atlas-form-field"><span>Decision</span><select data-wd-field="action">' +
+          '<option value="review">Review required</option>' +
+          (candidate.existingCodexId ? '<option value="keep">Keep current Codex link</option>' : '') +
+          '<option value="link">Link existing Codex location</option>' +
+          '<option value="create">Create Codex location</option>' +
+          '<option value="unlink">Leave geometry unlinked</option>' +
+          '</select></label>' +
+          '<label class="atlas-form-field atlas-wonderdraft-link-field"><span>Existing Codex location</span><select data-wd-field="entity"></select></label>' +
+          '<div class="tiny muted atlas-wonderdraft-current-link"></div>' +
+          '</article>';
+      }).join("");
+
+      Array.prototype.forEach.call(list.querySelectorAll(".atlas-wonderdraft-candidate"), function (row) {
+        var index = Number(row.getAttribute("data-wd-candidate"));
+        var candidate = review.candidates[index];
+        var decision = state.decisions[candidate.id];
+        var title = candidate.kind === "territory" ? "Territory candidate" : "Place candidate";
+        row.querySelector(".atlas-wonderdraft-candidate-title").textContent = title;
+        row.querySelector(".atlas-wonderdraft-diff-tag").textContent = candidate.diffStatus || "new";
+        row.querySelector(".atlas-wonderdraft-diff-tag").className = "atlas-wonderdraft-diff-tag is-" + (candidate.diffStatus || "new");
+        row.querySelector(".atlas-wonderdraft-candidate-source").textContent = atlasWonderdraftCandidateDescription_(candidate, state.parsedMap);
+        var nameInput = row.querySelector('[data-wd-field="name"]');
+        nameInput.value = String(decision.name || "");
+        nameInput.disabled = decision.action !== "create";
+        nameInput.addEventListener("input", function () {
+          if (decision.name !== nameInput.value) decision.createdEntityId = null;
+          decision.name = nameInput.value;
+        });
+        var actionSelect = row.querySelector('[data-wd-field="action"]');
+        actionSelect.value = decision.action || "review";
+        actionSelect.addEventListener("change", function () {
+          decision.action = actionSelect.value;
+          if (decision.action === "link" && !decision.entityId) decision.entityId = Number(candidate.existingCodexId) || null;
+          state.error = "";
+          renderAtlasWonderdraftImportSection_();
+        });
+        var entityField = row.querySelector('[data-wd-field="entity"]');
+        atlasPopulateCodexEntitySelect_(entityField, locationEntities, decision.entityId, "location", "Choose a location");
+        entityField.disabled = decision.action !== "link";
+        entityField.addEventListener("change", function () { decision.entityId = Number(entityField.value) || null; });
+        var notice = row.querySelector(".atlas-wonderdraft-candidate-notice");
+        if (candidate.linkConflict) {
+          notice.hidden = false;
+          notice.textContent = "The matching imported label/symbol records have different Codex links. Choose one explicitly.";
+        } else if (candidate.pairChanged) {
+          notice.hidden = false;
+          notice.textContent = "The suggested label/symbol pairing changed since the previous revision. Confirm the Codex link explicitly.";
+        } else if (candidate.diffStatus === "changed") {
+          notice.hidden = false;
+          notice.textContent = "The matching Wonderdraft source record changed; review its existing link before saving.";
+        }
+        var currentLink = row.querySelector(".atlas-wonderdraft-current-link");
+        if (candidate.existingCodexId) {
+          var entity = atlasCodexEntityById_(seriesId, candidate.existingCodexId);
+          currentLink.textContent = "Current link: " + (entity ? entity.name : ("Codex entity #" + candidate.existingCodexId));
+        } else currentLink.textContent = "";
+        row.querySelector(".atlas-wonderdraft-link-field").hidden = decision.action !== "link";
+        nameInput.closest(".atlas-form-field").hidden = decision.action !== "create";
+      });
+    }
+
+    function atlasReadWonderdraftFileText_(file) {
+      if (file && typeof file.text === "function") return file.text();
+      return new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function () { resolve(String(reader.result || "")); };
+        reader.onerror = function () { reject(reader.error || new Error("Could not read the TXT file.")); };
+        reader.readAsText(file);
+      });
+    }
+
+    function atlasDecodeWonderdraftImage_(objectUrl) {
+      return new Promise(function (resolve, reject) {
+        var image = new Image();
+        image.onload = function () {
+          resolve({ width: Number(image.naturalWidth) || 0, height: Number(image.naturalHeight) || 0 });
+          image.onload = null;
+          image.onerror = null;
+          image.src = "";
+        };
+        image.onerror = function () {
+          reject(new Error("The selected map image could not be decoded by the browser."));
+          image.onload = null;
+          image.onerror = null;
+          image.src = "";
+        };
+        image.src = objectUrl;
+      });
+    }
+
+    function atlasValidateWonderdraftFiles_() {
+      var state = atlasWorkspace.wonderdraftImport;
+      if (!state || state.parsing || state.saving) return Promise.resolve(false);
+      state.error = "";
+      state.status = "";
+      if (!state.imageFile || !state.sourceFile) {
+        state.error = "Choose a rendered map image and the extracted Wonderdraft TXT.";
+        renderAtlasWonderdraftImportSection_();
+        return Promise.resolve(false);
+      }
+      if (state.imageFile.size > ATLAS_WONDERDRAFT_MAX_IMAGE_BYTES) {
+        state.error = "Map image exceeds the 100 MB import limit.";
+        renderAtlasWonderdraftImportSection_();
+        return Promise.resolve(false);
+      }
+      if (state.sourceFile.size > WONDERDRAFT_MAX_TEXT_LENGTH) {
+        state.error = "TXT exceeds the 5 MB import limit.";
+        renderAtlasWonderdraftImportSection_();
+        return Promise.resolve(false);
+      }
+      state.parsing = true;
+      state.status = "Reading and validating both files…";
+      renderAtlasWonderdraftImportSection_();
+      return Promise.all([
+        atlasReadWonderdraftFileText_(state.sourceFile),
+        state.imageFile.slice(0, 24).arrayBuffer(),
+        atlasDecodeWonderdraftImage_(state.imageUrl)
+      ]).then(function (parts) {
+        var parsed = parseWonderdraft(parts[0]);
+        var imageFormat = readWonderdraftImageFormat(new Uint8Array(parts[1]));
+        var dimensions = imageFormat === "png"
+          ? readWonderdraftPngDimensions(new Uint8Array(parts[1]))
+          : parts[2];
+        if (!dimensions.width || !dimensions.height || dimensions.width > 50000 || dimensions.height > 50000 ||
+            dimensions.width * dimensions.height > 40000000) {
+          throw new Error("Image dimensions exceed the 40-megapixel import limit.");
+        }
+        if (dimensions.width !== parts[2].width || dimensions.height !== parts[2].height) {
+          throw new Error("Image header dimensions do not match the decoded image dimensions.");
+        }
+        state.parsedMap = parsed;
+        state.imageFormat = imageFormat;
+        state.imageDimensions = dimensions;
+        state.dimensionsMatch = dimensions.width === parsed.width && dimensions.height === parsed.height;
+        if (!state.dimensionsMatch) {
+          throw new Error("Image is " + dimensions.width + "×" + dimensions.height + " px, but the TXT declares " + parsed.width + "×" + parsed.height + " px. Choose a matching export.");
+        }
+        var existing = state.mode === "reimport" ? atlasWorkspace.features : [];
+        state.review = buildWonderdraftReviewCandidates(parsed, existing);
+        state.decisions = Object.create(null);
+        state.reviewPage = 0;
+        atlasWonderdraftEnsureDecisions_(state);
+        state.error = "";
+        state.status = "Files validated. Review the candidates below before importing.";
+        return true;
+      }).catch(function (error) {
+        state.parsedMap = null;
+        state.review = null;
+        state.dimensionsMatch = false;
+        state.error = String(error && error.message || error);
+        return false;
+      }).then(function (ok) {
+        state.parsing = false;
+        renderAtlasWonderdraftImportSection_();
+        return ok;
+      });
+    }
+
+    function atlasWonderdraftDecisionCandidates_(state) {
+      return (state.review && state.review.candidates || []).map(function (candidate) {
+        return Object.assign({}, candidate, state.decisions[candidate.id] || {});
+      });
+    }
+
+    function atlasValidateWonderdraftDecisions_(state, seriesId) {
+      var entities = atlasCodexEntitiesForSeries_(seriesId);
+      var decisions = atlasWonderdraftDecisionCandidates_(state);
+      for (var i = 0; i < decisions.length; i++) {
+        var candidate = decisions[i];
+        var action = String(candidate.action || "review");
+        var label = candidate.name || "unnamed candidate";
+        if (action === "review") return "Review the Codex decision for '" + label + "'.";
+        if (action === "keep" && !candidate.existingCodexId) return "There is no existing Codex link to keep for '" + label + "'.";
+        if (action === "link") {
+          var entityId = Number(candidate.entityId) || 0;
+          var entity = entities.filter(function (item) { return Number(item.id) === entityId; })[0];
+          if (!entity || atlasCodexEntityTypeKey_(entity) !== "location") return "Choose an active Codex location for '" + label + "'.";
+        }
+        if (action === "create" && !String(candidate.name || "").trim()) return "Enter a Codex location name for this candidate.";
+        if (["keep", "link", "create", "unlink"].indexOf(action) < 0) return "Choose a valid decision for '" + label + "'.";
+      }
+      return "";
+    }
+
+    function atlasWonderdraftSha256_(file) {
+      if (!window.crypto || !window.crypto.subtle || typeof window.crypto.subtle.digest !== "function") {
+        return Promise.reject(new Error("Secure file hashing is unavailable in this browser context."));
+      }
+      return file.arrayBuffer().then(function (buffer) {
+        return window.crypto.subtle.digest("SHA-256", buffer);
+      }).then(function (digest) {
+        return Array.prototype.map.call(new Uint8Array(digest), function (byte) {
+          return byte.toString(16).padStart(2, "0");
+        }).join("");
+      });
+    }
+
+    function atlasWonderdraftStorageToken_() {
+      var random = new Uint8Array(12);
+      if (window.crypto && typeof window.crypto.getRandomValues === "function") window.crypto.getRandomValues(random);
+      else for (var i = 0; i < random.length; i++) random[i] = Math.floor(Math.random() * 256);
+      return Date.now().toString(36) + "-" + Array.prototype.map.call(random, function (byte) {
+        return byte.toString(16).padStart(2, "0");
+      }).join("");
+    }
+
+    function atlasWonderdraftUpload_(file, path, contentType) {
+      if (typeof sbClient === "undefined" || !sbClient) return Promise.reject(new Error("Supabase is not configured."));
+      return sbClient.storage.from("wonderdraft-maps").upload(path, file, {
+        contentType: contentType,
+        cacheControl: "3600",
+        upsert: false
+      }).then(function (result) {
+        if (result.error) throw result.error;
+        return path;
+      });
+    }
+
+    function atlasWonderdraftRememberCodexLocation_(seriesId, entity) {
+      if (!entity || !Number(entity.id) || typeof codexCache === "undefined") return;
+      entity.codex_entity_types = entity.codex_entity_types || {
+        key: "location",
+        name_singular: "Location",
+        name_plural: "Locations"
+      };
+      if (!codexCache.entitiesBySeries) codexCache.entitiesBySeries = {};
+      if (!codexCache.entitiesBySeries[seriesId]) codexCache.entitiesBySeries[seriesId] = [];
+      var existing = codexCache.entitiesBySeries[seriesId].some(function (row) { return Number(row.id) === Number(entity.id); });
+      if (!existing) codexCache.entitiesBySeries[seriesId].push(entity);
+    }
+
+    function atlasCreateWonderdraftCodexLocations_(state, seriesId) {
+      var candidates = state.review.candidates;
+      var chain = Promise.resolve();
+      candidates.forEach(function (candidate) {
+        var decision = state.decisions[candidate.id];
+        if (!decision || decision.action !== "create" || Number(decision.createdEntityId)) return;
+        chain = chain.then(function () {
+          var name = String(decision.name || "").trim();
+          var typeId = typeof getCodexEntityTypeId_ === "function" ? getCodexEntityTypeId_(seriesId, "location") : 0;
+          return atlasCall_("saveCodexEntity", [seriesId, typeId, JSON.stringify({
+            name: name,
+            entity_type_key: "location",
+            scope: "series",
+            status: "active",
+            canon_status: "draft",
+            parent_location_id: Number(state.ownerLocationId) || null,
+            custom_data: { created_from: "wonderdraft_import" }
+          })]).then(function (result) {
+            if (!result.entity || !Number(result.entity.id)) throw new Error("Codex did not return the created location.");
+            decision.createdEntityId = Number(result.entity.id);
+            atlasWonderdraftRememberCodexLocation_(seriesId, result.entity);
+          });
+        });
+      });
+      return chain;
+    }
+
+    function atlasSaveWonderdraftImport_() {
+      var state = atlasWorkspace.wonderdraftImport;
+      if (!state || state.saving) return Promise.resolve(false);
+      var seriesId = atlasWonderdraftSeriesId_(state);
+      if (!seriesId) {
+        state.error = "Select a series before importing a map.";
+        renderAtlasWonderdraftImportSection_();
+        return Promise.resolve(false);
+      }
+      var selectedProject = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+      if (Number(selectedProject && selectedProject.series_id) !== seriesId) {
+        state.error = "The selected project changed while this import was open. Cancel and restart it in the correct series.";
+        renderAtlasWonderdraftImportSection_();
+        return Promise.resolve(false);
+      }
+      if (!state.parsedMap || !state.review || !state.imageFile || !state.sourceFile || !state.dimensionsMatch) {
+        state.error = "Validate the map image and TXT before saving.";
+        renderAtlasWonderdraftImportSection_();
+        return Promise.resolve(false);
+      }
+      var decisionError = atlasValidateWonderdraftDecisions_(state, seriesId);
+      if (decisionError) {
+        state.error = decisionError;
+        renderAtlasWonderdraftImportSection_();
+        return Promise.resolve(false);
+      }
+      if (state.mode === "new") {
+        var nameInput = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasWonderdraftMapName");
+        state.mapName = String(nameInput && nameInput.value || state.mapName || "").trim() || "Wonderdraft map";
+        var ownerInput = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasWonderdraftOwner");
+        state.ownerLocationId = Number(ownerInput && ownerInput.value) || null;
+      }
+      var realWidthInput = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasWonderdraftRealWidth");
+      var unitsInput = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasWonderdraftUnits");
+      var physicalWidth = realWidthInput && realWidthInput.value !== "" ? Number(realWidthInput.value) : null;
+      state.units = String(unitsInput && unitsInput.value || state.units || "mi");
+      if (physicalWidth != null && (!isFinite(physicalWidth) || physicalWidth <= 0)) {
+        state.error = "Real-world map width must be a positive number, or left blank.";
+        renderAtlasWonderdraftImportSection_();
+        return Promise.resolve(false);
+      }
+      state.realWidth = physicalWidth == null ? "" : physicalWidth;
+      state.saving = true;
+      state.error = "";
+      state.status = "Preparing private source files…";
+      renderAtlasWonderdraftImportSection_();
+
+      var uploadedPaths = [];
+      var revisionId = null;
+      var mapId = Number(state.mapId) || 0;
+      var token = atlasWonderdraftStorageToken_();
+      var basePath = "series/" + seriesId + "/imports/" + token + "/";
+      var imageFormat = state.imageFormat || "png";
+      var imageExtension = imageFormat === "jpeg" ? "jpg" : imageFormat;
+      var imageContentType = imageFormat === "jpeg" ? "image/jpeg" : "image/" + imageFormat;
+      var imagePath = basePath + "map." + imageExtension;
+      var sourcePath = basePath + "source.txt";
+      var featureRows = null;
+
+      function failPendingRevision_(error) {
+        if (!revisionId) return Promise.resolve();
+        return atlasCall_("failAtlasMapRevision", [mapId, revisionId, String(error && error.message || error)])
+          .catch(function () {});
+      }
+
+      function uploadFiles_() {
+        state.status = "Hashing and uploading the map image and original TXT to private storage…";
+        renderAtlasWonderdraftImportSection_();
+        return Promise.all([
+          atlasWonderdraftSha256_(state.imageFile),
+          atlasWonderdraftSha256_(state.sourceFile)
+        ]).then(function (hashes) {
+          state.fileHashes = { image: hashes[0], source: hashes[1] };
+          return atlasWonderdraftUpload_(state.imageFile, imagePath, imageContentType)
+            .then(function (path) {
+              uploadedPaths.push(path);
+              return atlasWonderdraftUpload_(state.sourceFile, sourcePath, "text/plain; charset=utf-8");
+            }).then(function (path) {
+              uploadedPaths.push(path);
+            });
+        });
+      }
+
+      function createMapIfNeeded_() {
+        if (mapId) return Promise.resolve();
+        var record = {
+          series_id: seriesId,
+          owner_location_id: state.ownerLocationId || null,
+          name: state.mapName,
+          map_type: "region",
+          units: state.units,
+          map_width: state.parsedMap.width,
+          map_height: state.parsedMap.height,
+          units_per_map_unit: physicalWidth != null ? physicalWidth / state.parsedMap.width : null,
+          calibration_method: physicalWidth != null ? "dimensions" : "schematic",
+          style_preset: "natural",
+          background_image_url: null
+        };
+        return atlasCall_("saveAtlasMap", [JSON.stringify(record)]).then(function (result) {
+          if (!result.map || !Number(result.map.id)) throw new Error("Atlas did not return the new map record.");
+          mapId = Number(result.map.id);
+          state.mapId = mapId;
+          state.mode = "reimport";
+          state.mapName = String(result.map.name || state.mapName);
+        });
+      }
+
+      function saveRevision_() {
+        state.status = "Saving the map revision…";
+        renderAtlasWonderdraftImportSection_();
+        return atlasCall_("listAtlasMapRevisions", [mapId]).then(function (result) {
+          var revisions = result.revisions || [];
+          var revisionNumber = revisions.reduce(function (max, revision) {
+            return Math.max(max, Number(revision.revision_number) || 0);
+          }, 0) + 1;
+          var revision = {
+            map_id: mapId,
+            revision_number: revisionNumber,
+            source_version: state.parsedMap.sourceVersion,
+            source_hash: state.fileHashes.source,
+            image_hash: state.fileHashes.image,
+            source_file_name: String(state.sourceFile.name || "wonderdraft-map.txt"),
+            image_file_name: String(state.imageFile.name || "wonderdraft-map.png"),
+            source_storage_path: sourcePath,
+            image_storage_path: imagePath,
+            width: state.parsedMap.width,
+            height: state.parsedMap.height,
+            scale_value: physicalWidth != null ? physicalWidth / state.parsedMap.width : null,
+            scale_unit: physicalWidth != null ? state.units : null
+          };
+          return atlasCall_("saveAtlasMapRevision", [JSON.stringify(revision)]).then(function (saved) {
+            revisionId = Number(saved.revision && saved.revision.id) || 0;
+            state.revisionId = revisionId;
+            if (!revisionId) throw new Error("Atlas did not return the pending map revision.");
+            return revisionNumber;
+          });
+        });
+      }
+
+      function commitFeatures_(revisionNumber) {
+        state.status = "Applying reviewed Codex links and activating the revision…";
+        renderAtlasWonderdraftImportSection_();
+        var candidates = atlasWonderdraftDecisionCandidates_(state);
+        candidates.forEach(function (candidate) {
+          var decision = state.decisions[candidate.id] || {};
+          candidate.createdEntityId = Number(decision.createdEntityId) || null;
+        });
+        featureRows = buildWonderdraftImportFeatures(state.parsedMap, {
+          candidates: candidates,
+          fingerprints: state.review.fingerprints
+        });
+        return atlasCall_("commitAtlasMapRevision", [mapId, revisionId, JSON.stringify(featureRows)]).then(function (result) {
+          return { revisionNumber: revisionNumber, commit: result.commit || {} };
+        });
+      }
+
+      var chain = uploadFiles_()
+        .then(function () { return atlasCreateWonderdraftCodexLocations_(state, seriesId); })
+        .then(createMapIfNeeded_)
+        .then(saveRevision_)
+        .then(commitFeatures_)
+        .then(function (result) {
+          state.status = "Imported revision " + result.revisionNumber + " (" + Number(result.commit.imported_features || 0) + " source features).";
+          atlasWorkspace.status = state.status;
+          atlasWonderdraftReleasePreview_(state);
+          atlasWorkspace.importing = false;
+          atlasWorkspace.wonderdraftImport = null;
+          atlasWorkspace.activeMapId = null;
+          atlasWorkspace.activeMap = null;
+          atlasUnmountMap_();
+          return loadAtlasDataForSelectedProject().then(function () {
+            return selectAtlasMap(mapId);
+          }).then(function () {
+            atlasWorkspace.status = "Imported revision " + result.revisionNumber + " successfully.";
+            renderAtlasWorkspace();
+            return true;
+          });
+        })
+        .catch(function (error) {
+          return failPendingRevision_(error).then(function () {
+            if (!revisionId && uploadedPaths.length && typeof sbClient !== "undefined" && sbClient) {
+              return sbClient.storage.from("wonderdraft-maps").remove(uploadedPaths).catch(function () {});
+            }
+          }).then(function () {
+            if (!mapId) return null;
+            return loadAtlasDataForSelectedProject().then(function () {
+              if ((atlasWorkspace.maps || []).some(function (map) { return Number(map.id) === mapId; })) {
+                return selectAtlasMap(mapId);
+              }
+              return null;
+            }).catch(function () { return null; });
+          }).then(function () {
+            state.saving = false;
+            state.error = String(error && error.message || error);
+            state.status = revisionId ? "The import did not activate. The failed source revision is retained for diagnosis; existing links/map data remain active." : "";
+            renderAtlasWonderdraftImportSection_();
+            return false;
+          });
+        });
+      return chain;
+    }

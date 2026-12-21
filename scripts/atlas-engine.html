@@ -21,15 +21,47 @@
         maxZoom: opts.maxZoom != null ? opts.maxZoom : 4,
         zoomSnap: opts.zoomSnap != null ? opts.zoomSnap : 0.125,
         zoomDelta: opts.zoomDelta != null ? opts.zoomDelta : 0.25,
-        wheelPxPerZoomLevel: opts.wheelPxPerZoomLevel || 120,
+         wheelPxPerZoomLevel: opts.wheelPxPerZoomLevel || 480,
         wheelDebounceTime: opts.wheelDebounceTime != null ? opts.wheelDebounceTime : 50,
         attributionControl: false
       });
-      map.fitBounds(bounds, { padding: [24, 24] });
       map.atlasBounds = bounds;
       map.atlasUnits = { width: mapUnitsWidth, height: mapUnitsHeight };
+      map.atlasFitBoundsPadding = opts.fitBoundsPadding || [24, 24];
+      map.atlasConfiguredMinZoom = map.options.minZoom;
+      map.atlasMinZoomToBounds = !!opts.minZoomToBounds;
+      map.fitBounds(bounds, { padding: map.atlasFitBoundsPadding });
+      if (map.atlasMinZoomToBounds) {
+        atlasUpdateBoundsMinZoom_(map);
+        map.on("resize", function () { atlasUpdateBoundsMinZoom_(map); });
+      }
       atlasEnableLiveInteraction_(map);
       return map;
+    }
+
+    function atlasUpdateBoundsMinZoom_(map) {
+      if (!map || !map.atlasMinZoomToBounds || !map.atlasBounds || !map.getSize) return false;
+      var size = map.getSize();
+      if (!size || !(size.x > 0) || !(size.y > 0) || typeof map.setMinZoom !== "function") return false;
+      var currentMinZoom = map.options.minZoom;
+      var fitZoom;
+      try {
+        // getBoundsZoom applies _limitZoom, so temporarily use the map's
+        // configured floor rather than its previous size-derived floor.
+        map.options.minZoom = map.atlasConfiguredMinZoom;
+        fitZoom = map.getBoundsZoom(map.atlasBounds, false, L.point(
+          Number(map.atlasFitBoundsPadding[0]) || 0,
+          Number(map.atlasFitBoundsPadding[1]) || 0
+        ));
+      } finally {
+        map.options.minZoom = currentMinZoom;
+      }
+      if (!isFinite(fitZoom)) return false;
+      var configuredMinZoom = Number(map.atlasConfiguredMinZoom);
+      if (!isFinite(configuredMinZoom)) configuredMinZoom = -16;
+      var nextMinZoom = Math.max(configuredMinZoom, fitZoom);
+      if (Math.abs(Number(map.options.minZoom) - nextMinZoom) > 1e-7) map.setMinZoom(nextMinZoom);
+      return true;
     }
 
     // ---- live interaction (author request: the map must update WHILE
@@ -66,6 +98,7 @@
           if (this._mapPane) L.DomUtil.removeClass(this._mapPane, "leaflet-zoom-anim");
           this._animatingZoom = false;
           delete this._tempFireZoomEvent;
+          delete this._atlasZoomStartZoom;
         };
 
         // Stock _animateZoom, except the transition-end timer restarts
@@ -73,6 +106,12 @@
         // transition actually finishes instead of snapping early.
         proto._animateZoom = function (center, zoom, startAnim, noUpdate) {
           if (!this._mapPane) return;
+          // Retargeted layers must keep using the zoom at which the CSS
+          // transform began. Leaflet updates map._zoom to each target,
+          // so ImageOverlay.getZoomScale(event.zoom) drifts after the
+          // first wheel tick unless we retain this stable origin.
+          if (startAnim && !this._animatingZoom) this._atlasZoomStartZoom = this._zoom;
+          if (this._atlasZoomStartZoom == null) this._atlasZoomStartZoom = this._zoom;
           this._animateToCenter = center;
           this._animateToZoom = zoom;
           // Reveal-proofing: the animation is about to SHOW whatever it
@@ -87,6 +126,15 @@
           this._move(this._animateToCenter, this._animateToZoom, undefined, true);
           clearTimeout(this._atlasZoomEndTimer);
           this._atlasZoomEndTimer = setTimeout(this._onZoomTransitionEnd.bind(this), ATLAS_ZOOM_ANIMATION_MS);
+        };
+
+        var stockZoomTransitionEnd = proto._onZoomTransitionEnd;
+        proto._onZoomTransitionEnd = function () {
+          try {
+            return stockZoomTransitionEnd.apply(this, arguments);
+          } finally {
+            delete this._atlasZoomStartZoom;
+          }
         };
 
         // A zoom request during an animation RETARGETS the running CSS

@@ -155,6 +155,22 @@
         if (this._queues[areaName]) this._queues[areaName].pending = null;
       },
 
+      cancelAutosave(areaName) {
+        if (this._timers[areaName]) {
+          clearTimeout(this._timers[areaName]);
+          this._timers[areaName] = null;
+        }
+        var q = this._queues[areaName];
+        if (q && q.pending && q.pending.autosave !== false) q.pending = null;
+        this._offlineQueue = this._offlineQueue.filter(function (item) {
+          return item.area !== areaName || (item.payload && item.payload.autosave === false);
+        });
+        if (!this._offlineQueue.length && this._offlineRetryTimer) {
+          clearInterval(this._offlineRetryTimer);
+          this._offlineRetryTimer = null;
+        }
+      },
+
       cancelAll() {
         Object.keys(this._queues).forEach((areaName) => {
           this.cancel(areaName);
@@ -249,6 +265,10 @@
         if (retryCountEl) c.offlineRetryCount = Number(retryCountEl.value) || 3;
         if (retryIntervalEl) c.offlineRetryIntervalMs = Number(retryIntervalEl.value) || 5000;
         this.saveConfig();
+        ["workspace", "planOutline"].forEach((areaName) => {
+          var area = c.areas[areaName];
+          if (!c.enabled || !area || !area.enabled) this.cancelAutosave(areaName);
+        });
         return c;
       },
 

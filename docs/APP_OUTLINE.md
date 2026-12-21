@@ -195,11 +195,14 @@ PLAN: addPlanChapter() / deletePlanNode() / drag-drop reorder
 WRITING: Chapter title blur
   → syncSegmentTitleToOutline(scope, newTitle)
   → renderPlanOutline()
-  → schedulePlanOutlineSave()
+  → schedulePlanOutlineSave() + scheduleWritingWorkspaceAutoSave()
 
 WRITING: saveWritingWorkspaceDraft()
-  → Promise.all([saveDraftSections, savePlanOutline()])
-    → document_sections (draft) + projects.outline
+  → captures an immutable project-bound snapshot
+  → serializes writes per project
+  → saves changed draft, outline, notes, fixes, and header-image references
+  → keeps a local recovery copy until required writes succeed
+  → document_sections (draft/notes/fixes/headers) + projects.outline
 ```
 
 ### CODEX → WRITING (Read)
@@ -275,9 +278,9 @@ CODEX: Series Knowledge tab
 
 | Area | Debounce | Save Target |
 |---|---|---|
-| `workspace` | 1800ms | `saveWritingWorkspaceDraft()` → document_sections (draft) + projects.outline |
+| `workspace` | 1800ms | Project-bound Writing snapshot → draft sections and changed Writing metadata |
 | `projectDetails` | 700ms | `saveSelectedProject()` → projects table |
-| `planOutline` | 3000ms | `savePlanOutline()` → projects.outline |
+| `planOutline` | 3000ms | Serialized project-bound `savePlanOutline()` → projects.outline |
 | `resources` | 2000ms | `saveResourceEditor()` → general_resources |
 | `seriesKnowledge` | 2000ms | Series knowledge save → documents |
 | `writingCodex` | 1000ms | Codex entity save → codex_entities |

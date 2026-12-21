@@ -8,13 +8,11 @@
     // ============================================================
 
     var ATLAS_FEATURE_GROUPS = [
-      { id: "water", label: "Water", types: ["river", "lake"], tools: ["select", "river", "lake"] },
-      { id: "land", label: "Land", types: ["landmass"], tools: ["select", "landmass", "freehand"] },
-      { id: "paths", label: "Paths", types: ["road"], tools: ["select", "road"] },
-      { id: "symbols", label: "Symbols", types: ["asset", "scatter"], tools: ["select", "stamp", "scatter"] },
-      { id: "regions", label: "Regions", types: ["region", "field"], tools: ["select", "region", "field"] },
-      { id: "labels", label: "Labels", types: ["label"], tools: ["select", "label"] },
-      { id: "overlay", label: "Overlay", types: ["overlay"], tools: ["select", "background"] }
+      { id: "places", label: "Places", types: ["wonderdraft_place", "wonderdraft_label", "wonderdraft_symbol"], tools: ["select"] },
+      { id: "paths", label: "Paths", types: ["wonderdraft_path"], tools: ["select"] },
+      { id: "territories", label: "Territories", types: ["wonderdraft_territory"], tools: ["select"] },
+      { id: "legacy", label: "Legacy map art", types: ["landmass", "lake", "river", "road", "region", "field", "asset", "scatter", "label", "terrain_base", "terrain_stroke"], tools: ["select"] },
+      { id: "overlay", label: "Map image", types: ["overlay"], tools: ["select"] }
     ];
 
     function atlasFeatureCategoryForType_(featureType) {
@@ -33,7 +31,7 @@
     }
 
     function atlasFeatureCategoryHasMapSettings_(category) {
-      return category === "water" || category === "land" || category === "overlay";
+      return false;
     }
 
     function atlasLabelColorPickerValue_(value, fallback) {
@@ -129,8 +127,12 @@
       assetFilter: "",
       assetCategory: "",
       selectedLayerId: null,
-      activeFeatureCategory: "water",
-      categoryVisibility: { water: true, land: true, paths: true, symbols: true, regions: true, labels: true, overlay: true },
+      activeFeatureCategory: "places",
+      categoryVisibility: { places: true, paths: true, territories: true, legacy: false, overlay: true },
+      terrainBrush: { radius: 32, strength: 0.35, roughness: 0.7 },
+      terrainSaving: false,
+      importing: false,
+      wonderdraftImport: null,
       leftSelectionMode: "project",
       loading: false,
       loadingPromise: null,
@@ -147,7 +149,7 @@
         atlasRegisterSaveChannel_();
         if (el.atlasMapNew) {
           bindUiOnce(el.atlasMapNew, "atlas-map-new", "click", function () {
-            atlasBeginCreateMap_();
+            atlasBeginWonderdraftImport_();
           });
         }
         if (el.atlasLayerNew) {
@@ -179,13 +181,24 @@
             "atlas-tool-river": el.atlasToolRiver,
             "atlas-tool-stamp": el.atlasToolStamp,
             "atlas-tool-scatter": el.atlasToolScatter,
-            "atlas-tool-label": el.atlasToolLabel
+            "atlas-tool-label": el.atlasToolLabel,
+            "atlas-tool-terrain-generate": el.atlasToolTerrainGenerate,
+            "atlas-tool-terrain-draw": el.atlasToolTerrainDraw,
+            "atlas-tool-terrain-erase": el.atlasToolTerrainErase,
+            "atlas-tool-terrain-raise": el.atlasToolTerrainRaise,
+            "atlas-tool-terrain-lower": el.atlasToolTerrainLower,
+            "atlas-tool-terrain-paint": el.atlasToolTerrainPaint
           };
           Object.keys(atlasToolButtons).forEach(function (key) {
             var btn = atlasToolButtons[key];
             if (!btn) return;
             bindUiOnce(btn, key, "click", function () {
-              atlasEditorSetTool_(key.replace("atlas-tool-", ""));
+              var tool = key.replace("atlas-tool-", "").replace(/-([a-z])/g, function (_, letter) {
+                return letter.toUpperCase();
+              });
+              if (tool === "terrainGenerate") atlasTerrainGenerate_();
+              else if (tool.indexOf("terrain") === 0 && tool !== "terrainPaint") atlasTerrainActivateTool_(tool);
+              else if (tool !== "terrainPaint") atlasEditorSetTool_(tool);
             });
           });
           bindUiOnce(el.atlasUndoBtn, "atlas-undo", "click", function () {
@@ -307,6 +320,20 @@
         atlasWorkspace.activeMap = record;
         atlasCanvas.record = record;
         if (atlasCanvas.presetName !== record.style_preset) atlasApplyStylePreset_(record.style_preset);
+        if (record.active_revision_id) {
+          return atlasCall_("getAtlasMapActiveRevision", [id]).then(function (active) {
+            if (atlasWorkspace.activeMapId !== id) return false;
+            record.wonderdraft_image_url = active.image_url || record.wonderdraft_image_url || "";
+            if (atlasCanvas.backgroundLayer && record.wonderdraft_image_url) {
+              atlasCanvas.backgroundLayer.setUrl(record.wonderdraft_image_url);
+            }
+            renderAtlasWorkspace();
+            return true;
+          }).catch(function () {
+            renderAtlasWorkspace();
+            return true;
+          });
+        }
         renderAtlasWorkspace();
         return Promise.resolve(true);
       }
@@ -317,11 +344,21 @@
       renderAtlasWorkspace();
       return Promise.all([
         atlasCall_("listAtlasFeatures", [id]).catch(function () { return { features: [] }; }),
-        atlasCall_("listAtlasLayers", [id]).catch(function () { return { layers: [] }; })
+        atlasCall_("listAtlasLayers", [id]).catch(function () { return { layers: [] }; }),
+        atlasCall_("getAtlasMapActiveRevision", [id]).catch(function () { return { revision: null, image_url: "" }; })
       ]).then(function (results) {
         if (atlasWorkspace.activeMapId !== id) return false;
         atlasWorkspace.features = results[0].features || [];
         atlasWorkspace.layers = results[1].layers || [];
+        if (results[2] && results[2].revision) {
+          record.active_revision_id = results[2].revision.id;
+          record.active_revision_number = results[2].revision.revision_number;
+          record.wonderdraft_image_url = results[2].image_url || "";
+        } else {
+          delete record.active_revision_id;
+          delete record.active_revision_number;
+          delete record.wonderdraft_image_url;
+        }
         atlasWorkspace.selectedLayerId = null;
         atlasMountMap_(record, atlasWorkspace.features, atlasWorkspace.layers);
         renderAtlasLayerList();
@@ -475,17 +512,22 @@
       });
     }
 
-    function atlasArchiveMap_() {
-      var rec = atlasWorkspace.activeMap;
+    function atlasArchiveMap_(mapId) {
+      var id = Number(mapId || (atlasWorkspace.activeMap && atlasWorkspace.activeMap.id)) || 0;
+      var rec = (atlasWorkspace.maps || []).filter(function (map) { return Number(map.id) === id; })[0];
       if (!rec) return;
-      atlasCall_("deleteAtlasMap", [rec.id]).then(function () {
-        atlasWorkspace.activeMapId = null;
-        atlasWorkspace.activeMap = null;
-        atlasUnmountMap_();
-        atlasWorkspace.status = "Map archived - it can be restored below.";
+      if (typeof confirm === "function" && !confirm(
+          "Delete '" + String(rec.name || "Untitled map") + "'? It and its map data will move to Archived, where you can restore it.")) return;
+      atlasCall_("deleteAtlasMap", [id]).then(function () {
+        if (Number(atlasWorkspace.activeMapId) === id) {
+          atlasWorkspace.activeMapId = null;
+          atlasWorkspace.activeMap = null;
+          atlasUnmountMap_();
+        }
+        atlasWorkspace.status = "Map deleted and moved to Archived; it can be restored below.";
         return loadAtlasDataForSelectedProject();
       }).catch(function (err) {
-        atlasWorkspace.status = "Could not archive map: " + (err && err.message || err);
+        atlasWorkspace.status = "Could not delete map: " + (err && err.message || err);
         renderAtlasWorkspace();
       });
     }
@@ -578,15 +620,18 @@
       if (!atlasWorkspace.maps.length && !atlasWorkspace.creating) {
         html += '<div class="atlas-empty-state">' +
           '<div class="atlas-empty-title">No maps yet</div>' +
-          '<div class="tiny muted">Create the first map for this series with the + button.</div>' +
+          '<div class="tiny muted">Import a Wonderdraft map image and extracted TXT to add the first map for this series.</div>' +
           '</div>';
       }
       html += atlasWorkspace.maps.map(function (m) {
         var cls = "atlas-map-item" + (m.id === atlasWorkspace.activeMapId ? " is-active" : "");
-        return '<button type="button" class="' + cls + '" data-atlas-map-id="' + Number(m.id) + '">' +
+        return '<div class="atlas-map-row">' +
+          '<button type="button" class="' + cls + '" data-atlas-map-id="' + Number(m.id) + '">' +
           '<span class="atlas-map-name"></span>' +
           '<span class="tiny muted atlas-map-type"></span>' +
-          '</button>';
+          '</button>' +
+          '<button type="button" class="atlas-map-delete-btn" data-atlas-delete-id="' + Number(m.id) + '" title="Delete map; it can be restored from Archived">Delete</button>' +
+          '</div>';
       }).join("");
       if (atlasWorkspace.archivedMaps.length) {
         html += '<div class="atlas-archived-title tiny muted">Archived</div>';
@@ -606,6 +651,13 @@
         btn.querySelector(".atlas-map-type").textContent = String(m.map_type || "");
         bindUiOnce(btn, "atlas-map-select", "click", function () {
           selectAtlasMap(m.id);
+        });
+      });
+      Array.prototype.forEach.call(el.atlasMapList.querySelectorAll(".atlas-map-delete-btn[data-atlas-delete-id]"), function (btn, i) {
+        var m = atlasWorkspace.maps[i];
+        bindUiOnce(btn, "atlas-map-delete", "click", function (ev) {
+          ev.stopPropagation();
+          atlasArchiveMap_(m.id);
         });
       });
       Array.prototype.forEach.call(el.atlasMapList.querySelectorAll(".atlas-map-archived"), function (row, i) {
@@ -671,13 +723,19 @@
         stamp: el.atlasToolStamp,
         scatter: el.atlasToolScatter,
         label: el.atlasToolLabel,
+        terrainGenerate: el.atlasToolTerrainGenerate,
+        terrainDraw: el.atlasToolTerrainDraw,
+        terrainErase: el.atlasToolTerrainErase,
+        terrainRaise: el.atlasToolTerrainRaise,
+        terrainLower: el.atlasToolTerrainLower,
+        terrainPaint: el.atlasToolTerrainPaint,
         background: el.atlasToolBackground
       };
       Object.keys(buttons).forEach(function (tool) {
         var button = buttons[tool];
         if (!button) return;
         button.hidden = isProject || group.tools.indexOf(tool) < 0;
-        button.disabled = isProject || !atlasWorkspace.activeMap || !visible;
+        button.disabled = tool === "terrainPaint" || isProject || !atlasWorkspace.activeMap || !visible;
       });
     }
 
@@ -843,6 +901,218 @@
       });
     }
 
+    var atlasTerrainLayerCreatePromises_ = Object.create(null);
+    var atlasTerrainCompactionPromises_ = Object.create(null);
+    var ATLAS_TERRAIN_UNDO_LIMIT = 10;
+    var ATLAS_TERRAIN_BAKE_AT = 20;
+
+    function atlasTerrainLayerForMap_() {
+      return (atlasWorkspace.layers || []).filter(function (layer) {
+        return layer.layer_type === "terrain";
+      })[0] || null;
+    }
+
+    // Terrain edits always go to their own saved layer. The layer is
+    // created lazily the first time a sculpt action is used, so existing
+    // maps and their artwork stacks remain untouched.
+    function atlasEnsureTerrainLayer_() {
+      var mapRecord = atlasWorkspace.activeMap;
+      if (!mapRecord || !mapRecord.id) return Promise.resolve(null);
+      var existing = atlasTerrainLayerForMap_();
+      if (existing) return Promise.resolve(existing);
+      var mapId = Number(mapRecord.id);
+      if (atlasTerrainLayerCreatePromises_[mapId]) return atlasTerrainLayerCreatePromises_[mapId];
+      var position = (atlasWorkspace.layers || []).reduce(function (max, layer) {
+        return Math.max(max, Number(layer.position) || 0);
+      }, -1) + 1;
+      var request = atlasCall_("saveAtlasLayer", [JSON.stringify({
+        map_id: mapId,
+        name: "Sculpted Land",
+        layer_type: "terrain",
+        position: position,
+        visible: true,
+        locked: false,
+        opacity: 1
+      })]).then(function (res) {
+        var layer = res.layer;
+        if (Number(atlasWorkspace.activeMapId) === mapId) {
+          atlasWorkspace.layers.push(layer);
+          atlasWorkspace.layers.sort(function (a, b) { return Number(a.position) - Number(b.position); });
+          atlasWorkspace.selectedLayerId = layer.id;
+          atlasMountMap_(atlasWorkspace.activeMap, atlasWorkspace.features, atlasWorkspace.layers);
+          renderAtlasWorkspace();
+        }
+        delete atlasTerrainLayerCreatePromises_[mapId];
+        return layer;
+      }, function (err) {
+        delete atlasTerrainLayerCreatePromises_[mapId];
+        throw err;
+      });
+      atlasTerrainLayerCreatePromises_[mapId] = request;
+      return request;
+    }
+
+    function atlasTerrainLayerIsEditable_(layer) {
+      if (!layer) return false;
+      if (layer.locked) {
+        atlasWorkspace.status = "Unlock the Sculpted Land layer before editing it.";
+        renderAtlasWorkspace();
+        return false;
+      }
+      if (layer.visible === false) {
+        atlasWorkspace.status = "Show the Sculpted Land layer before editing it.";
+        renderAtlasWorkspace();
+        return false;
+      }
+      return true;
+    }
+
+    function atlasTerrainActivateTool_(tool) {
+      if (!atlasWorkspace.activeMap || atlasWorkspace.terrainSaving) return;
+      atlasEnsureTerrainLayer_().then(function (layer) {
+        if (!layer || Number(atlasWorkspace.activeMapId) !== Number(layer.map_id)) return;
+        if (!atlasTerrainLayerIsEditable_(layer)) return;
+        atlasWorkspace.selectedLayerId = layer.id;
+        atlasWorkspace.status = "";
+        atlasEditorSetTool_(tool);
+        renderAtlasLayerList();
+        renderAtlasInspector();
+      }).catch(function (err) {
+        atlasWorkspace.status = "Could not prepare the sculpt layer: " + ((err && err.message) || err);
+        renderAtlasWorkspace();
+      });
+    }
+
+    function atlasTerrainGenerate_() {
+      if (!atlasWorkspace.activeMap || atlasWorkspace.terrainSaving) return;
+      atlasEnsureTerrainLayer_().then(function (layer) {
+        if (!layer || Number(atlasWorkspace.activeMapId) !== Number(layer.map_id)) return;
+        if (!atlasTerrainLayerIsEditable_(layer)) return;
+        if (!atlasFeatureCategoryIdIsVisible_("terrain")) {
+          atlasWorkspace.status = "Show the Land Sculpt category before generating terrain.";
+          renderAtlasWorkspace();
+          return;
+        }
+        atlasWorkspace.selectedLayerId = layer.id;
+        atlasWorkspace.status = "";
+        atlasSetFeatureCategory_("terrain", false);
+        atlasEditorSetTool_("select");
+        atlasEditorCommitTerrainOperation_("generate", layer.id);
+      }).catch(function (err) {
+        atlasWorkspace.status = "Could not generate land: " + ((err && err.message) || err);
+        renderAtlasWorkspace();
+      });
+    }
+
+    function atlasTerrainTrimUndoHistory_(layerId) {
+      if (typeof atlasTerrainUnbakedStrokes_ !== "function" || typeof atlasHistory === "undefined") return [];
+      var active = atlasTerrainUnbakedStrokes_(atlasWorkspace.features || [], layerId);
+      var bakedIds = new Set(active.slice(0, Math.max(0, active.length - ATLAS_TERRAIN_UNDO_LIMIT)).map(function (feature) {
+        return Number(feature.id) || 0;
+      }));
+      if (!bakedIds.size) return [];
+      atlasHistory.undo = atlasHistory.undo.filter(function (record) { return !bakedIds.has(Number(record.featureId) || 0); });
+      atlasHistory.redo = atlasHistory.redo.filter(function (record) { return !bakedIds.has(Number(record.featureId) || 0); });
+      if (typeof atlasRefreshHistoryButtons_ === "function") atlasRefreshHistoryButtons_();
+      return Array.from(bakedIds);
+    }
+
+    // Keep at most ten editable terrain strokes and periodically bake
+    // older operations into a compact 8-bit height raster. Batching the
+    // bake (20 unbaked strokes -> snapshot + newest 10) avoids uploading
+    // a large image after every single brush gesture.
+    function atlasTerrainCompactLayer_(layerId) {
+      var key = Number(layerId) || 0;
+      var mapRecord = atlasWorkspace.activeMap;
+      if (!key || !mapRecord || typeof atlasTerrainUnbakedStrokes_ !== "function") return Promise.resolve(false);
+      if (atlasTerrainCompactionPromises_[key]) return atlasTerrainCompactionPromises_[key];
+      var features = atlasWorkspace.features || [];
+      var base = atlasTerrainBaseFeature_(features, key);
+      var unbaked = atlasTerrainUnbakedStrokes_(features, key);
+      if (unbaked.length < ATLAS_TERRAIN_BAKE_AT) return Promise.resolve(false);
+      var toBake = unbaked.slice(0, Math.max(0, unbaked.length - ATLAS_TERRAIN_UNDO_LIMIT));
+      if (!toBake.length) return Promise.resolve(false);
+      var mapId = Number(mapRecord.id);
+      var mapWidth = Math.max(1, Number(mapRecord.map_width) || 1200);
+      var mapHeight = Math.max(1, Number(mapRecord.map_height) || 800);
+      var toBakeIds = new Set(toBake.map(function (feature) { return Number(feature.id) || 0; }));
+      var fieldInputs = (base ? [base] : []).concat(toBake);
+      var bakedField = atlasTerrainRebuildField_(fieldInputs, key, mapWidth, mapHeight);
+      var lastBaked = toBake[toBake.length - 1];
+      var row = base ? JSON.parse(JSON.stringify(base)) : {
+        map_id: mapId,
+        layer_id: key,
+        feature_type: "terrain_base",
+        name: "Terrain matte snapshot",
+        style: {},
+        sort_order: -1
+      };
+      row.map_id = mapId;
+      row.layer_id = key;
+      row.feature_type = "terrain_base";
+      row.name = "Terrain matte snapshot";
+      row.style = {};
+      row.geometry = {
+        schemaVersion: 1,
+        type: "TerrainBase",
+        coordinates: [],
+        params: atlasTerrainSnapshotParams_(bakedField, lastBaked)
+      };
+
+      var savePromise = atlasCall_("saveAtlasFeature", [JSON.stringify(row)]).then(function (res) {
+        var savedBase = res.feature;
+        var sameMap = Number(atlasWorkspace.activeMapId) === mapId;
+        if (sameMap) {
+          var foundBase = atlasWorkspace.features.some(function (feature) {
+            return feature.feature_type === "terrain_base" && Number(feature.id) === Number(savedBase.id);
+          });
+          if (foundBase) {
+            atlasWorkspace.features = atlasWorkspace.features.map(function (feature) {
+              return Number(feature.id) === Number(savedBase.id) ? savedBase : feature;
+            });
+          } else atlasWorkspace.features.push(savedBase);
+        }
+        return Promise.all(toBake.map(function (feature) {
+          return atlasCall_("deleteAtlasFeature", [feature.id]).then(function () {
+            return { id: Number(feature.id), deleted: true };
+          }, function () {
+            // The snapshot's bakedThrough marker makes a failed soft
+            // delete safe: a later rebuild ignores this old row.
+            return { id: Number(feature.id), deleted: false };
+          });
+        })).then(function (results) {
+          var deletedIds = new Set(results.filter(function (item) { return item.deleted; }).map(function (item) { return item.id; }));
+          if (sameMap) {
+            atlasWorkspace.features = atlasWorkspace.features.filter(function (feature) {
+              return !deletedIds.has(Number(feature.id) || 0);
+            });
+            atlasCanvas.features = atlasWorkspace.features;
+          }
+          atlasHistory.undo = atlasHistory.undo.filter(function (record) { return !toBakeIds.has(Number(record.featureId) || 0); });
+          atlasHistory.redo = atlasHistory.redo.filter(function (record) { return !toBakeIds.has(Number(record.featureId) || 0); });
+          if (typeof atlasRefreshHistoryButtons_ === "function") atlasRefreshHistoryButtons_();
+          if (sameMap) {
+            var entry = atlasCanvas.layersById[key];
+            if (entry) entry.terrainCache = null;
+            atlasPaintTerrainLayer_(key, atlasWorkspace.features);
+            atlasWorkspace.status = results.some(function (item) { return !item.deleted; })
+              ? "Older terrain strokes were baked; some archived rows could not be cleaned up. The newest 10 strokes remain undoable."
+              : "Older terrain strokes were baked into the matte; the newest 10 strokes remain undoable.";
+            renderAtlasInspector();
+          }
+          return true;
+        });
+      });
+      atlasTerrainCompactionPromises_[key] = savePromise;
+      return savePromise.then(function (result) {
+        delete atlasTerrainCompactionPromises_[key];
+        return result;
+      }, function (err) {
+        delete atlasTerrainCompactionPromises_[key];
+        throw err;
+      });
+    }
+
     function atlasLayerMove_(layerId, dir) {
       var idx = atlasWorkspace.layers.findIndex(function (l) { return l.id === Number(layerId); });
       var swapIdx = idx + dir;
@@ -904,6 +1174,11 @@
 
     function renderAtlasInspectorContent_() {
       if (!el.atlasInspectorBody) return;
+      if (atlasWorkspace.importing) {
+        if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Import Wonderdraft map";
+        renderAtlasWonderdraftImportSection_();
+        return;
+      }
       if (atlasWorkspace.creating) {
         if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Map properties";
         renderAtlasMapForm_(null, true);
@@ -942,6 +1217,14 @@
       if (atlasWorkspace.leftSelectionMode === "project") {
         if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Project settings";
         renderAtlasMapForm_(atlasWorkspace.activeMap, false, false, false);
+        return;
+      }
+      if (atlasWorkspace.activeFeatureCategory === "terrain") {
+        if (el.atlasInspectorTitle) el.atlasInspectorTitle.textContent = "Land sculpt";
+        el.atlasInspectorBody.innerHTML = '<div id="atlasTerrainSection"></div>' +
+          (atlasWorkspace.selectedLayerId ? '<div id="atlasLayerSection"></div>' : "");
+        renderAtlasTerrainSection_();
+        if (atlasWorkspace.selectedLayerId) renderAtlasLayerSection_();
         return;
       }
       if (atlasWorkspace.selectedLayerId) {
@@ -1130,6 +1413,13 @@
       unitsEl.value = record ? String(record.units || "mi") : "mi";
       widthEl.value = record ? String(record.map_width || 1200) : "1200";
       heightEl.value = record ? String(record.map_height || 800) : "800";
+      var isWonderdraftMap = !!(record && record.active_revision_id);
+      widthEl.readOnly = isWonderdraftMap;
+      heightEl.readOnly = isWonderdraftMap;
+      if (isWonderdraftMap) {
+        widthEl.title = "PNG dimensions are controlled by the active Wonderdraft revision.";
+        heightEl.title = widthEl.title;
+      }
       styleEl.value = record ? String(record.style_preset || "natural") : "natural";
       calMethodEl.value = record && record.calibration_method ? String(record.calibration_method) : "schematic";
       calWidthEl.value = "";
@@ -1356,16 +1646,24 @@
       });
       actions.appendChild(applyCal);
 
+      var importBtn = document.createElement("button");
+      importBtn.type = "button";
+      importBtn.textContent = "Reimport Wonderdraft source";
+      importBtn.title = "Review a new Wonderdraft image/TXT revision while preserving existing Codex links";
+      importBtn.addEventListener("click", function () { atlasBeginWonderdraftImport_(record.id); });
+      if (isWonderdraftMap) actions.appendChild(importBtn);
+
       var dupBtn = document.createElement("button");
       dupBtn.type = "button";
       dupBtn.textContent = "Duplicate";
       dupBtn.addEventListener("click", atlasDuplicateMap_);
-      actions.appendChild(dupBtn);
+      if (!isWonderdraftMap) actions.appendChild(dupBtn);
 
       var archiveBtn = document.createElement("button");
       archiveBtn.type = "button";
       archiveBtn.className = "atlas-danger-btn";
-      archiveBtn.textContent = "Archive map";
+      archiveBtn.textContent = "Delete map";
+      archiveBtn.title = "Move this map to Archived; it can be restored later";
       archiveBtn.addEventListener("click", atlasArchiveMap_);
       actions.appendChild(archiveBtn);
 
@@ -1400,10 +1698,15 @@
       })[0];
       if (!f) {
         host.innerHTML = '<div class="atlas-form-title">Feature</div>' +
-          '<div class="tiny muted">Click a feature on the map to select it. Draw with the ' +
-          'toolbar tools; new features land on the selected layer.</div>';
+          '<div class="tiny muted">Click a Wonderdraft place, path, or territory on the map to inspect its source record and Codex link.</div>';
         return;
       }
+      if (f.source_origin === "wonderdraft") {
+        atlasRenderWonderdraftFeatureSection_(host, f);
+        return;
+      }
+      atlasRenderLegacyFeatureSection_(host, f);
+      return;
       var params = (f.geometry && f.geometry.params) || {};
       var isAsset = f.feature_type === "asset";
       var isScatter = f.feature_type === "scatter";
@@ -1450,8 +1753,10 @@
         '</div>' +
         '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Stroke width (x font size)</span><input id="atlasFeatureLabelStrokeSize" type="number" min="0" max="1" step="0.01" /></label>' +
-        '<label class="atlas-form-field"><span>Rotation (degrees)</span><input id="atlasFeatureLabelRotation" type="number" min="-360" max="360" step="5" /></label>' +
+        '<label class="atlas-form-field"><span>Rotation (degrees)</span><input id="atlasFeatureLabelRotation" type="number" min="-360" max="360" step="1" /></label>' +
         '</div>' +
+        '<label class="atlas-form-field"><span>Adjust rotation</span><input id="atlasFeatureLabelRotationSlider" type="range" min="-360" max="360" step="1" /></label>' +
+        '<div class="tiny muted" id="atlasFeatureLabelRotationValue"></div>' +
         '<div class="atlas-form-row">' +
         '<label class="atlas-form-field"><span>Curvature (negative bends down)</span><input id="atlasFeatureLabelCurvature" type="range" min="-100" max="100" step="5" /></label>' +
         '</div>' +
@@ -1467,7 +1772,9 @@
         '<label class="atlas-form-field"><span>Stroke colour</span><input id="atlasFeatureLabelStrokeColor" type="color" /></label>' +
         '</div>' +
         '<div class="atlas-form-row">' +
-        '<label class="atlas-form-field"><span>Shadow</span><select id="atlasFeatureLabelShadowEnabled"><option value="off">Off</option><option value="on">On</option></select></label>' +
+        '<div class="atlas-form-field atlas-shadow-setting-toggle"><label for="atlasFeatureLabelShadowEnabled">Shadow</label>' +
+        '<label class="atlas-switch"><input id="atlasFeatureLabelShadowEnabled" type="checkbox" role="switch" aria-label="Enable label shadow" /><span class="atlas-switch-track"></span></label>' +
+        '</div>' +
         '<label class="atlas-form-field"><span>Blur (x font size)</span><input id="atlasFeatureLabelShadowBlur" type="number" min="0" max="0.5" step="0.01" /></label>' +
         '</div>' +
         '<div class="atlas-form-row">' +
@@ -1518,6 +1825,8 @@
       var labelFontSizeEl = host.querySelector("#atlasFeatureLabelFontSize");
       var labelLetterSpacingEl = host.querySelector("#atlasFeatureLabelLetterSpacing");
       var labelRotationEl = host.querySelector("#atlasFeatureLabelRotation");
+      var labelRotationSliderEl = host.querySelector("#atlasFeatureLabelRotationSlider");
+      var labelRotationValueEl = host.querySelector("#atlasFeatureLabelRotationValue");
       var labelStrokeSizeEl = host.querySelector("#atlasFeatureLabelStrokeSize");
       var labelCurvatureEl = host.querySelector("#atlasFeatureLabelCurvature");
       var labelCurvatureValueEl = host.querySelector("#atlasFeatureLabelCurvatureValue");
@@ -1549,6 +1858,22 @@
       var labelStrokeColorUsePreset = true;
       var hasLabelShadowData = false;
       var labelShadowSettingsChanged = false;
+      function updateLabelRotationControls_(source, commit) {
+        var rawValue = String(source && source.value != null ? source.value : "");
+        var value = Number(rawValue);
+        if (rawValue.trim() === "" || !isFinite(value)) {
+          if (!commit) {
+            labelRotationValueEl.textContent = "—";
+            return false;
+          }
+          value = 0;
+        }
+        value = Math.round(Math.max(-360, Math.min(360, value)));
+        labelRotationEl.value = String(value);
+        labelRotationSliderEl.value = String(value);
+        labelRotationValueEl.textContent = String(value) + "°";
+        return true;
+      }
       function updateLabelCurvatureReadout_() {
         var value = Number(labelCurvatureEl.value) || 0;
         labelCurvatureValueEl.textContent = value === 0
@@ -1560,7 +1885,7 @@
         labelShadowAngleValueEl.textContent = String(Number(labelShadowAngleEl.value) || 0) + "° clockwise from right";
       }
       function setLabelShadowControlsDisabled_() {
-        var disabled = labelShadowEnabledEl.value !== "on";
+        var disabled = !labelShadowEnabledEl.checked;
         [labelShadowBlurEl, labelShadowSizeEl, labelShadowOpacityEl, labelShadowAngleEl].forEach(function (field) {
           field.disabled = disabled;
         });
@@ -1599,7 +1924,8 @@
           ? storedLetterSpacing
           : (Number(presetLabelStyle.letterSpacing) || 0));
         var labelRotation = Number(labelData.rotate);
-        labelRotationEl.value = String(isFinite(labelRotation) ? labelRotation : 0);
+        labelRotationEl.value = String(isFinite(labelRotation) ? Math.round(Math.max(-360, Math.min(360, labelRotation))) : 0);
+        updateLabelRotationControls_(labelRotationEl, false);
         var strokeSize = Number(labelData.strokeSize);
         labelStrokeSizeEl.value = String(isFinite(strokeSize) && strokeSize >= 0 ? Math.min(strokeSize, 1) : 0.18);
         var curvature = Number(labelData.curvature);
@@ -1618,7 +1944,7 @@
         labelStrokeColorEl.value = atlasLabelColorPickerValue_(storedStrokeColor || presetLabelStyle.halo, "#ffffff");
         var shadow = labelData.shadow && typeof labelData.shadow === "object" ? labelData.shadow : {};
         hasLabelShadowData = !!(labelData.shadow && typeof labelData.shadow === "object");
-        labelShadowEnabledEl.value = shadow.enabled === true ? "on" : "off";
+        labelShadowEnabledEl.checked = shadow.enabled === true;
         var shadowBlur = Number(shadow.blur);
         var shadowSize = Number(shadow.size);
         var shadowOpacity = Number(shadow.opacity);
@@ -1740,7 +2066,7 @@
               : (Number(presetLabelStyle.letterSpacing) || 0);
           } else delete label.letterSpacing;
           var rotation = Number(labelRotationEl.value);
-          label.rotate = isFinite(rotation) ? rotation : 0;
+          label.rotate = isFinite(rotation) ? Math.round(Math.max(-360, Math.min(360, rotation))) : 0;
           var width = Number(labelStrokeSizeEl.value);
           label.strokeSize = isFinite(width) ? Math.max(0, Math.min(1, width)) : 0.18;
           var curve = Number(labelCurvatureEl.value);
@@ -1756,7 +2082,7 @@
             label.strokeMode = "custom";
             if (labelStrokeColorChanged || !label.strokeColor) label.strokeColor = labelStrokeColorEl.value;
           }
-          var shadowEnabled = labelShadowEnabledEl.value === "on";
+          var shadowEnabled = labelShadowEnabledEl.checked;
           var shadowBlur = Number(labelShadowBlurEl.value);
           var shadowSize = Number(labelShadowSizeEl.value);
           var shadowOpacity = Number(labelShadowOpacityEl.value) / 100;
@@ -1812,9 +2138,28 @@
         });
       }
       [nameEl, roughEl, seedEl, scaleEl, rotationEl, riverMouthEl, layerEl,
-        labelFontEl, labelRotationEl, labelStrokeSizeEl, labelCurvatureEl, codexEntityEl].forEach(function (elm) {
+        labelFontEl, labelStrokeSizeEl, labelCurvatureEl, codexEntityEl].forEach(function (elm) {
         elm.addEventListener("input", liveFeatureEdit_);
         elm.addEventListener("change", saveFeatureFields);
+      });
+      function handleLabelRotationInput_(source) {
+        if (updateLabelRotationControls_(source, false)) liveFeatureEdit_();
+      }
+      function handleLabelRotationChange_(source) {
+        updateLabelRotationControls_(source, true);
+        saveFeatureFields();
+      }
+      labelRotationEl.addEventListener("input", function () {
+        handleLabelRotationInput_(labelRotationEl);
+      });
+      labelRotationEl.addEventListener("change", function () {
+        handleLabelRotationChange_(labelRotationEl);
+      });
+      labelRotationSliderEl.addEventListener("input", function () {
+        handleLabelRotationInput_(labelRotationSliderEl);
+      });
+      labelRotationSliderEl.addEventListener("change", function () {
+        handleLabelRotationChange_(labelRotationSliderEl);
       });
       codexEntityEl.addEventListener("change", function () {
         codexEntityOpenEl.disabled = !atlasCodexEntityById_(featureSeriesId, codexEntityEl.value);
@@ -1944,6 +2289,172 @@
     // Clicking an asset ARMS it for the Stamp (S) and Scatter (B)
     // tools. Uploads join the bundled registry shape (one source
     // file, reused across every placement - spec 6.5).
+
+    function atlasRenderWonderdraftFeatureSection_(host, feature) {
+      var source = feature.source_attributes || {};
+      var sourceKind = String(source.source_kind || feature.feature_type.replace(/^wonderdraft_/, ""));
+      var labelText = feature.label && feature.label.text || feature.name || "Unnamed source feature";
+      var candidateKey = String(source.candidate_key || "");
+      var seriesId = Number((atlasCanvas.record && atlasCanvas.record.series_id) || 0);
+      var entities = atlasCodexEntitiesForSeries_(seriesId).filter(function (entity) {
+        return atlasCodexEntityTypeKey_(entity) === "location";
+      });
+      host.innerHTML =
+        '<div class="atlas-form-title">Imported Wonderdraft feature</div>' +
+        '<div class="atlas-imported-feature-source"><strong class="atlas-imported-feature-name"></strong>' +
+        '<div class="tiny muted atlas-imported-feature-meta"></div></div>' +
+        '<div class="tiny muted">Source geometry and artwork are read-only here. Update the source in Wonderdraft and reimport it; existing Codex links are retained by source fingerprint.</div>' +
+        (candidateKey ? '<label class="atlas-form-field atlas-imported-codex-field"><span>Linked Codex location</span><select id="atlasWonderdraftFeatureCodex"></select></label>' +
+          '<div class="atlas-form-actions"><button id="atlasWonderdraftFeatureOpenCodex" type="button" class="writing-workspace-ghost-button" disabled>Open in Codex</button></div>' +
+          '<div id="atlasWonderdraftFeatureStatus" class="tiny atlas-form-status"></div>' +
+          '<div id="atlasWonderdraftCodexDetails"></div>' :
+          '<div class="tiny muted">This source feature is not a location candidate, so it has no Codex link.</div>');
+      host.querySelector(".atlas-imported-feature-name").textContent = String(labelText);
+      var coordinates = feature.geometry && feature.geometry.coordinates || [];
+      var first = coordinates.length ? coordinates[0] : null;
+      var point = Array.isArray(first) ? first : (first && [first.x, first.y]);
+      host.querySelector(".atlas-imported-feature-meta").textContent =
+        "Type: " + sourceKind + " · source index " + String(source.source_index == null ? "—" : source.source_index) +
+        (point ? " · Atlas coordinates " + Number(point[0]).toFixed(1) + ", " + Number(point[1]).toFixed(1) : "");
+      if (!candidateKey) return;
+
+      var select = host.querySelector("#atlasWonderdraftFeatureCodex");
+      atlasPopulateCodexEntitySelect_(select, entities, feature.codex_entity_id, "location", "(Leave unlinked)");
+      var openButton = host.querySelector("#atlasWonderdraftFeatureOpenCodex");
+      openButton.disabled = !atlasCodexEntityById_(seriesId, feature.codex_entity_id);
+      atlasRenderWonderdraftCodexDetails_(host.querySelector("#atlasWonderdraftCodexDetails"), seriesId,
+        feature.codex_entity_id, Number(atlasWorkspace.activeMapId), Number(feature.id));
+      openButton.addEventListener("click", function () {
+        atlasOpenCodexEntity_(seriesId, feature.codex_entity_id);
+      });
+      select.addEventListener("change", function () {
+        var entityId = Number(select.value) || null;
+        select.disabled = true;
+        var status = host.querySelector("#atlasWonderdraftFeatureStatus");
+        status.textContent = "Saving Codex link…";
+        atlasCall_("setAtlasWonderdraftCandidateLink", [atlasWorkspace.activeMapId, candidateKey, entityId]).then(function () {
+          atlasWorkspace.features = (atlasWorkspace.features || []).map(function (row) {
+            if (row.source_origin !== "wonderdraft" || !row.source_attributes ||
+                String(row.source_attributes.candidate_key || "") !== candidateKey) return row;
+            row.codex_entity_id = entityId;
+            row.revision = (Number(row.revision) || 1) + 1;
+            return row;
+          });
+          atlasCanvas.features = atlasWorkspace.features;
+          var selected = atlasEditorFeatureById_(feature.id);
+          if (selected) feature = selected;
+          openButton.disabled = !atlasCodexEntityById_(seriesId, entityId);
+          atlasRenderWonderdraftCodexDetails_(host.querySelector("#atlasWonderdraftCodexDetails"), seriesId,
+            entityId, Number(atlasWorkspace.activeMapId), Number(feature.id));
+          status.textContent = entityId
+            ? "Codex link saved for the paired imported feature(s)."
+            : "Codex link removed from the paired imported feature(s).";
+          select.disabled = false;
+        }).catch(function (error) {
+          status.textContent = "Could not save Codex link: " + String(error && error.message || error);
+          select.value = String(feature.codex_entity_id || "");
+          select.disabled = false;
+        });
+      });
+    }
+
+    function atlasRenderWonderdraftCodexDetails_(host, seriesId, entityId, mapId, featureId) {
+      if (!host) return;
+      host.innerHTML = "";
+      var id = Number(entityId) || 0;
+      if (!id) {
+        host.innerHTML = '<div class="atlas-codex-detail-empty tiny muted">Link a Codex location to show its image and details here.</div>';
+        return;
+      }
+      var entity = atlasCodexEntityById_(seriesId, id);
+      if (entity) {
+        atlasPaintWonderdraftCodexDetails_(host, entity);
+        return;
+      }
+      host.innerHTML = '<div class="atlas-codex-detail-loading tiny muted">Loading linked Codex details…</div>';
+      atlasCall_("getCodexEntity", [id]).then(function (result) {
+        if (Number(atlasWorkspace.activeMapId) !== Number(mapId) ||
+            Number(atlasEditor && atlasEditor.selectedFeatureId) !== Number(featureId) ||
+            Number(result.entity && result.entity.id) !== id) return;
+        entity = result.entity;
+        if (typeof atlasWonderdraftRememberCodexLocation_ === "function") {
+          atlasWonderdraftRememberCodexLocation_(seriesId, entity);
+        }
+        atlasPaintWonderdraftCodexDetails_(host, entity);
+        var openButton = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasWonderdraftFeatureOpenCodex");
+        if (openButton) openButton.disabled = false;
+      }).catch(function () {
+        if (Number(atlasWorkspace.activeMapId) !== Number(mapId) ||
+            Number(atlasEditor && atlasEditor.selectedFeatureId) !== Number(featureId)) return;
+        host.innerHTML = '<div class="atlas-codex-detail-empty tiny muted">The linked Codex entry is unavailable.</div>';
+      });
+    }
+
+    function atlasPaintWonderdraftCodexDetails_(host, entity) {
+      if (!host || !entity) return;
+      var type = entity.codex_entity_types || {};
+      var customData = entity.custom_data && typeof entity.custom_data === "object" ? entity.custom_data : {};
+      var name = String(entity.name || "Untitled location");
+      host.innerHTML =
+        '<section class="atlas-codex-detail-card">' +
+        '<div class="atlas-codex-detail-heading">' +
+        '<div class="atlas-codex-detail-image-wrap">' +
+        '<img class="atlas-codex-detail-image" alt="" hidden />' +
+        '<div class="atlas-codex-detail-placeholder"></div>' +
+        '</div>' +
+        '<div class="atlas-codex-detail-title-block">' +
+        '<div class="atlas-codex-detail-type"></div>' +
+        '<div class="atlas-codex-detail-title"></div>' +
+        '<div class="atlas-codex-detail-subtype"></div>' +
+        '</div></div>' +
+        '<div class="atlas-codex-detail-summary"></div>' +
+        '<div class="atlas-codex-detail-description"></div>' +
+        '<div class="atlas-codex-detail-meta"></div>' +
+        '</section>';
+      var image = host.querySelector(".atlas-codex-detail-image");
+      var placeholder = host.querySelector(".atlas-codex-detail-placeholder");
+      var initials = name.trim().split(/\s+/).slice(0, 2).map(function (part) {
+        return part.charAt(0).toUpperCase();
+      }).join("") || "?";
+      placeholder.textContent = initials;
+      host.querySelector(".atlas-codex-detail-type").textContent = String(type.name_singular || "Location");
+      host.querySelector(".atlas-codex-detail-title").textContent = name;
+      host.querySelector(".atlas-codex-detail-subtype").textContent = String(customData.sub_type || customData.role_archetype || "");
+      var summary = host.querySelector(".atlas-codex-detail-summary");
+      summary.textContent = String(entity.summary || "");
+      summary.hidden = !summary.textContent;
+      var description = host.querySelector(".atlas-codex-detail-description");
+      description.textContent = String(entity.description || entity.public_summary || "");
+      description.hidden = !description.textContent;
+      var meta = [entity.status, entity.canon_status].filter(Boolean).map(String);
+      var metaEl = host.querySelector(".atlas-codex-detail-meta");
+      metaEl.textContent = meta.join(" · ");
+      metaEl.hidden = !metaEl.textContent;
+
+      var imageUrl = String(entity.image_url || "");
+      if (typeof normalizeImageUrl === "function" && /drive\.google\.com/i.test(imageUrl)) {
+        imageUrl = normalizeImageUrl(imageUrl) || imageUrl;
+      }
+      if (!/^(https?:\/\/|data:image\/|blob:)/i.test(imageUrl)) return;
+      image.src = imageUrl;
+      image.alt = "Image for " + name;
+      image.hidden = false;
+      image.onload = function () { placeholder.hidden = true; };
+      image.onerror = function () {
+        image.hidden = true;
+        placeholder.hidden = false;
+      };
+    }
+
+    function atlasRenderLegacyFeatureSection_(host, feature) {
+      host.innerHTML =
+        '<div class="atlas-form-title">Archived Atlas feature</div>' +
+        '<div class="atlas-imported-feature-source"><strong class="atlas-imported-feature-name"></strong>' +
+        '<div class="tiny muted atlas-imported-feature-meta"></div></div>' +
+        '<div class="tiny muted">Legacy hand-drawn map features are read-only. Wonderdraft source maps can be imported or reimported from Project settings.</div>';
+      host.querySelector(".atlas-imported-feature-name").textContent = String(feature.name || feature.feature_type || "Legacy feature");
+      host.querySelector(".atlas-imported-feature-meta").textContent = "Type: " + String(feature.feature_type || "unknown");
+    }
 
     function renderAtlasAssetSection_() {
       var host = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasSymbolLibrary");
@@ -2110,7 +2621,11 @@
         river: el.atlasToolRiver,
         stamp: el.atlasToolStamp,
         scatter: el.atlasToolScatter,
-        label: el.atlasToolLabel
+        label: el.atlasToolLabel,
+        terrainDraw: el.atlasToolTerrainDraw,
+        terrainErase: el.atlasToolTerrainErase,
+        terrainRaise: el.atlasToolTerrainRaise,
+        terrainLower: el.atlasToolTerrainLower
       };
       Object.keys(buttons).forEach(function (name) {
         if (buttons[name]) buttons[name].classList.toggle("is-active", tool === name);
@@ -2129,6 +2644,11 @@
       var host = el.atlasInspectorBody.querySelector("#atlasBackgroundSection");
       var record = atlasWorkspace.activeMap;
       if (!host || !record) return;
+      if (record.active_revision_id) {
+        host.innerHTML = '<div class="atlas-form-title">Wonderdraft artwork</div>' +
+          '<div class="tiny muted">The active private PNG revision is the map artwork. Use “Reimport Wonderdraft source” to replace it; PNG labels and symbols are not repainted as overlays.</div>';
+        return;
+      }
       host.innerHTML =
         '<div class="atlas-form-title">Background image</div>' +
         '<div class="tiny muted">An underlay aligned to the map\u2019s coordinate bounds.</div>' +
@@ -2180,7 +2700,7 @@
         '<div class="atlas-form-title">Selected layer</div>' +
         '<label class="atlas-form-field"><span>Name</span><input id="atlasLayerName" type="text" /></label>' +
         '<label class="atlas-form-field"><span>Type</span><select id="atlasLayerType">' +
-        '<option value="artwork">Artwork</option><option value="landmass">Landmass</option>' +
+        '<option value="artwork">Artwork</option><option value="terrain">Sculpted terrain matte</option><option value="landmass">Landmass</option>' +
         '<option value="region">Region</option><option value="water">Water</option>' +
         '<option value="road">Roads</option><option value="asset">Assets</option>' +
         '<option value="label">Labels</option><option value="route">Routes</option></select></label>' +
@@ -2203,13 +2723,15 @@
       zoomMinEl.value = l.zoom_min != null ? String(l.zoom_min) : "";
       zoomMaxEl.value = l.zoom_max != null ? String(l.zoom_max) : "";
       function saveLayerFields() {
+        var oldType = l.layer_type;
         l.name = nameEl.value.trim() || l.name;
         l.layer_type = typeEl.value;
         l.opacity = Number(opacityEl.value);
         l.zoom_min = zoomMinEl.value === "" ? null : Number(zoomMinEl.value);
         l.zoom_max = zoomMaxEl.value === "" ? null : Number(zoomMaxEl.value);
         atlasLayerSave_(l).then(function () {
-          if (typeof atlasApplyLayerZoomRanges_ === "function") atlasApplyLayerZoomRanges_();
+          if (oldType !== l.layer_type && atlasCanvas.map) atlasPaintFeatures_(atlasWorkspace.features);
+          else if (typeof atlasApplyLayerZoomRanges_ === "function") atlasApplyLayerZoomRanges_();
         });
       }
       [nameEl, typeEl, opacityEl, zoomMinEl, zoomMaxEl].forEach(function (elm) {
@@ -2218,6 +2740,54 @@
       host.querySelector("#atlasLayerDelete").addEventListener("click", function () {
         atlasLayerDelete_(l.id);
       });
+    }
+
+    function renderAtlasTerrainSection_() {
+      var host = el.atlasInspectorBody && el.atlasInspectorBody.querySelector("#atlasTerrainSection");
+      if (!host) return;
+      var settings = atlasWorkspace.terrainBrush || (atlasWorkspace.terrainBrush = {
+        radius: 32, strength: 0.35, roughness: 0.7
+      });
+      var layer = atlasTerrainLayerForMap_();
+      host.innerHTML =
+        '<div class="atlas-form-title">Sculpted land matte</div>' +
+        '<div class="tiny muted">Brush strokes are stored on a separate terrain layer. The newest 10 stay undoable; older work is periodically baked into the height raster. Draw and erase edit the land mask; raise and lower sculpt its height with a rough, scattered edge.</div>' +
+        '<div class="tiny muted" id="atlasTerrainLayerStatus"></div>' +
+        '<div class="tiny atlas-form-status" id="atlasTerrainStatus"></div>' +
+        '<label class="atlas-form-field"><span>Brush radius (map units)</span><input id="atlasTerrainBrushRadius" type="range" min="4" max="160" step="2" /></label>' +
+        '<div class="tiny muted" id="atlasTerrainBrushRadiusValue"></div>' +
+        '<label class="atlas-form-field"><span>Raise / lower strength</span><input id="atlasTerrainBrushStrength" type="range" min="0.05" max="1" step="0.05" /></label>' +
+        '<div class="tiny muted" id="atlasTerrainBrushStrengthValue"></div>' +
+        '<label class="atlas-form-field"><span>Coast roughness</span><input id="atlasTerrainBrushRoughness" type="range" min="0" max="1" step="0.05" /></label>' +
+        '<div class="tiny muted" id="atlasTerrainBrushRoughnessValue"></div>' +
+        '<div class="tiny muted">Generate replaces the current matte. Undo restores the previous surface. Paint is reserved for a later colour-painting tool.</div>';
+      var layerStatus = host.querySelector("#atlasTerrainLayerStatus");
+      layerStatus.textContent = layer
+        ? ("Terrain layer: " + String(layer.name || "Sculpted Land") +
+          (layer.locked ? " · locked" : "") + (layer.visible === false ? " · hidden" : ""))
+        : "A Sculpted Land layer is created when you first use Generate or a brush.";
+      host.querySelector("#atlasTerrainStatus").textContent = atlasWorkspace.status || "";
+      var radiusEl = host.querySelector("#atlasTerrainBrushRadius");
+      var strengthEl = host.querySelector("#atlasTerrainBrushStrength");
+      var roughnessEl = host.querySelector("#atlasTerrainBrushRoughness");
+      var radiusValueEl = host.querySelector("#atlasTerrainBrushRadiusValue");
+      var strengthValueEl = host.querySelector("#atlasTerrainBrushStrengthValue");
+      var roughnessValueEl = host.querySelector("#atlasTerrainBrushRoughnessValue");
+      radiusEl.value = String(settings.radius != null ? settings.radius : 32);
+      strengthEl.value = String(settings.strength != null ? settings.strength : 0.35);
+      roughnessEl.value = String(settings.roughness != null ? settings.roughness : 0.7);
+      function updateSettings_() {
+        settings.radius = Math.max(4, Math.min(160, Number(radiusEl.value) || 32));
+        settings.strength = Math.max(0.05, Math.min(1, Number(strengthEl.value) || 0.35));
+        settings.roughness = Math.max(0, Math.min(1, Number(roughnessEl.value) || 0));
+        radiusValueEl.textContent = String(settings.radius) + " map units";
+        strengthValueEl.textContent = String(Math.round(settings.strength * 100)) + "%";
+        roughnessValueEl.textContent = String(Math.round(settings.roughness * 100)) + "%";
+      }
+      [radiusEl, strengthEl, roughnessEl].forEach(function (field) {
+        field.addEventListener("input", updateSettings_);
+      });
+      updateSettings_();
     }
 
     // Focus mode (canvas full width): the map container resizes, so

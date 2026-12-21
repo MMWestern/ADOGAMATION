@@ -53,6 +53,129 @@
         });
     });
 
+    // Wonderdraft imports are additive revisions of an Atlas map. The
+    // image and source TXT are private Storage objects; clients receive
+    // short-lived signed URLs only for the active revision.
+    _sbDefine('listAtlasMapRevisions', function (mapId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      return sbClient.from('atlas_map_revisions')
+        .select('*')
+        .eq('map_id', Number(mapId) || 0)
+        .order('revision_number', { ascending: false })
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, revisions: res.data || [] });
+        });
+    });
+
+    _sbDefine('saveAtlasMapRevision', function (revisionJson) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var r;
+      try { r = JSON.parse(revisionJson); } catch (e) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "Invalid revision JSON" }));
+      }
+      var revisionNumber = Number(r.revision_number);
+      var width = Number(r.width);
+      var height = Number(r.height);
+      var scaleValue = r.scale_value != null ? Number(r.scale_value) : null;
+      if (!Number(r.map_id) || !Number.isInteger(revisionNumber) || revisionNumber <= 0 ||
+          Number(r.source_version) !== 15 || !/^[0-9a-f]{64}$/i.test(String(r.source_hash || "")) ||
+          !/^[0-9a-f]{64}$/i.test(String(r.image_hash || "")) ||
+          !r.source_file_name || !r.image_file_name || !r.source_storage_path || !r.image_storage_path || !Number.isInteger(width) || width <= 0 ||
+          !Number.isInteger(height) || height <= 0 || (scaleValue != null && (!isFinite(scaleValue) || scaleValue <= 0))) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "Revision metadata is incomplete" }));
+      }
+      return sbClient.from('atlas_map_revisions').insert({
+        map_id: Number(r.map_id),
+        revision_number: revisionNumber,
+        source_version: 15,
+        source_hash: String(r.source_hash),
+        image_hash: String(r.image_hash),
+        source_file_name: String(r.source_file_name),
+        image_file_name: String(r.image_file_name),
+        source_storage_path: String(r.source_storage_path),
+        image_storage_path: String(r.image_storage_path),
+        width: width,
+        height: height,
+        scale_value: scaleValue,
+        scale_unit: r.scale_unit ? String(r.scale_unit) : null,
+        status: 'pending'
+      }).select().single().then(function (res) {
+        if (res.error) throw res.error;
+        return JSON.stringify({ ok: true, revision: res.data });
+      });
+    });
+
+    _sbDefine('getAtlasMapActiveRevision', function (mapId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var id = Number(mapId) || 0;
+      return sbClient.from('atlas_maps').select('active_revision_id').eq('id', id).single()
+        .then(function (mapRes) {
+          if (mapRes.error) throw mapRes.error;
+          var revisionId = Number(mapRes.data && mapRes.data.active_revision_id) || 0;
+          if (!revisionId) return JSON.stringify({ ok: true, revision: null, image_url: '' });
+          return sbClient.from('atlas_map_revisions').select('*').eq('id', revisionId).eq('map_id', id).single()
+            .then(function (revisionRes) {
+              if (revisionRes.error) throw revisionRes.error;
+              var revision = revisionRes.data;
+              return sbClient.storage.from('wonderdraft-maps')
+                .createSignedUrl(revision.image_storage_path, 3600)
+                .then(function (signed) {
+                  if (signed.error) throw signed.error;
+                  return JSON.stringify({
+                    ok: true,
+                    revision: revision,
+                    image_url: signed.data && signed.data.signedUrl ? signed.data.signedUrl : ''
+                  });
+                });
+            });
+        });
+    });
+
+    _sbDefine('commitAtlasMapRevision', function (mapId, revisionId, featuresJson) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      var features;
+      try { features = JSON.parse(featuresJson); } catch (e) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "Invalid imported features JSON" }));
+      }
+      if (!Array.isArray(features)) return Promise.resolve(JSON.stringify({ ok: false, error: "Imported features must be an array" }));
+      return sbClient.rpc('commit_atlas_map_revision', {
+        p_map_id: Number(mapId) || 0,
+        p_revision_id: Number(revisionId) || 0,
+        p_features: features
+      }).then(function (res) {
+        if (res.error) throw res.error;
+        return JSON.stringify({ ok: true, commit: res.data || {} });
+      });
+    });
+
+    _sbDefine('setAtlasWonderdraftCandidateLink', function (mapId, candidateKey, codexEntityId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      if (!Number(mapId) || !String(candidateKey || "")) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: "Map and Wonderdraft candidate key are required" }));
+      }
+      return sbClient.rpc('set_atlas_wonderdraft_candidate_link', {
+        p_map_id: Number(mapId),
+        p_candidate_key: String(candidateKey),
+        p_codex_entity_id: Number(codexEntityId) || null
+      }).then(function (res) {
+        if (res.error) throw res.error;
+        return JSON.stringify({ ok: true, result: res.data || {} });
+      });
+    });
+
+    _sbDefine('failAtlasMapRevision', function (mapId, revisionId, errorText) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: "Supabase not configured" }));
+      return sbClient.rpc('fail_atlas_map_revision', {
+        p_map_id: Number(mapId) || 0,
+        p_revision_id: Number(revisionId) || 0,
+        p_error: String(errorText || "Import failed")
+      }).then(function (res) {
+        if (res.error) throw res.error;
+        return JSON.stringify({ ok: true, failed: !!res.data });
+      });
+    });
+
     // Reverse lookup for a Codex detail page: maps owned by a location
     // and map features that reference this Codex entity.
     _sbDefine('listAtlasReferencesForCodexEntity', function (seriesId, entityId) {
@@ -70,18 +193,29 @@
           var maps = mapRes.data || [];
           var mapIds = maps.map(function (map) { return Number(map.id); }).filter(Boolean);
           var mapsById = Object.create(null);
+          var seenFeatureCandidates = Object.create(null);
           maps.forEach(function (map) { mapsById[Number(map.id)] = map; });
           var ownedMaps = maps.filter(function (map) { return Number(map.owner_location_id) === eid; });
           if (!mapIds.length) return JSON.stringify({ ok: true, maps: ownedMaps, features: [] });
           return sbClient.from('atlas_features')
-            .select('id,map_id,feature_type,name,label')
+            .select('id,map_id,feature_type,name,label,source_attributes')
             .in('map_id', mapIds)
             .eq('codex_entity_id', eid)
             .is('deleted_at', null)
             .order('sort_order', { ascending: true })
             .then(function (featureRes) {
               if (featureRes.error) throw featureRes.error;
-              var features = (featureRes.data || []).map(function (feature) {
+              var features = (featureRes.data || []).slice().sort(function (a, b) {
+                function rank_(feature) { return feature.feature_type === 'wonderdraft_label' ? 0 : 1; }
+                return rank_(a) - rank_(b) || Number(a.id) - Number(b.id);
+              }).filter(function (feature) {
+                var candidateKey = feature.source_attributes && feature.source_attributes.candidate_key;
+                if (!candidateKey) return true;
+                var key = String(feature.map_id) + '|' + String(candidateKey);
+                if (seenFeatureCandidates[key]) return false;
+                seenFeatureCandidates[key] = true;
+                return true;
+              }).map(function (feature) {
                 var map = mapsById[Number(feature.map_id)];
                 return map ? Object.assign({}, feature, {
                   map_name: map.name || "Untitled map",
@@ -226,7 +360,7 @@
         .then(function (res) {
           if (res.error) throw res.error;
           return JSON.stringify({ ok: true, layers: res.data || [] });
-        });
+      });
     });
 
     _sbDefine('saveAtlasLayer', function (layerJson) {
@@ -334,8 +468,7 @@
         return Promise.resolve(JSON.stringify({ ok: false, error: "geometry is required" }));
       }
       if (!f.id) {
-        return sbClient.from('atlas_features')
-          .insert({
+        var insertRow = {
             map_id: f.map_id,
             layer_id: f.layer_id || null,
             feature_type: f.feature_type,
@@ -348,7 +481,15 @@
             distance_units: f.distance_units != null ? f.distance_units : null,
             distance_override: f.distance_override != null ? f.distance_override : null,
             sort_order: f.sort_order != null ? f.sort_order : 0
-          })
+          };
+        if (f.source_origin != null) {
+          insertRow.source_origin = String(f.source_origin || "manual");
+          insertRow.source_fingerprint = f.source_fingerprint || null;
+          insertRow.source_attributes = f.source_attributes || {};
+          insertRow.source_revision_id = f.source_revision_id || null;
+        }
+        return sbClient.from('atlas_features')
+          .insert(insertRow)
           .select()
           .single()
           .then(function (res) {
@@ -356,8 +497,7 @@
             return JSON.stringify({ ok: true, feature: res.data });
           });
       }
-      return sbClient.from('atlas_features')
-        .update({
+      var updateRow = {
           layer_id: f.layer_id || null,
           feature_type: f.feature_type,
           name: f.name || null,
@@ -371,7 +511,15 @@
           sort_order: f.sort_order != null ? f.sort_order : 0,
           updated_at: new Date().toISOString(),
           revision: (Number(f.revision) || 1) + 1
-        })
+        };
+      if (f.source_origin != null) {
+        updateRow.source_origin = String(f.source_origin || "manual");
+        updateRow.source_fingerprint = f.source_fingerprint || null;
+        updateRow.source_attributes = f.source_attributes || {};
+        updateRow.source_revision_id = f.source_revision_id || null;
+      }
+      return sbClient.from('atlas_features')
+        .update(updateRow)
         .eq('id', f.id)
         .eq('revision', Number(f.revision) || 1)
         .select()
@@ -395,7 +543,7 @@
       var rows = fs.filter(function (f) {
         return f && f.map_id && f.feature_type && f.geometry && !f.id;
       }).map(function (f) {
-        return {
+        var row = {
           map_id: f.map_id,
           layer_id: f.layer_id || null,
           feature_type: f.feature_type,
@@ -409,6 +557,13 @@
           distance_override: f.distance_override != null ? f.distance_override : null,
           sort_order: f.sort_order != null ? f.sort_order : 0
         };
+        if (f.source_origin != null) {
+          row.source_origin = String(f.source_origin || "manual");
+          row.source_fingerprint = f.source_fingerprint || null;
+          row.source_attributes = f.source_attributes || {};
+          row.source_revision_id = f.source_revision_id || null;
+        }
+        return row;
       });
       if (!rows.length) return Promise.resolve(JSON.stringify({ ok: true, features: [] }));
       return sbClient.from('atlas_features')
@@ -417,7 +572,7 @@
         .then(function (res) {
           if (res.error) throw res.error;
           return JSON.stringify({ ok: true, features: res.data || [] });
-        });
+      });
     });
 
     _sbDefine('deleteAtlasFeature', function (featureId) {

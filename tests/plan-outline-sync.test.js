@@ -38,8 +38,8 @@ const code = [
   extractFunction(planSrc, "renumberOutlineChapters"),
   extractFunction(planSrc, "initOutlineFromSegments"),
   extractFunction(planSrc, "syncOutlineToSegments"),
-  extractVar(clientSrc, "_outlineSaveChain"),
   extractFunction(clientSrc, "snapshotOutlineChapterStates"),
+  extractFunction(clientSrc, "writingRecoveryNote_"),
   extractFunction(clientSrc, "savePlanOutline"),
   extractFunction(clientSrc, "schedulePlanOutlineSave"),
   extractFunction(clientSrc, "buildWritingWorkspaceTextFromSections"),
@@ -66,6 +66,9 @@ function buildSandbox() {
       outline: { acts: [], brainstorming: "", characterArcs: "", worldBuilding: "" },
       segments: [],
       outlineSnapshot: "",
+      loadedProjectId: "12345",
+      writingDataLoaded: true,
+      projectEpoch: 0,
       savedOutlineChapterStates: {},
       savedSegmentTexts: {},
       scope: "",
@@ -76,11 +79,48 @@ function buildSandbox() {
   const sandbox = {
     appState,
     calls,
-    getSelectedProject: () => ({ project_id: 12345 }),
-    saveManager: { schedule: (key, payload) => { calls.schedule.push([key, payload]); return true; } },
+    getSelectedProject: () => ({ project_id: 12345, rowNumber: 1, title: "Test Project" }),
+    saveManager: {
+      _registered: { planOutline: true },
+      getConfig: () => ({ enabled: true, areas: { planOutline: { enabled: true } } }),
+      schedule: (key, payload) => { calls.schedule.push([key, payload]); return true; }
+    },
     updateAllPlanChapterDots: () => { calls.planDots = (calls.planDots || 0) + 1; },
     refreshWritingWorkspaceSaveState: () => { calls.saveState = (calls.saveState || 0) + 1; },
-    executePlanOutlineSave: (projectId, snapshot) => { calls.executePlanOutlineSave.push([projectId, snapshot]); return Promise.resolve({ ok: true }); },
+    executePlanOutlineSave: (projectId, snapshot) => {
+      calls.executePlanOutlineSave.push([projectId, snapshot]);
+      return calls.outlineFailure ? Promise.reject(new Error("outline offline")) : Promise.resolve({ ok: true });
+    },
+    captureWritingWorkspaceSavePayload: () => {
+      const ws = appState.writingWorkspace;
+      const snapshot = JSON.stringify(ws.outline || {});
+      return {
+        _writingWorkspaceSnapshot: true,
+        projectId: "12345",
+        projectRow: 1,
+        projectTitle: "Test Project",
+        projectEpoch: 0,
+        sequence: 1,
+        autosave: true,
+        outlineLoaded: !!appState._outlineLoadState["12345"],
+        syntheticOutline: appState._syntheticOutlineFor === "12345",
+        outlineChanged: snapshot !== String(ws.outlineSnapshot || ""),
+        outlineSnapshot: snapshot
+      };
+    },
+    backupWorkspaceToLocalStorage: (payload) => { calls.backups = (calls.backups || 0) + 1; calls.lastBackup = payload; },
+    clearWorkspaceBackupIfMatches_: () => {},
+    enqueueWritingWorkspaceSave_: (projectId, operation) => Promise.resolve().then(operation),
+    isWritingPayloadCurrent_: () => true,
+    writingAutosaveEnabled_: () => true,
+    updateSavedWritingWorkspaceOutline_: (payload) => { appState.writingWorkspace.outlineSnapshot = payload.outlineSnapshot; },
+    updateSidebarSaveBadge: () => {},
+    touchProjectRecency: () => {},
+    writingSegmentActivityLabel_: () => "Chapter 1",
+    setWritingWorkspaceMeta: () => {},
+    renderWritingWorkspaceScopeOptions: () => {},
+    renderWritingWorkspaceInspector: () => {},
+    setStatus: (msg, mode) => { calls.setStatus.push([msg, mode]); },
     flushCurrentWorkspaceEdits: () => {},
     renderWritingChapterList: () => {},
     renderWritingWorkspaceScopeOptions: () => {},
@@ -94,9 +134,22 @@ function buildSandbox() {
     "appState",
     "getSelectedProject",
     "saveManager",
+    "captureWritingWorkspaceSavePayload",
+    "backupWorkspaceToLocalStorage",
+    "clearWorkspaceBackupIfMatches_",
+    "enqueueWritingWorkspaceSave_",
+    "isWritingPayloadCurrent_",
+    "writingAutosaveEnabled_",
+    "updateSavedWritingWorkspaceOutline_",
     "updateAllPlanChapterDots",
     "refreshWritingWorkspaceSaveState",
     "executePlanOutlineSave",
+    "updateSidebarSaveBadge",
+    "touchProjectRecency",
+    "writingSegmentActivityLabel_",
+    "setWritingWorkspaceMeta",
+    "renderWritingWorkspaceScopeOptions",
+    "renderWritingWorkspaceInspector",
     "flushCurrentWorkspaceEdits",
     "renderWritingChapterList",
     "renderWritingWorkspaceScopeOptions",
@@ -111,9 +164,22 @@ function buildSandbox() {
     appState,
     sandbox.getSelectedProject,
     sandbox.saveManager,
+    sandbox.captureWritingWorkspaceSavePayload,
+    sandbox.backupWorkspaceToLocalStorage,
+    sandbox.clearWorkspaceBackupIfMatches_,
+    sandbox.enqueueWritingWorkspaceSave_,
+    sandbox.isWritingPayloadCurrent_,
+    sandbox.writingAutosaveEnabled_,
+    sandbox.updateSavedWritingWorkspaceOutline_,
     sandbox.updateAllPlanChapterDots,
     sandbox.refreshWritingWorkspaceSaveState,
     sandbox.executePlanOutlineSave,
+    sandbox.updateSidebarSaveBadge,
+    sandbox.touchProjectRecency,
+    sandbox.writingSegmentActivityLabel_,
+    sandbox.setWritingWorkspaceMeta,
+    sandbox.renderWritingWorkspaceScopeOptions,
+    sandbox.renderWritingWorkspaceInspector,
     sandbox.flushCurrentWorkspaceEdits,
     sandbox.renderWritingChapterList,
     sandbox.renderWritingWorkspaceScopeOptions,
@@ -187,23 +253,23 @@ async function main() {
   console.log("\n== savePlanOutline ==");
 
   s = buildSandbox();
+  s.appState._outlineLoadState["12345"] = "loaded";
   s.appState._syntheticOutlineFor = "12345";
   s.appState.writingWorkspace.outline.acts = [{ id: "a1", children: [{ id: "k1", title: "A" }] }];
-  let result = s.api.savePlanOutline();
-  await result;
+  let result = await s.api.savePlanOutline();
   log("synthetic: resolves without DB write", s.calls.executePlanOutlineSave.length === 0);
-  log("synthetic: outlineSnapshot synced", s.appState.writingWorkspace.outlineSnapshot === JSON.stringify(s.appState.writingWorkspace.outline));
-  log("synthetic: chapter states snapshot saved", s.appState.writingWorkspace.savedOutlineChapterStates["k1"] === JSON.stringify(s.appState.writingWorkspace.outline.acts[0].children[0]));
-  log("synthetic: plan dots refreshed", s.calls.planDots === 1);
-  log("synthetic: save state refreshed", s.calls.saveState === 1);
+  log("synthetic: reported as an intentional no-op", result && result.ok && result.unchanged);
+  log("synthetic: baseline not advanced without a DB write", s.appState.writingWorkspace.outlineSnapshot === "");
 
   s = buildSandbox();
+  s.appState._outlineLoadState["12345"] = "loaded";
   s.appState.writingWorkspace.outlineSnapshot = JSON.stringify(s.appState.writingWorkspace.outline);
   result = s.api.savePlanOutline();
   await result;
   log("unchanged snapshot: no DB write", s.calls.executePlanOutlineSave.length === 0);
 
   s = buildSandbox();
+  s.appState._outlineLoadState["12345"] = "loaded";
   s.appState.writingWorkspace.outlineSnapshot = "{}";
   s.appState.writingWorkspace.outline.acts = [{ id: "a1", children: [{ id: "k1", title: "A" }] }];
   result = s.api.savePlanOutline();
@@ -211,6 +277,17 @@ async function main() {
   log("changed snapshot: executes DB save", s.calls.executePlanOutlineSave.length === 1);
   log("changed snapshot: passes project id", s.calls.executePlanOutlineSave[0][0] === "12345");
   log("changed snapshot: passes serialized outline", JSON.parse(s.calls.executePlanOutlineSave[0][1]).acts.length === 1);
+
+  s = buildSandbox();
+  s.appState._outlineLoadState["12345"] = "loaded";
+  s.appState.writingWorkspace.outlineSnapshot = "{}";
+  s.appState.writingWorkspace.outline.acts = [{ id: "a1", children: [{ id: "k1", title: "A" }] }];
+  s.calls.outlineFailure = true;
+  result = await s.api.savePlanOutline();
+  log("failed outline save is returned as failure", result && result.ok === false);
+  log("failed outline save keeps its recovery copy", s.calls.backups >= 2);
+  log("failed outline save does not advance its snapshot", s.appState.writingWorkspace.outlineSnapshot === "{}");
+  log("failed outline save reports the error", s.calls.setStatus.some(function (call) { return call[1] === "error"; }));
 
   console.log("\n== schedulePlanOutlineSave ==");
 

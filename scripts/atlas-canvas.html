@@ -7,10 +7,10 @@
     // from the map's style preset plus per-feature style overrides.
     // Style changes never change coordinates or distances.
     //
-    // Layers (spec p11) wrap the paint: each layer owns a vector
-    // group and a stamp layer, so visibility and zoom-range are group
-    // toggles - and a hidden layer stays fully in the data (routing
-    // later depends on that).
+    // Layers (spec p11) wrap the paint: each layer owns a vector group
+    // and a stamp layer; the sculpted-terrain type also owns its raster
+    // matte. Visibility and zoom-range are group toggles - hidden layers
+    // stay fully in the data (routing later depends on that).
     // ============================================================
 
     var atlasCanvas = {
@@ -20,7 +20,8 @@
       layersById: {},
       unlayered: null,
       presetName: "natural",
-      backgroundLayer: null
+      backgroundLayer: null,
+      terrainPreview: null
     };
 
     function atlasCalibrationOf(record) {
@@ -34,6 +35,29 @@
         };
       }
       return { method: "schematic", scale: null, unit: (record && record.units) || "mi" };
+    }
+
+    function atlasImageOverlayZoomTransform_(map, bounds, event) {
+      var sourceZoom = map._atlasZoomStartZoom != null
+        ? Number(map._atlasZoomStartZoom)
+        : map.getZoom();
+      return {
+        offset: map._latLngToNewLayerPoint(bounds.getNorthWest(), event.zoom, event.center),
+        scale: map.getZoomScale(event.zoom, sourceZoom)
+      };
+    }
+
+    function atlasUseStableImageOverlayZoom_(overlay) {
+      if (!overlay) return overlay;
+      // Leaflet's ImageOverlay handler scales relative to map.getZoom(),
+      // which the live-zoom shim advances to every retargeted target.
+      // Keep the layer transform relative to the original animation zoom.
+      overlay._animateZoom = function (event) {
+        if (!this._map || !this._image || !this._bounds) return;
+        var transform = atlasImageOverlayZoomTransform_(this._map, this._bounds, event);
+        L.DomUtil.setTransform(this._image, transform.offset, transform.scale);
+      };
+      return overlay;
     }
 
     function atlasMountMap_(record, features, layers) {
@@ -53,10 +77,15 @@
       var map = atlasCreateMap("atlasMapCanvas",
         Number(record.map_width) || 1200,
         Number(record.map_height) || 800,
-        {
-          minZoom: record.zoom_min != null ? Number(record.zoom_min) : -2,
-          maxZoom: record.zoom_max != null ? Number(record.zoom_max) : 4
-        });
+        (function () {
+          var isWonderdraftMap = !!record.active_revision_id;
+          return {
+            minZoom: isWonderdraftMap ? -16 : (record.zoom_min != null ? Number(record.zoom_min) : -2),
+            maxZoom: record.zoom_max != null ? Number(record.zoom_max) : 4,
+            minZoomToBounds: isWonderdraftMap,
+            fitBoundsPadding: isWonderdraftMap ? [0, 0] : [24, 24]
+          };
+        })());
       atlasInitPanes(map);
       map.getContainer().style.background = preset.sea;
       atlasCanvas.map = map;
@@ -64,14 +93,15 @@
 
       // Background underlay (spec: aligned to the coordinate bounds),
       // painted beneath everything else.
-      if (record.background_image_url) {
-        atlasCanvas.backgroundLayer = L.imageOverlay(record.background_image_url,
+      var mapImageUrl = record.wonderdraft_image_url || record.background_image_url;
+      if (mapImageUrl) {
+        atlasCanvas.backgroundLayer = atlasUseStableImageOverlayZoom_(L.imageOverlay(mapImageUrl,
           [[0, 0], [Number(record.map_height) || 800, Number(record.map_width) || 1200]], {
             pane: "atlasWaterHalo",
             interactive: false,
             pmIgnore: true,
             opacity: 1
-          });
+          }));
         if (typeof atlasFeatureCategoryIsVisible_ !== "function" || atlasFeatureCategoryIsVisible_("overlay")) {
           atlasCanvas.backgroundLayer.addTo(map);
         }
@@ -94,19 +124,25 @@
       atlasCanvas.unlayered = {
         layer: null,
         group: L.layerGroup().addTo(map),
-        stampLayer: atlasStampLayer(map),
-        visible: true,
-        stamps: [],
-        labels: []
+          stampLayer: atlasStampLayer(map),
+          visible: true,
+          stamps: [],
+          labels: [],
+          terrainCanvasLayer: null,
+          terrainCoastLayer: null,
+          terrainCache: null
       };
       (layers || []).forEach(function (l) {
         atlasCanvas.layersById[l.id] = {
           layer: l,
           group: L.layerGroup().addTo(map),
-          stampLayer: atlasStampLayer(map),
-          visible: l.visible !== false,
-          stamps: [],
-          labels: []
+            stampLayer: atlasStampLayer(map),
+            visible: l.visible !== false,
+            stamps: [],
+            labels: [],
+            terrainCanvasLayer: null,
+            terrainCoastLayer: null,
+            terrainCache: null
         };
       });
       atlasApplyLayerZoomRanges_();
@@ -186,6 +222,294 @@
       return true;
     }
 
+    function atlasTerrainColorRgb_(color, fallback) {
+      var value = String(color || fallback || "#aebd8c").trim();
+      var match = value.match(/^#([0-9a-f]{6})$/i);
+      if (match) {
+        return [parseInt(match[1].slice(0, 2), 16), parseInt(match[1].slice(2, 4), 16), parseInt(match[1].slice(4, 6), 16)];
+      }
+      return [174, 189, 140];
+    }
+
+    var atlasTerrainCanvasLayerClass_ = null;
+    function atlasTerrainCanvasLayer_(mapWidth, mapHeight) {
+      if (!atlasTerrainCanvasLayerClass_) {
+        atlasTerrainCanvasLayerClass_ = L.Layer.extend({
+          initialize: function (width, height) {
+            this._mapWidth = width;
+            this._mapHeight = height;
+            this._bounds = L.latLngBounds([[0, 0], [height, width]]);
+            this._zoom = null;
+            this._imageData = null;
+            L.setOptions(this, { pane: "atlasWaterHalo" });
+          },
+          onAdd: function (map) {
+            this._map = map;
+            this._canvas = L.DomUtil.create("canvas", "leaflet-zoom-animated atlas-terrain-matte");
+            this._canvas.width = this._imageData ? this._imageData.width : 1;
+            this._canvas.height = this._imageData ? this._imageData.height : 1;
+            this._canvas.style.position = "absolute";
+            this._canvas.style.pointerEvents = "none";
+            this._context = this._canvas.getContext("2d");
+            var pane = map.getPane(this.options.pane) || map.getPanes().overlayPane;
+            pane.appendChild(this._canvas);
+            if (this._imageData && this._context) this._context.putImageData(this._imageData, 0, 0);
+            map.on("zoomend viewreset moveend resize", this._reset, this);
+            if (map._zoomAnimated) map.on("zoomanim", this._animateZoom, this);
+            this._reset();
+          },
+          onRemove: function (map) {
+            map.off("zoomend viewreset moveend resize", this._reset, this);
+            map.off("zoomanim", this._animateZoom, this);
+            if (this._canvas && this._canvas.parentNode) this._canvas.parentNode.removeChild(this._canvas);
+            this._canvas = null;
+            this._context = null;
+            this._map = null;
+          },
+          getElement: function () { return this._canvas; },
+          setImageData: function (imageData) {
+            this._imageData = imageData;
+            if (!this._canvas || !this._context || !imageData) return this;
+            if (this._canvas.width !== imageData.width) this._canvas.width = imageData.width;
+            if (this._canvas.height !== imageData.height) this._canvas.height = imageData.height;
+            this._context.putImageData(imageData, 0, 0);
+            this._reset();
+            return this;
+          },
+          createImageData: function () {
+            return this._context && this._canvas
+              ? this._context.createImageData(this._canvas.width, this._canvas.height)
+              : null;
+          },
+          updateImageRegion: function (imageData, rect) {
+            if (!this._context || !imageData || !rect) return this;
+            this._context.putImageData(imageData, 0, 0, rect.x, rect.y, rect.width, rect.height);
+            return this;
+          },
+          _animateZoom: function (event) {
+            if (!this._map || !this._canvas) return;
+            var map = this._map;
+            // Leaflet's SVG renderer keeps its original projection as a
+            // base while a CSS zoom is being retargeted. Use that same
+            // base zoom; map.getZoomScale(event.zoom) alone is relative
+            // to the previous target and makes this raster drift on a
+            // second wheel/button zoom before the first one finishes.
+            var offset = map._latLngToNewLayerPoint(this._bounds.getNorthWest(), event.zoom, event.center);
+            var scale = map.getZoomScale(event.zoom, this._zoom);
+            L.DomUtil.setTransform(this._canvas, offset, scale);
+          },
+          _reset: function () {
+            if (!this._map || !this._canvas) return;
+            this._zoom = this._map.getZoom();
+            var bounds = L.bounds(
+              this._map.latLngToLayerPoint(this._bounds.getNorthWest()),
+              this._map.latLngToLayerPoint(this._bounds.getSouthEast()));
+            var northWest = bounds.min;
+            var size = bounds.getSize();
+            if (!(size.x > 0) || !(size.y > 0)) return;
+            L.DomUtil.setPosition(this._canvas, northWest);
+            this._canvas.style.width = size.x + "px";
+            this._canvas.style.height = size.y + "px";
+          }
+        });
+      }
+      return new atlasTerrainCanvasLayerClass_(mapWidth, mapHeight);
+    }
+
+    function atlasTerrainPaintImageRect_(field, imageData, fill, rect) {
+      if (!field || !imageData) return;
+      var minX = rect ? Math.max(0, Math.floor(rect.x)) : 0;
+      var maxX = rect ? Math.min(field.width - 1, Math.ceil(rect.x + rect.width - 1)) : field.width - 1;
+      var minTopY = rect ? Math.max(0, Math.floor(rect.y)) : 0;
+      var maxTopY = rect ? Math.min(field.height - 1, Math.ceil(rect.y + rect.height - 1)) : field.height - 1;
+      var pixels = imageData.data;
+      for (var py = minTopY; py <= maxTopY; py++) {
+        var gy = field.height - 1 - py;
+        for (var gx = minX; gx <= maxX; gx++) {
+          var heightValue = field.values[gy * field.width + gx];
+          var alpha = atlasTerrainSmoothstep_(-0.14, 0.14, heightValue);
+          // Keep the raster boundary antialiased but un-outlined; the
+          // higher-resolution SVG contour above it owns the crisp coast.
+          var color = fill;
+          var offset = (py * field.width + gx) * 4;
+          pixels[offset] = color[0];
+          pixels[offset + 1] = color[1];
+          pixels[offset + 2] = color[2];
+          pixels[offset + 3] = Math.round(alpha * 255);
+        }
+      }
+    }
+
+    function atlasTerrainMapRectToImageRect_(field, a, b, params) {
+      var rough = params.operation === "raise" || params.operation === "lower";
+      var radius = Math.max(field.cellSize, Number(params.radius) || 24) *
+        (rough ? 1 + atlasTerrainClamp_(params.roughness, 0, 1) * 0.45 : 1) + field.cellSize * 2;
+      var minX = Math.max(0, Math.floor((Math.min(a.x, b.x) - radius) / field.cellSize));
+      var maxX = Math.min(field.width - 1, Math.ceil((Math.max(a.x, b.x) + radius) / field.cellSize));
+      var minY = Math.max(0, Math.floor((Math.min(a.y, b.y) - radius) / field.cellSize));
+      var maxY = Math.min(field.height - 1, Math.ceil((Math.max(a.y, b.y) + radius) / field.cellSize));
+      var topY = field.height - 1 - maxY;
+      var bottomY = field.height - 1 - minY;
+      return { x: minX, y: topY, width: Math.max(0, maxX - minX + 1), height: Math.max(0, bottomY - topY + 1) };
+    }
+
+    function atlasTerrainBeginLivePreview_(layerId, params, firstPoint) {
+      atlasTerrainCancelPreview_();
+      var entry = atlasCanvas.layersById[Number(layerId)];
+      var cache = entry && entry.terrainCache;
+      var layer = entry && entry.terrainCanvasLayer;
+      if (!entry || !cache || !cache.field || !cache.imageData || !layer || !layer.getElement()) return false;
+      var image = layer.createImageData();
+      if (!image) return false;
+      image.data.set(cache.imageData.data);
+      var field = Object.assign({}, cache.field, { values: new Float32Array(cache.field.values) });
+      atlasCanvas.terrainPreview = {
+        layerId: Number(layerId),
+        field: field,
+        imageData: image,
+        fill: cache.fill,
+        params: Object.assign({}, params || {}),
+        lastPoint: { x: Number(firstPoint.x), y: Number(firstPoint.y) },
+        hasSegment: false
+      };
+      return true;
+    }
+
+    function atlasTerrainPreviewSegment_(point) {
+      var preview = atlasCanvas.terrainPreview;
+      if (!preview || !point) return false;
+      var from = preview.lastPoint;
+      var to = { x: Number(point.x), y: Number(point.y) };
+      if (!isFinite(to.x) || !isFinite(to.y)) return false;
+      atlasTerrainApplySegment_(preview.field, from, to, preview.params, !preview.hasSegment);
+      preview.hasSegment = true;
+      preview.lastPoint = to;
+      var imageRect = atlasTerrainMapRectToImageRect_(preview.field, from, to, preview.params);
+      atlasTerrainPaintImageRect_(preview.field, preview.imageData, preview.fill, imageRect);
+      var entry = atlasCanvas.layersById[preview.layerId];
+      if (entry && entry.terrainCanvasLayer) entry.terrainCanvasLayer.updateImageRegion(preview.imageData, imageRect);
+      return true;
+    }
+
+    function atlasTerrainCancelPreview_() {
+      var preview = atlasCanvas.terrainPreview;
+      if (!preview) return false;
+      atlasCanvas.terrainPreview = null;
+      var entry = atlasCanvas.layersById[preview.layerId];
+      if (entry && entry.terrainCanvasLayer && entry.terrainCache && entry.terrainCache.imageData) {
+        entry.terrainCanvasLayer.setImageData(entry.terrainCache.imageData);
+      }
+      return true;
+    }
+
+    function atlasPaintTerrainLayer_(layerId, features) {
+      var key = Number(layerId);
+      var entry = atlasCanvas.layersById[key];
+      var map = atlasCanvas.map;
+      if (!entry || !map || !entry.layer || entry.layer.layer_type !== "terrain") return false;
+      if (atlasCanvas.terrainPreview && atlasCanvas.terrainPreview.layerId === key) atlasCanvas.terrainPreview = null;
+      if (entry.terrainCoastLayer && entry.group.hasLayer(entry.terrainCoastLayer)) {
+        entry.group.removeLayer(entry.terrainCoastLayer);
+      }
+      entry.terrainCoastLayer = null;
+      var source = Array.isArray(features) ? features : (atlasWorkspace.features || []);
+      if (typeof atlasFeatureCategoryIdIsVisible_ === "function" && !atlasFeatureCategoryIdIsVisible_("terrain")) {
+        if (entry.terrainCanvasLayer && entry.group.hasLayer(entry.terrainCanvasLayer)) entry.group.removeLayer(entry.terrainCanvasLayer);
+        entry.terrainCanvasLayer = null;
+        return true;
+      }
+      var strokes = source.filter(function (feature) {
+        return feature && feature.feature_type === "terrain_stroke" && Number(feature.layer_id) === key;
+      }).slice().sort(atlasTerrainStrokeOrder_);
+      var baseFeature = atlasTerrainBaseFeature_(source, key);
+      var terrainRecords = (baseFeature ? [baseFeature] : []).concat(strokes);
+      var record = atlasCanvas.record || {};
+      var mapWidth = Math.max(1, Number(record.map_width) || 1200);
+      var mapHeight = Math.max(1, Number(record.map_height) || 800);
+      var recordIds = terrainRecords.map(function (item) {
+        return (item.feature_type === "terrain_base" ? "b:" : "s:") +
+          (Number(item.id) || 0) + ":" + (Number(item.revision) || 1);
+      });
+      var cache = entry.terrainCache;
+      var isPrefix = !!cache && cache.mapWidth === mapWidth && cache.mapHeight === mapHeight &&
+        cache.recordIds.length <= recordIds.length;
+      if (isPrefix) {
+        for (var prefixIndex = 0; prefixIndex < cache.recordIds.length; prefixIndex++) {
+          if (cache.recordIds[prefixIndex] !== recordIds[prefixIndex]) {
+            isPrefix = false;
+            break;
+          }
+        }
+      }
+      var field;
+      if (isPrefix) {
+        field = cache.field;
+        for (var nextIndex = cache.recordIds.length; nextIndex < terrainRecords.length; nextIndex++) {
+          var nextRecord = terrainRecords[nextIndex];
+          if (nextRecord.feature_type === "terrain_base") {
+            atlasTerrainApplySnapshot_(field, nextRecord.geometry && nextRecord.geometry.params || {});
+          } else atlasTerrainApplyStroke_(field, nextRecord);
+        }
+      } else {
+        field = atlasTerrainRebuildField_(source, key, mapWidth, mapHeight);
+      }
+      var style = atlasLandStyle_(record, null, "land");
+      var fill = atlasTerrainColorRgb_(style.textureColor, "#aebd8c");
+      var coast = atlasTerrainColorRgb_(style.coast, "#33505a");
+      var imageChanged = !isPrefix || terrainRecords.length > (cache ? cache.recordIds.length : 0) ||
+        !cache || !cache.imageData || !cache.fill || cache.fill[0] !== fill[0] || cache.fill[1] !== fill[1] || cache.fill[2] !== fill[2] ||
+        !cache.coast || cache.coast[0] !== coast[0] || cache.coast[1] !== coast[1] || cache.coast[2] !== coast[2];
+      var imageData = imageChanged ? null : cache.imageData;
+      if (!imageData) {
+        var scratch = document.createElement("canvas");
+        scratch.width = field.width;
+        scratch.height = field.height;
+        var scratchContext = scratch.getContext("2d");
+        if (!scratchContext) return false;
+        imageData = scratchContext.createImageData(field.width, field.height);
+        atlasTerrainPaintImageRect_(field, imageData, fill);
+      }
+      var fieldChanged = !isPrefix || terrainRecords.length > (cache ? cache.recordIds.length : 0);
+      var coastSegments = fieldChanged || !cache || !cache.coastSegments
+        ? atlasTerrainContourSegments_(field, 0)
+        : cache.coastSegments;
+      entry.terrainCache = {
+        mapWidth: mapWidth,
+        mapHeight: mapHeight,
+        recordIds: recordIds,
+        field: field,
+        imageData: imageData,
+        fill: fill,
+        coast: coast,
+        coastSegments: coastSegments
+      };
+      if (!entry.terrainCanvasLayer || !entry.group.hasLayer(entry.terrainCanvasLayer)) {
+        entry.terrainCanvasLayer = atlasTerrainCanvasLayer_(mapWidth, mapHeight);
+        entry.group.addLayer(entry.terrainCanvasLayer);
+        imageChanged = true;
+      }
+      if (imageChanged) entry.terrainCanvasLayer.setImageData(imageData);
+      if (coastSegments.length) {
+        var coastLine = L.polyline(coastSegments.map(function (segment) {
+          return segment.map(atlasToLeaflet);
+        }), {
+          pane: "atlasWaterHalo",
+          color: style.coast || "#33505a",
+          opacity: 0.9,
+          lineCap: "round",
+          lineJoin: "round",
+          interactive: false,
+          pmIgnore: true,
+          noClip: true
+        });
+        entry.terrainCoastLayer = coastLine;
+        entry.group.addLayer(coastLine);
+        atlasWorldStroke_(map, coastLine, style.coastWidth || 1.6);
+      }
+      atlasSetGroupOpacity_(entry.group, entry.layer.opacity != null ? Number(entry.layer.opacity) : 1);
+      return true;
+    }
+
     function atlasApplyLayerZoomRanges_() {
       var map = atlasCanvas.map;
       if (!map) return;
@@ -231,6 +555,7 @@
     function atlasPaintFeatures_(features) {
       var map = atlasCanvas.map;
       if (!map) return;
+      if (atlasCanvas.terrainPreview) atlasTerrainCancelPreview_();
       var preset = ATLAS_STYLE_PRESETS[atlasCanvas.presetName] || ATLAS_STYLE_PRESETS.natural;
 
       // Reset every painter, then fill by layer.
@@ -248,6 +573,8 @@
         entry.stampLayer.clear();
         entry.stamps = [];
         entry.labels = [];
+        entry.terrainCanvasLayer = null;
+        entry.terrainCoastLayer = null;
         entry.filter = preset.assetFilter || "";
       });
 
@@ -413,6 +740,11 @@
         unlayered.stampLayer.render({ stamps: unlayered.stamps, labels: unlayered.labels, filter: unlayered.filter });
       }
       Object.keys(atlasCanvas.layersById).forEach(function (k) { fix(atlasCanvas.layersById[k]); });
+      Object.keys(atlasCanvas.layersById).forEach(function (k) {
+        if (atlasCanvas.layersById[k].layer && atlasCanvas.layersById[k].layer.layer_type === "terrain") {
+          atlasPaintTerrainLayer_(k, features || []);
+        }
+      });
       atlasApplyLayerZoomRanges_();
     }
 
@@ -455,13 +787,13 @@
         atlasCanvas.backgroundLayer = null;
       }
       if (url && atlasCanvas.map) {
-        atlasCanvas.backgroundLayer = L.imageOverlay(url,
+        atlasCanvas.backgroundLayer = atlasUseStableImageOverlayZoom_(L.imageOverlay(url,
           [[0, 0], [Number(atlasCanvas.record.map_height) || 800, Number(atlasCanvas.record.map_width) || 1200]], {
             pane: "atlasWaterHalo",
             interactive: false,
             pmIgnore: true,
             opacity: 1
-          });
+          }));
         if (typeof atlasFeatureCategoryIsVisible_ !== "function" || atlasFeatureCategoryIsVisible_("overlay")) {
           atlasCanvas.backgroundLayer.addTo(atlasCanvas.map);
         }
@@ -479,6 +811,7 @@
       atlasCanvas.unlayered = null;
       atlasCanvas.features = [];
       atlasCanvas.backgroundLayer = null;
+      atlasCanvas.terrainPreview = null;
       atlasWorkspace.map = null;
       if (typeof atlasEditor !== "undefined") {
         atlasEditor.previewLayer = null;

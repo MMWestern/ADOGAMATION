@@ -19,6 +19,7 @@ const renderSrc = read("scripts/atlas-render.html");
 const historySrc = read("scripts/atlas-history.html");
 const editorSrc = read("scripts/atlas-editor.html");
 const workspaceSrc = read("scripts/atlas-workspace.html");
+const wonderdraftUiSrc = read("scripts/atlas-wonderdraft.html");
 const canvasSrc = read("scripts/atlas-canvas.html");
 const crudSrc = read("scripts/supabase-atlas.html");
 const clientSrc = read("Client.html");
@@ -294,14 +295,14 @@ function sourcePins() {
     /function atlasEditorDistanceToPath_\(at, pts\)/.test(editorSrc) &&
     !/interactive: true/.test(editorSrc));
 
-  log("feature categories scope selection and creation while visibility eyes only hide their group",
-    /id: "water", label: "Water", types: \["river", "lake"\]/.test(workspaceSrc) &&
-    /id: "symbols", label: "Symbols", types: \["asset", "scatter"\]/.test(workspaceSrc) &&
-    /id: "regions", label: "Regions", types: \["region", "field"\], tools: \["select", "region", "field"\]/.test(workspaceSrc) &&
-    /id: "labels", label: "Labels", types: \["label"\], tools: \["select", "label"\]/.test(workspaceSrc) &&
+  log("imported feature categories scope read-only selection by source type",
+    /id: "places", label: "Places", types: \["wonderdraft_place", "wonderdraft_label", "wonderdraft_symbol"\], tools: \["select"\]/.test(workspaceSrc) &&
+    /id: "paths", label: "Paths", types: \["wonderdraft_path"\], tools: \["select"\]/.test(workspaceSrc) &&
+    /id: "territories", label: "Territories", types: \["wonderdraft_territory"\], tools: \["select"\]/.test(workspaceSrc) &&
     /if \(!atlasEditorFeatureAllowedInCategory_\(f\)\) continue;/.test(editorSrc) &&
     /atlasFeatureCategoryIsVisible_\(f\.feature_type\)/.test(canvasSrc) &&
-    /function atlasSetFeatureCategory_\(id, fromTool\)/.test(workspaceSrc));
+    /function atlasSetFeatureCategory_\(id, fromTool\)/.test(workspaceSrc) &&
+    /atlasEditor\.tool = "select";/.test(editorSrc));
 
   log("Project is a separate left-nav mode for map settings, not feature editing",
     /id="atlasProjectTab"/.test(indexSrc) &&
@@ -328,13 +329,13 @@ function sourcePins() {
     /var host = el\.atlasInspectorBody && el\.atlasInspectorBody\.querySelector\("#atlasSymbolLibrary"\)/.test(workspaceSrc) &&
     !/atlasAssetSection/.test(workspaceSrc));
 
-  log("vertex handles edit the stored CONTROL points (originals preserved, spec p8)",
-    /function atlasEditorHandleAt_\(at, containerPoint\)/.test(editorSrc) &&
-    /atlasEditorHandleAt_\(at, ev\.containerPoint\)/.test(editorSrc) &&
-    /atlasEditorNearestHandleIndex_\(screenPoints, clickPoint, ATLAS_HANDLE_HIT_PX\)/.test(editorSrc) &&
-    /map\.latLngToContainerPoint\(atlasToLeaflet\(point\)\)/.test(editorSrc) &&
-    /f\.geometry\.coordinates\[atlasEditor\.drag\.index\] = \[at\.x, at\.y\]/.test(editorSrc) &&
-    /function atlasEditorDrawnPoints_\(f\)[\s\S]*?atlasCoastlineDerived\(coords, g\.params \|\| \{\}\)/.test(editorSrc));
+  const attachSource = editorSrc.match(/function atlasEditorAttach_\(map\) \{[\s\S]*?\n    \}/);
+  log("map selection has no drawing, terrain, or vertex-edit event handlers",
+    !!attachSource &&
+    /map\.on\("click"/.test(attachSource[0]) &&
+    !/map\.on\("(?:mousedown|mousemove|mouseup|dblclick)"/.test(attachSource[0]) &&
+    /atlasEditor\.tool = "select"/.test(attachSource[0]) &&
+    !/dot\.atlasHandle_/.test(editorSrc));
 
   const nearestSource = editorSrc.match(/function atlasEditorNearestHandleIndex_\([\s\S]*?\n    \}/);
   let nearestHandle = null;
@@ -353,26 +354,26 @@ function sourcePins() {
     /params: params/.test(editorSrc) &&
     /params: \{ segments: 8, tension: 0\.5, roughness: 0, closed: false \}/.test(editorSrc));
 
-  log("freehand drawing is the Pro-gap alternative (pointer trail -> simplified polygon)",
-    /atlasEditor\.tool === "freehand"/.test(editorSrc) &&
-    /map\.dragging\.disable\(\)/.test(editorSrc) &&
-    /atlasEditorCommitRing_\("landmass", "freehand"\)/.test(editorSrc));
+  log("legacy freehand tools cannot be activated from the viewer",
+    /function atlasEditorSetTool_\(tool\)[\s\S]*?atlasEditor\.tool = "select"/.test(editorSrc) &&
+    !/map\.on\("mousedown"/.test(attachSource && attachSource[0] || "") &&
+    !/atlasEditorCommitRing_\("landmass", "freehand"\)/.test(attachSource && attachSource[0] || ""));
 
-  log("every mutation is a {before, after} history record with featureId",
-    /atlasHistoryPush_\(\{\s*label: "Draw " \+ row\.feature_type,[\s\S]*?before: null,[\s\S]*?after:/.test(editorSrc) &&
-    /label: "Delete feature",[\s\S]*?before: JSON\.parse\(JSON\.stringify\(f\)\),[\s\S]*?after: null/.test(editorSrc) &&
-    /label: "Move vertex"/.test(editorSrc));
+  const deleteSelectedSource = editorSrc.match(/function atlasEditorDeleteSelected_\(\) \{[\s\S]*?\n    \}/);
+  log("feature deletion is read-only and never mutates imported or legacy geometry",
+    !!deleteSelectedSource &&
+    !/deleteAtlasFeature/.test(deleteSelectedSource[0]) &&
+    /read-only/.test(deleteSelectedSource[0]) &&
+    !!attachSource && !/atlasEditorCommitDrawing_|atlasEditorCommitTerrainOperation_/.test(attachSource[0]));
 
   log("undo of a delete restores the same row (restorable, no re-insert drift)",
     /atlasCall_\("restoreAtlasFeature", \[featureId\]\)/.test(editorSrc) &&
     /_sbDefine\('restoreAtlasFeature'/.test(crudSrc));
 
-  log("the editor keyboard covers cancel/commit/delete/undo/redo",
-    /key === "Escape"/.test(editorSrc) &&
-    /key === "Enter"/.test(editorSrc) &&
-    /key === "Delete" \|\| ev\.key === "Backspace"/.test(editorSrc) &&
-    /key\.toLowerCase\(\) === "z"/.test(editorSrc) &&
-    /key\.toLowerCase\(\) === "y"/.test(editorSrc));
+  log("the editor keyboard only clears selection; drawing and destructive shortcuts are retired",
+    /function atlasEditorBindKeys_\(\)[\s\S]*?if \(ev\.key !== "Escape"\) return;/.test(editorSrc) &&
+    !/var toolKeys =/.test(editorSrc) &&
+    !/atlasEditorDeleteSelected_\(\);/.test(editorSrc));
 
   log("length is measured along the ACTUAL derived path, never endpoint-to-endpoint",
     /function atlasMeasureFeature_\(f\)/.test(editorSrc) &&
@@ -383,9 +384,9 @@ function sourcePins() {
     /if \(!cal\.scale\) return null;/.test(editorSrc) &&
     /if \(f\.feature_type !== "road" && f\.feature_type !== "river"\) return null;/.test(editorSrc));
 
-  log("vertex drags re-measure before snapshotting the AFTER state",
-    /atlasEditorRefreshMeasure_\(f\);[\s\S]{0,80}var after = JSON\.parse\(JSON\.stringify\(f\)\)/.test(editorSrc) &&
-    /function atlasEditorRefreshMeasure_\(f\)[\s\S]*?f\.distance_units = atlasMeasureFeature_\(f\)/.test(editorSrc));
+  log("source features cannot be dragged or edited in Atlas",
+    !!attachSource && !/map\.on\("(?:mousedown|mousemove|mouseup)"/.test(attachSource[0]) &&
+    /Source geometry and artwork are read-only/.test(workspaceSrc));
 
   log("inspector edits re-measure and display live measurements",
     /atlasEditorRefreshMeasure_\(f\);[\s\S]{0,120}saveAtlasFeature/.test(workspaceSrc) &&
@@ -408,10 +409,9 @@ function sourcePins() {
     /inkGaps: riverInkGapsById\[f\.id\] \|\| \[\]/.test(canvasSrc) &&
     /atlasRiverGapRuns_\(edgePts, edgeGaps\)/.test(renderSrc));
 
-  log("a double click commits through one dispatcher for every drawing tool",
-    /function atlasEditorCommitDrawing_\(\)/.test(editorSrc) &&
-    /map\.on\("dblclick", function \(ev\) \{[\s\S]*?atlasEditorInsertVertexAt_[\s\S]*?atlasEditorCommitDrawing_\(\);/.test(editorSrc) &&
-    /function atlasEditorPushPoint_\(at\)/.test(editorSrc));
+  log("double-click is returned to the viewer instead of committing geometry",
+    !!attachSource && !/dblclick|atlasEditorCommitDrawing_|atlasEditorPushPoint_/.test(attachSource[0]) &&
+    /map\.doubleClickZoom\.enable\(\)/.test(attachSource[0]));
 
   log("a vertex drag release suppresses the map click that would auto-select another feature",
     /atlasEditorSuppressNextClick_\(\)/.test(editorSrc) &&
@@ -431,11 +431,9 @@ function sourcePins() {
   log("editor chrome rides the top editor pane (highlight, handles, previews)",
     (editorSrc.match(/pane: "atlasEditorPane"/g) || []).length >= 5);
 
-  log("double-click inserts a path point; selected handles can be deleted without deleting the feature",
-    /map\.on\("dblclick", function \(ev\) \{[\s\S]*?atlasEditorInsertVertexAt_\(atlasFromLeaflet\(ev\.latlng\)\)/.test(editorSrc) &&
-    /atlasEditor\.selectedVertexIndex != null[\s\S]*?atlasEditorDeleteVertex_\(\)/.test(editorSrc) &&
-    /atlasEditorPersistGeometryEdit_\(f, before, "Add vertex"/.test(editorSrc) &&
-    /atlasEditorPersistGeometryEdit_\(f, before, "Remove vertex"/.test(editorSrc));
+  log("double-click and vertex handles cannot change imported geometry",
+    !!attachSource && !/dblclick|atlasEditorInsertVertexAt_|atlasEditorDeleteVertex_/.test(attachSource[0]) &&
+    /Imported Wonderdraft features are updated through reimport/.test(deleteSelectedSource && deleteSelectedSource[0] || ""));
 
   log("the river preview paints the real ribbon with its bank cut (the taper is judged while drawing)",
     /atlasRiverRibbon\(pts, shape, \{/.test(editorSrc) &&
@@ -499,9 +497,10 @@ function sourcePins() {
     /fadeLen = fadeMul > 0[\s\S]*?\(Number\(opts\.mouthWidth\) \|\| 4\.5\) \* fadeMul/.test(renderSrc) &&
     /atlasRiverFadeQuads_\(fromL, fromR, endL, endR, parts\.fadeCount\)/.test(renderSrc));
 
-  log("rivers show their vertex POINTS only while editing (no connector lines)",
+  log("imported lines highlight as a read-only selection without editable vertex handles",
     /if \(pts\.length > 1 && f\.feature_type !== "river"\)/.test(editorSrc) &&
-    /dot\.atlasHandle_ = true/.test(editorSrc));
+    !/dot\.atlasHandle_ = true/.test(editorSrc) &&
+    /atlasEditorScreenDistanceToPath_\(at, pts\)/.test(editorSrc));
 
   log("coast strokes are cut at river mouths (the stroke ends at the banks)",
     /mouthGaps: atlasLandmassMouthGaps_\(f, features, atlasCanvas\.record\)/.test(canvasSrc) &&
@@ -545,34 +544,30 @@ function sourcePins() {
     /id="atlasBrushReseed"/.test(workspaceSrc) &&
     /sc\.seed = Number\(host\.querySelector\("#atlasBrushSeed"\)\.value\)/.test(workspaceSrc));
 
-  log("Labels can be placed and their text, style, rotation and colour edited in Properties",
-    /id="atlasToolLabel"[^>]*>Label<\/button>/.test(indexSrc) &&
-    /atlas-tool-label": el\.atlasToolLabel/.test(workspaceSrc) &&
-    /button\.disabled = isProject \|\| !atlasWorkspace\.activeMap \|\| !visible/.test(workspaceSrc) &&
-    /t: "label"/.test(editorSrc) &&
-    /function atlasEditorCommitLabel_\(at\)/.test(editorSrc) &&
-    /id="atlasFeatureLabelSize"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelFont"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelFontSize"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelLetterSpacing"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelRotation"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelStrokeSize"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelCurvature"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelColor"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelColorMode"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelStrokeColor"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelStrokeMode"/.test(workspaceSrc) &&
-    /option value="off">Off<\/option>/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelShadowEnabled"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelShadowBlur"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelShadowSize"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelShadowOpacity"/.test(workspaceSrc) &&
-    /id="atlasFeatureLabelShadowAngle"/.test(workspaceSrc) &&
-    /label\.text = labelText;[\s\S]*?label\.font = labelFontEl\.value[\s\S]*?label\.fontSize = isFinite\(fontSize\)[\s\S]*?label\.strokeSize = isFinite\(width\)[\s\S]*?label\.curvature = isFinite\(curve\)/.test(workspaceSrc) &&
-    /label\.strokeMode = "off"/.test(workspaceSrc) &&
-    /label\.shadow = \{[\s\S]*?enabled: shadowEnabled,[\s\S]*?blur:[\s\S]*?size:[\s\S]*?opacity:[\s\S]*?angle:/.test(workspaceSrc) &&
-    /function atlasLabelDescriptor_\(feature, at\)[\s\S]*?font: label\.font[\s\S]*?letterSpacing: label\.letterSpacing[\s\S]*?curvature: label\.curvature[\s\S]*?strokeMode: label\.strokeMode[\s\S]*?strokeColor: label\.strokeColor[\s\S]*?shadow: label\.shadow/.test(canvasSrc) &&
-    /label: draft\.label \|\| null/.test(editorSrc));
+  log("Wonderdraft labels and symbols are retained, selectable, and not repainted over the PNG",
+    !/id="atlasToolLabel"/.test(indexSrc) &&
+    /row_\("wonderdraft_label"/.test(read("scripts/wonderdraft-import.html")) &&
+    /row_\("wonderdraft_symbol"/.test(read("scripts/wonderdraft-import.html")) &&
+    /atlasRenderWonderdraftFeatureSection_\(host, f\)/.test(workspaceSrc) &&
+    /Source geometry and artwork are read-only/.test(workspaceSrc) &&
+    /atlasEditorScreenDistanceToPath_/.test(editorSrc) &&
+    !/case "wonderdraft_label"/.test(canvasSrc) &&
+    /labels and symbols are not painted again/.test(wonderdraftUiSrc));
+
+  log("label rotation slider stays synced and shadow is a switch",
+    /id="atlasFeatureLabelRotationSlider" type="range" min="-360" max="360" step="1"/.test(workspaceSrc) &&
+    /function updateLabelRotationControls_\(source, commit\)[\s\S]*?labelRotationEl\.value = String\(value\)[\s\S]*?labelRotationSliderEl\.value = String\(value\)[\s\S]*?labelRotationValueEl\.textContent = String\(value\) \+ "°"/.test(workspaceSrc) &&
+    /labelRotationEl\.addEventListener\("input", function \(\) \{\s*handleLabelRotationInput_\(labelRotationEl\)/.test(workspaceSrc) &&
+    /labelRotationSliderEl\.addEventListener\("input", function \(\) \{\s*handleLabelRotationInput_\(labelRotationSliderEl\)/.test(workspaceSrc) &&
+    /labelRotationEl\.addEventListener\("change", function \(\) \{\s*handleLabelRotationChange_\(labelRotationEl\)/.test(workspaceSrc) &&
+    /labelRotationSliderEl\.addEventListener\("change", function \(\) \{\s*handleLabelRotationChange_\(labelRotationSliderEl\)/.test(workspaceSrc) &&
+    /function handleLabelRotationInput_\(source\)[\s\S]*?updateLabelRotationControls_\(source, false\)[\s\S]*?liveFeatureEdit_\(\)/.test(workspaceSrc) &&
+    /id="atlasFeatureLabelShadowEnabled" type="checkbox" role="switch"/.test(workspaceSrc) &&
+    /labelShadowEnabledEl\.checked = shadow\.enabled === true/.test(workspaceSrc) &&
+    /var disabled = !labelShadowEnabledEl\.checked/.test(workspaceSrc) &&
+    /var shadowEnabled = labelShadowEnabledEl\.checked/.test(workspaceSrc) &&
+    /\.atlas-form-field\.atlas-shadow-setting-toggle/.test(stylesSrc) &&
+    /\.atlas-switch input:checked \+ \.atlas-switch-track/.test(stylesSrc));
 
   const labelPaintSource = canvasSrc.match(/function atlasPaintLabelFeature_\(feature\) \{[\s\S]*?\n    \}/);
   log("label edits repaint only the affected label overlay",
@@ -607,25 +602,15 @@ function sourcePins() {
     /viewBox\\s\*=\\s\*\['"\]/.test(workspaceSrc) &&
     /img\.naturalWidth \|\| 24/.test(workspaceSrc));
 
-  log("the toolbar exposes the tools and history buttons the workspace needs",
+  log("Atlas keeps only map selection; drawing and history controls are not exposed",
     /id="atlasToolSelect"/.test(indexSrc) &&
-    /id="atlasToolLandmass"/.test(indexSrc) &&
-    /id="atlasToolLake"/.test(indexSrc) &&
-    /id="atlasToolRegion"/.test(indexSrc) &&
-    /id="atlasToolField"/.test(indexSrc) &&
-    /id="atlasToolRoad"/.test(indexSrc) &&
-    /id="atlasToolRiver"/.test(indexSrc) &&
-    /id="atlasToolStamp"/.test(indexSrc) &&
-    /id="atlasToolScatter"/.test(indexSrc) &&
-    /id="atlasToolLabel"/.test(indexSrc) &&
-    /id="atlasUndoBtn"/.test(indexSrc) &&
-    /function atlasRefreshToolButtons_\(\)/.test(workspaceSrc) &&
-    /function atlasRefreshHistoryButtons_\(\)/.test(workspaceSrc));
+    !/id="atlasTool(?:Landmass|Freehand|Lake|Region|Field|Road|River|Stamp|Scatter|Label|Terrain\w+)"/.test(indexSrc) &&
+    !/id="atlasUndoBtn"/.test(indexSrc) &&
+    /function atlasEditorAttach_\(map\)[\s\S]*?map\.on\("click"[\s\S]*?atlasEditorSelectAt_\(atlasFromLeaflet\(ev\.latlng\)\)/.test(editorSrc) &&
+    /map\.doubleClickZoom\.enable\(\)/.test(editorSrc) &&
+    !/var toolKeys =/.test(editorSrc));
 
-  log("the tool single-key shortcuts are real (the toolbar titles advertise them)",
-    /v: "select", l: "landmass", f: "freehand"/.test(editorSrc) &&
-    /k: "lake", g: "region", p: "field", d: "road", w: "river",/.test(editorSrc) &&
-    /s: "stamp", b: "scatter", t: "label"/.test(editorSrc));
+  log("legacy drawing shortcuts are retired", !/var toolKeys =/.test(editorSrc));
 
   log("the history and editor modules load before the workspace",
     clientSrc.indexOf("include('scripts/atlas-history')") < clientSrc.indexOf("include('scripts/atlas-editor')") &&

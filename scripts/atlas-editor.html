@@ -11,7 +11,7 @@
     // ============================================================
 
     var atlasEditor = {
-      tool: "select",            // select | landmass | freehand | lake | region | road | river | stamp | scatter | label
+      tool: "select",            // select | landmass | freehand | lake | region | road | river | stamp | scatter | label | terrain brush
       asset: null,               // armed library asset {assetId, src, w, h} for stamp/scatter
       drawing: [],               // in-progress control points (Atlas {x,y})
       selectedFeatureId: null,
@@ -30,26 +30,12 @@
 
     function atlasEditorSetTool_(tool) {
       atlasEditorCancelDrawing_();
-      var toolCategory = typeof atlasFeatureCategoryForTool_ === "function"
-        ? atlasFeatureCategoryForTool_(tool)
-        : null;
-      if (toolCategory && typeof atlasFeatureCategoryIdIsVisible_ === "function" &&
-          !atlasFeatureCategoryIdIsVisible_(toolCategory)) {
-        atlasEditor.tool = "select";
-        if (typeof atlasRefreshToolButtons_ === "function") atlasRefreshToolButtons_();
-        return;
-      }
-      if (toolCategory && atlasWorkspace.activeFeatureCategory !== toolCategory &&
-          typeof atlasSetFeatureCategory_ === "function") {
-        atlasSetFeatureCategory_(toolCategory, true);
-      }
-      atlasEditor.tool = tool || "select";
+      // Atlas is an import-and-review viewer now. Legacy drawing tools
+      // remain in the renderer for archived maps but cannot be activated.
+      atlasEditor.tool = "select";
       if (atlasCanvas.map) {
-        // Double-click inserts a point in select mode; map zoom buttons
-        // remain available while the editor owns the double-click.
-        atlasCanvas.map.doubleClickZoom.disable();
-        atlasCanvas.map.getContainer().style.cursor =
-          atlasEditor.tool === "select" ? "" : "crosshair";
+        atlasCanvas.map.doubleClickZoom.enable();
+        atlasCanvas.map.getContainer().style.cursor = "";
       }
       if (typeof atlasRefreshToolButtons_ === "function") atlasRefreshToolButtons_();
     }
@@ -57,6 +43,25 @@
     function atlasEditorCancelDrawing_() {
       atlasEditor.drawing = [];
       if (atlasEditor.previewLayer) atlasEditor.previewLayer.clearLayers();
+      if (typeof atlasTerrainCancelPreview_ === "function" && atlasCanvas.terrainPreview) atlasTerrainCancelPreview_();
+      if (atlasEditor.drag && (atlasEditor.drag.freehand || atlasEditor.drag.terrain)) {
+        if (atlasCanvas.map) atlasCanvas.map.dragging.enable();
+        atlasEditor.drag = null;
+      }
+    }
+
+    function atlasEditorTerrainOperation_(tool) {
+      var operations = {
+        terrainDraw: "draw",
+        terrainErase: "erase",
+        terrainRaise: "raise",
+        terrainLower: "lower"
+      };
+      return operations[tool] || null;
+    }
+
+    function atlasEditorIsTerrainBrushTool_(tool) {
+      return !!atlasEditorTerrainOperation_(tool);
     }
 
     // Click placement for every drawing tool. A double click fires
@@ -111,107 +116,11 @@
       atlasEditor.previewLayer = L.layerGroup().addTo(map);
       atlasEditor.highlightLayer = L.layerGroup().addTo(map);
       atlasEditor.handleLayer = L.layerGroup().addTo(map);
-      map.doubleClickZoom.disable();
-
+      atlasEditor.tool = "select";
+      map.doubleClickZoom.enable();
       map.on("click", function (ev) {
-        var at = atlasFromLeaflet(ev.latlng);
-        if (atlasEditor.tool === "select") {
-          if (!atlasEditorShouldSelectMapClick_()) return;
-          atlasEditorSelectAt_(at);
-        } else if (atlasEditor.tool === "stamp") {
-          atlasEditorCommitStamp_(at);
-        } else if (atlasEditor.tool === "label") {
-          if (atlasEditorShouldPlaceLabel_(ev)) atlasEditorCommitLabel_(at);
-        } else if (atlasEditor.tool !== "freehand") {
-          atlasEditorPushPoint_(at);
-        }
-      });
-      map.on("dblclick", function (ev) {
-        if (atlasEditor.tool === "select") {
-          atlasEditorInsertVertexAt_(atlasFromLeaflet(ev.latlng));
-          return;
-        }
-        if (atlasEditor.tool !== "select" && atlasEditor.tool !== "freehand" &&
-            atlasEditor.tool !== "stamp" && atlasEditor.tool !== "label") {
-          atlasEditorCommitDrawing_();
-        }
-      });
-      map.on("mousedown", function (ev) {
-        var at = atlasFromLeaflet(ev.latlng);
-        if (atlasEditor.tool === "freehand") {
-          atlasEditor.drawing = [at];
-          atlasEditor.drag = { freehand: true };
-          map.dragging.disable();
-          return;
-        }
-        if (atlasEditor.tool === "select") {
-          var handle = atlasEditorHandleAt_(at, ev.containerPoint);
-          if (handle) {
-            atlasEditor.drag = handle;
-            map.dragging.disable();
-          } else if (atlasEditor.selectedVertexIndex != null) {
-            atlasEditor.selectedVertexIndex = null;
-            atlasEditorRenderSelection_();
-          }
-        }
-      });
-      map.on("mousemove", function (ev) {
-        if (!atlasEditor.drag) return;
-        var at = atlasFromLeaflet(ev.latlng);
-        if (atlasEditor.drag.freehand) {
-          var last = atlasEditor.drawing[atlasEditor.drawing.length - 1];
-          if (!last || atlasDistance(last, at, 1) > 3) {
-            atlasEditor.drawing.push(at);
-            atlasEditorRenderPreview_();
-          }
-          return;
-        }
-        var f = atlasEditorFeatureById_(atlasEditor.drag.featureId);
-        if (!f) return;
-        if (!atlasEditor.drag.moved) {
-          var movedPixels = ev.containerPoint && atlasEditor.drag.startContainerPoint
-            ? Math.hypot(ev.containerPoint.x - atlasEditor.drag.startContainerPoint.x,
-                ev.containerPoint.y - atlasEditor.drag.startContainerPoint.y)
-            : atlasDistance(atlasEditor.drag.startAt || at, at, 1);
-          if (movedPixels < 3) return;
-          atlasEditor.drag.moved = true;
-          atlasEditor.selectedVertexIndex = atlasEditor.drag.index;
-        }
-        f.geometry.coordinates[atlasEditor.drag.index] = [at.x, at.y];
-        atlasEditorScheduleRepaint_(f);
-      });
-      map.on("mouseup", function () {
-        if (!atlasEditor.drag) return;
-        var wasFreehand = !!atlasEditor.drag.freehand;
-        var drag = atlasEditor.drag;
-        atlasEditor.drag = null;
-        map.dragging.enable();
-        if (wasFreehand) {
-          atlasEditorCommitRing_("landmass", "freehand");
-          return;
-        }
-        atlasEditorSuppressNextClick_();
-        if (!drag.moved) {
-          atlasEditor.selectedVertexIndex = drag.index;
-          atlasEditorRenderSelection_();
-          return;
-        }
-        var f = atlasEditorFeatureById_(drag.featureId);
-        if (f && drag.before) {
-          atlasEditorRefreshMeasure_(f);
-          var after = JSON.parse(JSON.stringify(f));
-          atlasHistoryPush_({
-            label: "Move vertex",
-            featureId: f.id,
-            before: drag.before,
-            after: after
-          });
-          atlasCall_("saveAtlasFeature", [JSON.stringify(f)]).then(function (res) {
-            if (res.feature) atlasEditorReplaceLocal_(res.feature);
-            atlasEditorRepaintFeature_(res.feature || f);
-            atlasEditorRenderSelection_();
-          }).catch(function () {});
-        }
+        if (!atlasEditorShouldSelectMapClick_()) return;
+        atlasEditorSelectAt_(atlasFromLeaflet(ev.latlng));
       });
     }
 
@@ -238,6 +147,9 @@
       if (feature && feature.feature_type === "label" && typeof atlasPaintLabelFeature_ === "function") {
         return atlasPaintLabelFeature_(feature);
       }
+      if (feature && feature.feature_type === "terrain_stroke" && typeof atlasPaintTerrainLayer_ === "function") {
+        return atlasPaintTerrainLayer_(feature.layer_id, atlasWorkspace.features);
+      }
       atlasPaintFeatures_(atlasWorkspace.features);
       return false;
     }
@@ -245,6 +157,9 @@
     function atlasEditorRemoveFeaturePaint_(feature) {
       if (feature && feature.feature_type === "label" && typeof atlasRemoveLabelFeature_ === "function") {
         return atlasRemoveLabelFeature_(feature.id);
+      }
+      if (feature && feature.feature_type === "terrain_stroke" && typeof atlasPaintTerrainLayer_ === "function") {
+        return atlasPaintTerrainLayer_(feature.layer_id, atlasWorkspace.features);
       }
       atlasPaintFeatures_(atlasWorkspace.features);
       return false;
@@ -291,7 +206,12 @@
     }
 
     function atlasEditorIsRingType_(t) {
-      return t === "landmass" || t === "lake" || t === "region" || t === "field" || t === "scatter";
+      return t === "landmass" || t === "lake" || t === "region" || t === "field" || t === "scatter" ||
+        t === "wonderdraft_territory";
+    }
+
+    function atlasEditorIsWonderdraftFeature_(feature) {
+      return !!(feature && String(feature.feature_type || "").indexOf("wonderdraft_") === 0);
     }
 
     function atlasEditorHitTest_(at) {
@@ -299,11 +219,33 @@
       // Topmost first (painted last wins), like the eye sees it.
       for (var i = features.length - 1; i >= 0; i--) {
         var f = features[i];
+        if (f && (f.feature_type === "terrain_stroke" || f.feature_type === "terrain_base")) continue;
         if (!atlasEditorFeatureAllowedInCategory_(f)) continue;
         var pts = atlasEditorDrawnPoints_(f);
         if (!pts.length) continue;
-        if (f.feature_type === "asset" || f.feature_type === "label") {
+        if (atlasEditorIsWonderdraftFeature_(f) && f.feature_type !== "wonderdraft_path" && f.feature_type !== "wonderdraft_territory") {
+          var map = atlasCanvas.map;
+          var targetPoint = map && map.latLngToContainerPoint(atlasToLeaflet(pts[0]));
+          var clickPoint = map && map.latLngToContainerPoint(atlasToLeaflet(at));
+          if (targetPoint && clickPoint && f.feature_type === "wonderdraft_label") {
+            var label = f.label || {};
+            var labelSize = Math.max(8, Number(label.fontSize) || 24);
+            var labelText = String(label.text || f.name || "");
+            var halfWidth = Math.max(16, labelText.length * labelSize * 0.34);
+            var halfHeight = Math.max(12, labelSize * 0.75);
+            var labelCorners = [
+              { x: pts[0].x - halfWidth, y: pts[0].y - halfHeight },
+              { x: pts[0].x + halfWidth, y: pts[0].y + halfHeight }
+            ].map(function (point) { return map.latLngToContainerPoint(atlasToLeaflet(point)); });
+            if (clickPoint.x >= Math.min(labelCorners[0].x, labelCorners[1].x) - 8 &&
+                clickPoint.x <= Math.max(labelCorners[0].x, labelCorners[1].x) + 8 &&
+                clickPoint.y >= Math.min(labelCorners[0].y, labelCorners[1].y) - 8 &&
+                clickPoint.y <= Math.max(labelCorners[0].y, labelCorners[1].y) + 8) return f;
+          } else if (targetPoint && clickPoint && Math.hypot(targetPoint.x - clickPoint.x, targetPoint.y - clickPoint.y) <= 16) return f;
+        } else if (f.feature_type === "asset" || f.feature_type === "label") {
           if (atlasDistance(pts[0], at, 1) <= ATLAS_EDIT_HIT * 1.6) return f;
+        } else if (f.feature_type === "wonderdraft_path") {
+          if (atlasEditorScreenDistanceToPath_(at, pts) <= 12) return f;
         } else if (f.feature_type === "road" || f.feature_type === "river") {
           if (atlasEditorDistanceToPath_(at, pts) <= ATLAS_EDIT_HIT) return f;
         } else if (atlasPointInRing(at, pts) || atlasEditorDistanceToPath_(at, pts) <= ATLAS_EDIT_HIT) {
@@ -324,6 +266,26 @@
         var t = len2 ? Math.max(0, Math.min(1, ((at.x - a.x) * vx + (at.y - a.y) * vy) / len2)) : 0;
         var d = atlasDistance({ x: a.x + vx * t, y: a.y + vy * t }, at, 1);
         if (d < best) best = d;
+      }
+      return best;
+    }
+
+    function atlasEditorScreenDistanceToPath_(at, points) {
+      var map = atlasCanvas.map;
+      if (!map || !at || !Array.isArray(points) || points.length < 2) return Infinity;
+      var screenAt = map.latLngToContainerPoint(atlasToLeaflet(at));
+      var screenPoints = points.map(function (point) {
+        return map.latLngToContainerPoint(atlasToLeaflet(point));
+      });
+      var best = Infinity;
+      for (var i = 1; i < screenPoints.length; i++) {
+        var a = screenPoints[i - 1];
+        var b = screenPoints[i];
+        var vx = b.x - a.x;
+        var vy = b.y - a.y;
+        var len2 = vx * vx + vy * vy;
+        var t = len2 ? Math.max(0, Math.min(1, ((screenAt.x - a.x) * vx + (screenAt.y - a.y) * vy) / len2)) : 0;
+        best = Math.min(best, Math.hypot(screenAt.x - (a.x + vx * t), screenAt.y - (a.y + vy * t)));
       }
       return best;
     }
@@ -357,6 +319,19 @@
 
       var pts = atlasEditorDrawnPoints_(f);
       var closed = !(f.feature_type === "road" || f.feature_type === "river");
+      if (atlasEditorIsWonderdraftFeature_(f) && pts.length === 1) {
+        L.circleMarker(atlasToLeaflet(pts[0]), {
+          pane: "atlasEditorPane",
+          radius: 11,
+          color: "#1d4ed8",
+          weight: 2,
+          fillColor: "#ffffff",
+          fillOpacity: 0.25,
+          interactive: false,
+          pmIgnore: true
+        }).addTo(atlasEditor.highlightLayer);
+        return;
+      }
       // Rivers show their POINTS only - the painted ribbon already is
       // the line, so the dashed connectors would just clutter it.
       if (pts.length > 1 && f.feature_type !== "river") {
@@ -382,22 +357,8 @@
         atlasWorldStroke_(map, ring2, 0.9);
       }
 
-      // Handles on the stored CONTROL points (what dragging edits).
-      (f.geometry.coordinates || []).forEach(function (p, index) {
-        var at = Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : { x: Number(p.x), y: Number(p.y) };
-        var activeHandle = index === atlasEditor.selectedVertexIndex;
-        var dot = L.circleMarker(atlasToLeaflet(at), {
-          pane: "atlasEditorPane",
-          radius: activeHandle ? 6 : 4,
-          color: activeHandle ? "#f97316" : "#1d4ed8",
-          fillColor: "#ffffff",
-          fillOpacity: 1,
-          weight: 1.5,
-          interactive: false,
-          pmIgnore: true
-        }).addTo(atlasEditor.handleLayer);
-        dot.atlasHandle_ = true;
-      });
+      // Imported geometry is inspectable but never draggable or edited
+      // in Atlas. Legacy drawing controls have been retired as well.
     }
 
     // When handle hit regions overlap, the visible nearest point wins -
@@ -421,6 +382,7 @@
     function atlasEditorHandleAt_(at, containerPoint) {
       var f = atlasEditorFeatureById_(atlasEditor.selectedFeatureId);
       if (!f || !atlasEditorFeatureAllowedInCategory_(f)) return null;
+      if (atlasEditorIsWonderdraftFeature_(f)) return null;
       var map = atlasCanvas.map;
       if (!map) return null;
       var coords = f.geometry.coordinates || [];
@@ -490,6 +452,7 @@
 
     function atlasEditorInsertVertexAt_(at) {
       var f = atlasEditorHitTest_(at);
+      if (atlasEditorIsWonderdraftFeature_(f)) return false;
       if (!f || (f.feature_type !== "river" && f.feature_type !== "road")) return false;
       if (atlasEditor.selectedFeatureId !== f.id) atlasEditorSelectFeature_(f.id);
       var coords = (f.geometry.coordinates || []).map(function (p) {
@@ -531,6 +494,10 @@
       var f = atlasEditorFeatureById_(atlasEditor.selectedFeatureId);
       var index = atlasEditor.selectedVertexIndex;
       if (!f || index == null) return false;
+      if (atlasEditorIsWonderdraftFeature_(f)) {
+        atlasEditor.selectedVertexIndex = null;
+        return true;
+      }
       var coords = (f.geometry && f.geometry.coordinates) || [];
       if (index < 0 || index >= coords.length) {
         atlasEditor.selectedVertexIndex = null;
@@ -596,7 +563,8 @@
     // Enter/double-click commit: routes by tool kind.
     function atlasEditorCommitDrawing_() {
       var tool = atlasEditor.tool;
-      if (tool === "select" || tool === "freehand" || tool === "stamp" || tool === "label") return;
+      if (tool === "select" || tool === "freehand" || tool === "stamp" || tool === "label" ||
+          atlasEditorIsTerrainBrushTool_(tool)) return;
       if (tool === "road" || tool === "river") atlasEditorCommitPath_(tool);
       else if (tool === "scatter") atlasEditorCommitScatter_();
       else atlasEditorCommitRing_(tool, "click");
@@ -741,7 +709,7 @@
     function atlasEditorSaveNew_(draft) {
       var row = {
         map_id: atlasCanvas.record.id,
-        layer_id: atlasWorkspace.selectedLayerId || null,
+        layer_id: draft.layerId != null ? (Number(draft.layerId) || null) : (atlasWorkspace.selectedLayerId || null),
         feature_type: draft.feature_type,
         name: draft.name || atlasEditorNextName_(draft.feature_type),
         geometry: draft.geometry,
@@ -750,21 +718,90 @@
         sort_order: (atlasWorkspace.features || []).length
       };
       atlasEditorRefreshMeasure_(row);
+      var isTerrainStroke = row.feature_type === "terrain_stroke";
+      if (isTerrainStroke) {
+        if (atlasWorkspace.terrainSaving) {
+          if (typeof atlasTerrainCancelPreview_ === "function") atlasTerrainCancelPreview_();
+          return;
+        }
+        atlasWorkspace.terrainSaving = true;
+      }
       atlasCall_("saveAtlasFeature", [JSON.stringify(row)]).then(function (res) {
         atlasWorkspace.features.push(res.feature);
         atlasHistoryPush_({
-          label: "Draw " + row.feature_type,
+          label: draft.historyLabel || ("Draw " + row.feature_type),
           featureId: res.feature.id,
           before: null,
           after: JSON.parse(JSON.stringify(res.feature))
         });
         atlasEditorRepaintFeature_(res.feature);
-        atlasEditorSelectFeature_(res.feature.id);
+        atlasEditorSelectFeature_(res.feature.feature_type === "terrain_stroke" ? null : res.feature.id);
+        if (isTerrainStroke) {
+          if (typeof atlasTerrainTrimUndoHistory_ === "function") atlasTerrainTrimUndoHistory_(row.layer_id);
+          if (typeof atlasTerrainCompactLayer_ === "function") {
+            return atlasTerrainCompactLayer_(row.layer_id).catch(function (err) {
+              atlasWorkspace.status = "The terrain stroke was saved, but its older raster history could not be compacted: " +
+                ((err && err.message) || err);
+              renderAtlasInspector();
+            });
+          }
+        }
       }).catch(function (err) {
+        if (row.feature_type === "terrain_stroke" && typeof atlasTerrainCancelPreview_ === "function") {
+          atlasTerrainCancelPreview_();
+        }
         if (typeof atlasSetStatus_ === "function") {
           atlasSetStatus_("Could not save the " + row.feature_type + ": " + ((err && err.message) || err));
         }
+      }).then(function () {
+        if (isTerrainStroke) atlasWorkspace.terrainSaving = false;
       });
+    }
+
+    function atlasEditorCommitTerrainOperation_(operation, layerId, points, brushParams) {
+      var layer = typeof atlasLayerFor_ === "function" ? atlasLayerFor_(layerId) : null;
+      if (!layer && typeof atlasTerrainLayerForMap_ === "function") layer = atlasTerrainLayerForMap_();
+      if (!layer || layer.layer_type !== "terrain") {
+        if (typeof atlasTerrainCancelPreview_ === "function") atlasTerrainCancelPreview_();
+        if (typeof atlasSetStatus_ === "function") atlasSetStatus_("Create a Sculpted Land layer before editing terrain.");
+        return false;
+      }
+      if (typeof atlasTerrainLayerIsEditable_ === "function" && !atlasTerrainLayerIsEditable_(layer)) {
+        if (typeof atlasTerrainCancelPreview_ === "function") atlasTerrainCancelPreview_();
+        return false;
+      }
+      var isGenerate = operation === "generate";
+      var actionNames = { draw: "Draw land", erase: "Erase land", raise: "Raise land", lower: "Lower land" };
+      var settings = atlasWorkspace.terrainBrush || { radius: 32, strength: 0.35, roughness: 0.7 };
+      var seed = Math.floor(Math.random() * 1000000000);
+      var params = isGenerate
+        ? { operation: "generate", seed: seed, islandCount: 2 + Math.floor(Math.random() * 3), roughness: 0.82 }
+        : Object.assign({
+          operation: operation,
+          seed: seed,
+          radius: Number(settings.radius) || 32,
+          strength: Number(settings.strength) || 0.35,
+          roughness: Number(settings.roughness) || 0
+        }, brushParams || {});
+      var strokePoints = Array.isArray(points) ? points : [];
+      if (!isGenerate && !strokePoints.length) {
+        if (typeof atlasTerrainCancelPreview_ === "function") atlasTerrainCancelPreview_();
+        return false;
+      }
+      var actionName = isGenerate ? "Generate random land" : actionNames[operation];
+      atlasEditorSaveNew_({
+        feature_type: "terrain_stroke",
+        layerId: layer.id,
+        name: actionName,
+        historyLabel: isGenerate ? "Generate random land mass" : actionName,
+        geometry: {
+          schemaVersion: 1,
+          type: "TerrainStroke",
+          coordinates: strokePoints.map(function (point) { return [Number(point.x), Number(point.y)]; }),
+          params: params
+        }
+      });
+      return true;
     }
 
     function atlasEditorRenderPreview_() {
@@ -773,6 +810,25 @@
       atlasEditor.previewLayer.clearLayers();
       if (atlasEditor.drawing.length) {
         var tool = atlasEditor.tool;
+        var terrainOperation = atlasEditorTerrainOperation_(tool);
+        if (terrainOperation) {
+          var brushSettings = atlasWorkspace.terrainBrush || {};
+          var brushRadius = Math.max(2, Number(brushSettings.radius) || 32);
+          var brushColor = terrainOperation === "erase" || terrainOperation === "lower" ? "#ef8354" : "#38bdf8";
+          var brushPoints = atlasEditor.drawing;
+          L.circle(atlasToLeaflet(brushPoints[brushPoints.length - 1]), {
+            pane: "atlasEditorPane",
+            radius: brushRadius,
+            color: brushColor,
+            weight: 1.5,
+            fillColor: brushColor,
+            fillOpacity: 0.2,
+            interactive: false,
+            pmIgnore: true,
+            noClip: true
+          }).addTo(atlasEditor.previewLayer);
+          return;
+        }
         var isLine = tool === "road" || tool === "river";
         var pts = atlasEditor.drawing;
         if (tool === "river" && pts.length >= 2) {
@@ -879,21 +935,11 @@
     function atlasEditorDeleteSelected_() {
       var f = atlasEditorFeatureById_(atlasEditor.selectedFeatureId);
       if (!f) return;
-      atlasCall_("deleteAtlasFeature", [f.id]).then(function () {
-        atlasWorkspace.features = atlasWorkspace.features.filter(function (x) { return x.id !== f.id; });
-        atlasHistoryPush_({
-          label: "Delete feature",
-          featureId: f.id,
-          before: JSON.parse(JSON.stringify(f)),
-          after: null
-        });
-        atlasEditorSelectFeature_(null);
-        atlasEditorRemoveFeaturePaint_(f);
-      }).catch(function (err) {
-        if (typeof atlasSetStatus_ === "function") {
-          atlasSetStatus_("Could not delete: " + ((err && err.message) || err));
-        }
-      });
+      if (typeof atlasSetStatus_ === "function") {
+        atlasSetStatus_(f.source_origin === "wonderdraft"
+          ? "Imported Wonderdraft features are updated through reimport, not deleted from the viewer."
+          : "Atlas features are read-only; use the source map or archive the map instead.");
+      }
     }
 
     // Sync a saved row into local state WITHOUT breaking identity:
@@ -945,41 +991,10 @@
     function atlasEditorBindKeys_() {
       if (typeof bindUiOnce !== "function" || !document.body) return;
       bindUiOnce(document.body, "atlas-editor-keys", "keydown", function (ev) {
+        if (ev.key !== "Escape") return;
         var tag = ev.target && ev.target.tagName;
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
         if (typeof activeMainTab !== "undefined" && activeMainTab !== "atlas") return;
-        if (ev.key === "Escape") {
-          atlasEditorCancelDrawing_();
-          atlasEditorSelectFeature_(null);
-        } else if (ev.key === "Enter") {
-          atlasEditorCommitDrawing_();
-        } else if (ev.key === "Delete" || ev.key === "Backspace") {
-          if (atlasEditor.selectedVertexIndex != null) {
-            ev.preventDefault();
-            atlasEditorDeleteVertex_();
-          } else if (atlasEditor.selectedFeatureId) {
-            ev.preventDefault();
-            atlasEditorDeleteSelected_();
-          }
-        } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
-          ev.preventDefault();
-          if (ev.shiftKey) atlasRedo_();
-          else atlasUndo_();
-        } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "y") {
-          ev.preventDefault();
-          atlasRedo_();
-        } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-          // Single-key tool shortcuts (the letters the toolbar titles advertise).
-          var toolKeys = {
-            v: "select", l: "landmass", f: "freehand",
-            k: "lake", g: "region", p: "field", d: "road", w: "river",
-            s: "stamp", b: "scatter", t: "label"
-          };
-          var tool = toolKeys[ev.key.toLowerCase()];
-          if (tool) {
-            ev.preventDefault();
-            atlasEditorSetTool_(tool);
-          }
-        }
+        atlasEditorSelectFeature_(null);
       });
     }

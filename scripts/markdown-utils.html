@@ -1130,21 +1130,23 @@
 
     function autoSaveTick() {
       var sm = typeof saveManager !== "undefined" ? saveManager : null;
+      var activeTab = document.querySelector(".main-tab.is-active");
+      var tabKey = activeTab ? activeTab.getAttribute("data-main-tab") || "" : "";
       if (sm) {
-        var activeTab = document.querySelector(".main-tab-button.is-active");
-        var tabKey = activeTab ? activeTab.getAttribute("data-main-tab") || "" : "";
+        var config = sm.getConfig();
+        if (!config.enabled) return;
         if (tabKey === "resources") {
+          if (!config.areas.resources || !config.areas.resources.enabled) return;
           sm.saveImmediate("resources", { autosave: true });
         } else if (tabKey === "workspace") {
+          if (!config.areas.workspace || !config.areas.workspace.enabled) return;
           sm.saveImmediate("workspace", { autosave: true });
         }
         return;
       }
-      var activeTab = document.querySelector(".main-tab-button.is-active");
-      var tabKey = activeTab ? activeTab.getAttribute("data-main-tab") || "" : "";
       if (tabKey === "resources" && typeof saveResourceEditor === "function") {
         saveResourceEditor();
       } else if (tabKey === "workspace" && typeof saveWritingWorkspaceDraft === "function") {
-        saveWritingWorkspaceDraft({ autosave: true });
+        saveWritingWorkspaceDraft({ autosave: true }).catch(function () {});
       }
     }
