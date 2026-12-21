@@ -1,0 +1,103 @@
+    function setWritingAddChapterStatus_(message, mode) {
+      if (!el.writingAddChapterStatus) return;
+      el.writingAddChapterStatus.textContent = String(message || "");
+      el.writingAddChapterStatus.className = "writing-versions-status" + (mode ? " is-" + mode : "");
+    }
+
+    function populateWritingAddChapterPositions_() {
+      var select = el.writingAddChapterPositionSelect;
+      if (!select) return;
+      select.innerHTML = "";
+      var outline = getPlanOutline();
+      var actId = String(el.writingAddChapterActSelect && el.writingAddChapterActSelect.value || "");
+      var act = (outline.acts || []).find(function (item) { return String(item.id) === actId; });
+      if (!act) return;
+      var chapters = Array.isArray(act.children) ? act.children : [];
+      var start = document.createElement("option");
+      start.value = "0";
+      start.textContent = chapters.length ? "At beginning" : "Beginning / end";
+      select.appendChild(start);
+      var globalIndex = 0;
+      (outline.acts || []).forEach(function (item) {
+        (item.children || []).forEach(function (chapter) {
+          if (String(item.id) === actId) {
+            var position = chapters.indexOf(chapter) + 1;
+            var option = document.createElement("option");
+            option.value = String(position);
+            var label = chapterDisplayLabel(globalIndex, chapter.title || "").replace(/^CHAPTER\s+\d+\s*-?\s*/i, "");
+            option.textContent = "After Chapter " + (globalIndex + 1) + (label ? " · " + label : "");
+            select.appendChild(option);
+          }
+          globalIndex++;
+        });
+      });
+      select.value = String(chapters.length);
+    }
+
+    function openWritingAddChapterModal_() {
+      var project = getSelectedProject();
+      if (!project || !Number(project.project_id || 0)) {
+        setStatus("Select a project before adding a chapter.", "error");
+        return;
+      }
+      var outline = getPlanOutline();
+      var acts = Array.isArray(outline.acts) ? outline.acts : [];
+      if (!acts.length) {
+        setStatus("Add an act in the Plan tab before adding a chapter.", "error");
+        return;
+      }
+      var select = el.writingAddChapterActSelect;
+      if (!select || !el.writingAddChapterModal) return;
+      select.innerHTML = acts.map(function (act, index) {
+        var title = String(act.title || ("Act " + (index + 1)));
+        return "<option value='" + escapeHtml(String(act.id || "")) + "'>" + escapeHtml(title) + "</option>";
+      }).join("");
+      var selectedChapter = String(appState.writingWorkspace.scope || "");
+      var selectedAct = acts.find(function (act) {
+        return (act.children || []).some(function (chapter) { return String(chapter.id) === selectedChapter; });
+      });
+      select.value = selectedAct ? String(selectedAct.id) : String(acts[0].id || "");
+      populateWritingAddChapterPositions_();
+      setWritingAddChapterStatus_("The chapter number will be assigned from the manuscript order.", "");
+      el.writingAddChapterModal.classList.add("is-open");
+      el.writingAddChapterModal.setAttribute("aria-hidden", "false");
+    }
+
+    function closeWritingAddChapterModal_() {
+      if (!el.writingAddChapterModal) return;
+      el.writingAddChapterModal.classList.remove("is-open");
+      el.writingAddChapterModal.setAttribute("aria-hidden", "true");
+    }
+
+    function confirmWritingAddChapter_() {
+      var project = getSelectedProject();
+      var actId = String(el.writingAddChapterActSelect && el.writingAddChapterActSelect.value || "");
+      var position = Number(el.writingAddChapterPositionSelect && el.writingAddChapterPositionSelect.value || 0);
+      if (!project || !actId || !Number.isInteger(position)) {
+        setWritingAddChapterStatus_("Choose an act and position.", "error");
+        return null;
+      }
+      var outline = getPlanOutline();
+      var act = (outline.acts || []).find(function (item) { return String(item.id) === actId; });
+      if (!act) {
+        setWritingAddChapterStatus_("That act is no longer available. Reopen this dialog and try again.", "error");
+        return null;
+      }
+      var chapter = addPlanChapter(actId, position);
+      if (!chapter) {
+        setWritingAddChapterStatus_("The chapter could not be added.", "error");
+        return null;
+      }
+      appState.writingWorkspace.scope = String(chapter.id || "");
+      renderWritingWorkspaceScopeOptions();
+      renderWritingWorkspaceEditor(project);
+      renderWritingWorkspaceInspector(project);
+      renderWritingChapterList(project);
+      renderPlanOutline();
+      renderWritingWorkspaceNotes();
+      renderWritingWorkspaceFixes();
+      refreshWritingWorkspaceSaveState();
+      closeWritingAddChapterModal_();
+      setStatus("Added " + String(chapter.title || "Chapter") + " to " + String(act.title || "the selected act") + ".", "ok");
+      return chapter;
+    }

@@ -171,7 +171,7 @@
             <div class="writing-codex-search-row">
               <input id="writingChapterSearchInput" type="text" placeholder="Search chapters..." />
               <button id="writingChapterSearchClear" type="button" class="writing-codex-search-icon writing-codex-search-clear" aria-label="Clear" hidden>&#10005;</button>
-              <button type="button" class="writing-codex-search-icon" aria-label="Settings">&#9881;</button>
+              <button id="writingChapterAddButton" type="button" class="writing-chapter-add-button">+ Add Chapter</button>
             </div>
             <div id="writingChapterList" class="writing-codex-list">
               <div class="landing-empty" style="padding:10px 12px;color:#777884;background:transparent;border-color:#303038;">No chapter sections loaded yet.</div>
@@ -659,6 +659,9 @@
               <span id="writingWorkspaceWordCount" class="writing-workspace-word-count">0w</span>
               <div class="writing-controls-right">
                 <button id="writingWorkspaceSaveButton" type="button" class="writing-workspace-ghost-button">Save</button>
+                <button id="writingWorkspaceLockChapterButton" type="button" class="writing-workspace-ghost-button" title="Lock a named version of this chapter">Lock chapter</button>
+                <button id="writingWorkspaceLockManuscriptButton" type="button" class="writing-workspace-ghost-button" title="Lock a named version of the whole manuscript">Lock manuscript</button>
+                <button id="writingWorkspaceVersionsButton" type="button" class="writing-workspace-ghost-button">Versions</button>
                 <button id="writingWorkspaceFocusButton" type="button" class="writing-workspace-ghost-button">Focus</button>
                 <button id="writingWorkspacePreviewButton" type="button" class="writing-workspace-ghost-button" title="Preview the book on devices">Preview</button>
               </div>
@@ -671,6 +674,8 @@
             <div class="writing-workspace-editor-topbar">
               <div id="writingWorkspaceChapterHeader" class="writing-workspace-chapter-header" hidden>
                 <span class="writing-workspace-chapter-number" id="writingWorkspaceChapterNumber">CHAPTER 1</span>
+                <span class="writing-workspace-chapter-sep">”</span>
+                <span id="writingWorkspaceVersionBadge" class="writing-workspace-version-badge" aria-live="polite"></span>
                 <span class="writing-workspace-chapter-sep">”</span>
                 <span class="writing-workspace-chapter-title" id="writingWorkspaceChapterTitle" contenteditable="true" spellcheck="false">Untitled</span>
               </div>
@@ -2404,6 +2409,81 @@
       <div class="modal-footer">
         <button id="moveSeriesCancelButton" type="button">Cancel</button>
         <button id="moveSeriesConfirmButton" class="flow-open-button move-series-confirm" type="button">Move</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="writingVersionsModal" class="modal" aria-hidden="true">
+    <div class="modal-card writing-versions-modal-card" role="dialog" aria-modal="true" aria-labelledby="writingVersionsTitle">
+      <div class="modal-header">
+        <div class="writing-versions-modal-heading">
+          <div>
+            <h3 id="writingVersionsTitle">Writing Versions</h3>
+            <div id="writingVersionsSubtitle" class="muted">Browse saved chapter and manuscript snapshots.</div>
+          </div>
+          <button id="writingVersionsCloseButton" class="writing-versions-close" type="button" aria-label="Close versions">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body writing-versions-modal-body">
+        <div class="writing-versions-scope-tabs" role="tablist" aria-label="Version history scope">
+          <button type="button" class="writing-version-scope-button is-active" data-writing-version-scope="chapter">This chapter</button>
+          <button type="button" class="writing-version-scope-button" data-writing-version-scope="manuscript">Whole manuscript</button>
+        </div>
+        <div id="writingVersionsStatus" class="writing-versions-status" role="status">Loading versions…</div>
+        <div id="writingVersionsList" class="writing-versions-list"></div>
+        <details class="writing-version-test-tools">
+          <summary>Testing tools</summary>
+          <div class="writing-version-test-tools-body">
+            <p>This permanently removes all autosaves and locked checkpoints in the selected scope. Current manuscript content is not changed; the next manual lock starts at V1.</p>
+            <button id="writingVersionsResetButton" type="button" class="writing-version-action is-danger">Reset selected scope to V1</button>
+          </div>
+        </details>
+        <section id="writingVersionsPreview" class="writing-version-preview" hidden>
+          <div class="writing-version-preview-toolbar">
+            <div>
+              <strong id="writingVersionPreviewTitle"></strong>
+              <span id="writingVersionPreviewMeta" class="muted"></span>
+            </div>
+            <button id="writingVersionPreviewBackButton" type="button" class="writing-version-action">Back to versions</button>
+          </div>
+          <div id="writingVersionPreviewBody" class="writing-version-preview-body"></div>
+        </section>
+      </div>
+      <div class="modal-footer">
+        <button id="writingVersionsCloseFooterButton" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="writingCodexEntityModal" class="modal writing-codex-entity-modal" aria-hidden="true">
+    <div class="modal-card writing-codex-entity-modal-card" role="dialog" aria-modal="true" aria-labelledby="writingCodexEntityModalTitle">
+      <div class="writing-codex-entity-modal-header">
+        <div>
+          <div class="writing-codex-entity-modal-eyebrow">Codex Entry</div>
+          <h2 id="writingCodexEntityModalTitle">Loading entry…</h2>
+        </div>
+        <button id="writingCodexEntityModalCloseButton" class="writing-codex-entity-modal-close" type="button" aria-label="Close Codex entry">&times;</button>
+      </div>
+      <div id="writingCodexEntityModalBody" class="writing-codex-entity-modal-body"></div>
+    </div>
+  </div>
+
+  <div id="writingAddChapterModal" class="modal" aria-hidden="true">
+    <div class="modal-card writing-add-chapter-modal-card" role="dialog" aria-modal="true" aria-labelledby="writingAddChapterTitle">
+      <div class="modal-header">
+        <h3 id="writingAddChapterTitle">Add Chapter</h3>
+        <div class="muted">Choose where the new chapter belongs in the outline.</div>
+      </div>
+      <div class="modal-body writing-add-chapter-body">
+        <label class="label" for="writingAddChapterActSelect">Act</label>
+        <select id="writingAddChapterActSelect"></select>
+        <label class="label" for="writingAddChapterPositionSelect">Position in act</label>
+        <select id="writingAddChapterPositionSelect"></select>
+        <div id="writingAddChapterStatus" class="writing-versions-status" role="status"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="writingAddChapterCancelButton" type="button">Cancel</button>
+        <button id="writingAddChapterConfirmButton" type="button" class="flow-open-button">Add Chapter</button>
       </div>
     </div>
   </div>

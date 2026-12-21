@@ -164,7 +164,7 @@
       if (typeof scheduleWritingWorkspaceAutoSave === "function") scheduleWritingWorkspaceAutoSave();
     }
 
-    function addPlanChapter(actId) {
+    function addPlanChapter(actId, insertIndex) {
       var outline = getPlanOutline();
       var act = (outline.acts || []).find(function (a) { return a.id === actId; });
       if (!act) return;
@@ -176,10 +176,12 @@
         id: generateOutlineNodeId(),
         type: "chapter",
         title: "Chapter " + (totalChapters + 1),
-        sortOrder: act.children.length,
+        sortOrder: 0,
         children: []
       };
-      act.children.push(newChapter);
+      var safeIndex = insertIndex == null ? act.children.length : Math.max(0, Math.min(act.children.length, Math.floor(Number(insertIndex) || 0)));
+      act.children.splice(safeIndex, 0, newChapter);
+      renumberOutlineChapters();
       var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
       if (project && Number(project.project_id || 0)) {
         if (typeof initNotesAndFixesForChapter === "function") initNotesAndFixesForChapter(project.project_id, newChapter.id);
@@ -193,6 +195,7 @@
       syncOutlineToSegments();
       if (typeof savePlanOutline === "function") savePlanOutline();
       if (typeof scheduleWritingWorkspaceAutoSave === "function") scheduleWritingWorkspaceAutoSave();
+      return newChapter;
     }
 
     function addPlanScene(chapterId) {

@@ -535,6 +535,7 @@
 
     <?!= include('scripts/cascade-menu'); ?>
     <?!= include('scripts/series-knowledge'); ?>
+    <?!= include('scripts/writing-codex-entity-modal'); ?>
     <?!= include('scripts/plan-outline'); ?>
 
     function populateFilters() {
@@ -3209,6 +3210,12 @@
         appState.writingWorkspace.chapterFixesLoaded = false;
         appState.writingWorkspace.chapterHeaderImagesLoaded = false;
         appState.writingWorkspace.bookSettingsLoaded = false;
+        appState.writingWorkspace.manualVersionHeads = {};
+        appState.writingWorkspace.versionHeadRequestKey = "";
+        appState.writingWorkspace.versionHeadRequestSerial = Number(appState.writingWorkspace.versionHeadRequestSerial || 0) + 1;
+        appState.writingWorkspace.manualVersionHeadsLoadedProjectId = "";
+        appState.writingWorkspace.manualVersionHeadsLoadingProjectId = "";
+        appState.writingWorkspace.manualVersionHeadsLoadFailedProjectId = "";
         if (el.planOutlineGrid) el.planOutlineGrid.innerHTML = "";
         if (el.planOutlineEmpty) el.planOutlineEmpty.hidden = false;
         if (el.planOutlineContent) el.planOutlineContent.hidden = true;
@@ -4032,6 +4039,9 @@
       if (!el.writingChapterList) return;
       var selected = project || getSelectedProject();
       var segments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
+      if (selected && segments.length && typeof loadWritingManualVersionHeads_ === "function") {
+        loadWritingManualVersionHeads_(selected);
+      }
       var query = String(appState.writingWorkspace.chapterSearch || "").trim().toLowerCase();
       if (!selected || !segments.length) {
         el.writingChapterList.innerHTML = "<div class='landing-empty' style='padding:10px 12px;color:#777884;background:transparent;border-color:#303038;'>No chapter sections loaded yet.</div>";
@@ -4089,11 +4099,21 @@
               var dotClass = isDirty ? " is-dirty" : " is-saved";
               var dotTitle = isDirty ? (savedState == null ? "Unsaved" : "Unsaved changes") : "Saved";
               var subtitle = String(segment.title || "").replace(/^chapter\s+\d+(?:\s*[-:]\s*)?/i, "").trim();
+              var versionHeadKey = String(selected.project_id || "") + ":chapter:" + String(segment.key || "");
+              var versionHeads = appState.writingWorkspace.manualVersionHeads || {};
+              if (!Object.prototype.hasOwnProperty.call(versionHeads, versionHeadKey) &&
+                  String(appState.writingWorkspace.manualVersionHeadsLoadedProjectId || "") === String(selected.project_id || "") &&
+                  String(appState.writingWorkspace.manualVersionHeadsLoadFailedProjectId || "") !== String(selected.project_id || "")) {
+                versionHeads[versionHeadKey] = 0;
+              }
+              var versionHead = versionHeads[versionHeadKey];
+              var workingVersion = versionHead == null ? "V…" : ("V" + (Number(versionHead) + 1));
               return divider +
                 "<div class='writing-codex-entry writing-chapter-entry" + active + "' data-writing-chapter-key='" + escapeHtml(segment.key) + "'>" +
                 "<div class='writing-chapter-status-dot" + dotClass + "' title='" + dotTitle + "'></div>" +
                 "<div class='writing-chapter-main'>" +
-                  "<div class='writing-chapter-number-label'>CHAPTER " + (idx + 1) + "</div>" +
+                  "<div class='writing-chapter-number-row'><div class='writing-chapter-number-label'>CHAPTER " + (idx + 1) + "</div>" +
+                    "<span class='writing-chapter-version-badge' title='Currently working on " + escapeHtml(workingVersion) + "'>" + escapeHtml(workingVersion) + "</span></div>" +
                   "<div class='writing-chapter-title-text'>" + escapeHtml(subtitle || segment.title || "Untitled") + "</div>" +
                 "</div>" +
                 "<span class='writing-chapter-wordcount'>" + escapeHtml(String(segment.wordCount || 0) + "w") + "</span>" +
@@ -4630,6 +4650,7 @@
       refreshWritingWorkspaceChapterArt_();
       renderWritingWorkspaceInspector(selected);
       updateWritingWorkspaceWordCount();
+      if (typeof refreshWritingWorkspaceVersionBadge_ === "function") refreshWritingWorkspaceVersionBadge_(selected);
     }
 
     function stableWritingWorkspaceValue_(value) {
@@ -5354,6 +5375,7 @@
         forceOutline: !!settings.forceOutline,
         onlyDocuments: !!settings.onlyDocuments,
         preserveRecoveryCopy: !!settings.preserveRecoveryCopy,
+        suppressAutoVersion: !!settings.suppressAutoVersion,
         explicitForceDocuments: explicitForceDocuments,
         forceDocuments: forceDocuments,
         pendingDocuments: cloneWritingWorkspaceValue_(forceDocuments, {}),
@@ -5674,6 +5696,64 @@
       return !valueForField || latest[valueForField] === payloadValue;
     }
 
+    function getWritingProjectSaveLedger_(projectId) {
+      if (!appState._writingProjectSaveLedger) appState._writingProjectSaveLedger = {};
+      var key = String(projectId || "");
+      if (!appState._writingProjectSaveLedger[key]) {
+        appState._writingProjectSaveLedger[key] = { maps: {} };
+      }
+      return appState._writingProjectSaveLedger[key];
+    }
+
+    function writingSaveStageAlreadyCommitted_(payload, stageName, keys) {
+      var ledger = getWritingProjectSaveLedger_(payload.projectId);
+      var ws = appState.writingWorkspace || {};
+      if (stageName === "draft") {
+        if (!payload.forceDraft && ledger.draftSnapshot === payload.snapshot) return true;
+        return !payload.forceDraft && String(ws.loadedProjectId || "") === String(payload.projectId || "") &&
+          Number(ws.projectEpoch || 0) === Number(payload.projectEpoch || 0) &&
+          String(ws.savedSnapshot || "") === String(payload.snapshot || "");
+      }
+      if (stageName === "outline") {
+        if (!payload.forceOutline && ledger.outlineSnapshot === payload.outlineSnapshot) return true;
+        return !payload.forceOutline && String(ws.loadedProjectId || "") === String(payload.projectId || "") &&
+          Number(ws.projectEpoch || 0) === Number(payload.projectEpoch || 0) &&
+          String(ws.outlineSnapshot || "") === String(payload.outlineSnapshot || "");
+      }
+      if (["notes", "fixes", "headers"].indexOf(stageName) !== -1) {
+        var savedMap = ledger.maps[stageName] || {};
+        var currentMap = stageName === "notes" ? payload.chapterNotes : (stageName === "fixes" ? payload.chapterFixes : payload.chapterHeaderImages);
+        return (keys || []).length > 0 && keys.every(function (key) {
+          return Object.prototype.hasOwnProperty.call(savedMap, key) &&
+            String(savedMap[key] == null ? "" : savedMap[key]) === writingWorkspaceMapValue_(currentMap, key);
+        });
+      }
+      if (stageName === "booksettings") return ledger.bookSettingsSnapshot === JSON.stringify(payload.bookSettings || {});
+      return false;
+    }
+
+    function rememberWritingSaveStageCommitted_(payload, stageName, keys) {
+      var ledger = getWritingProjectSaveLedger_(payload.projectId);
+      if (stageName === "draft") ledger.draftSnapshot = payload.snapshot;
+      else if (stageName === "outline") ledger.outlineSnapshot = payload.outlineSnapshot;
+      else if (["notes", "fixes", "headers"].indexOf(stageName) !== -1) {
+        var mapKey = stageName === "notes" ? "chapterNotes" : (stageName === "fixes" ? "chapterFixes" : "chapterHeaderImages");
+        var payloadMap = payload[mapKey] || {};
+        if (!ledger.maps[stageName]) ledger.maps[stageName] = {};
+        (keys || []).forEach(function (key) {
+          ledger.maps[stageName][key] = writingWorkspaceMapValue_(payloadMap, key);
+        });
+      } else if (stageName === "booksettings") {
+        ledger.bookSettingsSnapshot = JSON.stringify(payload.bookSettings || {});
+      }
+    }
+
+    function uncommittedWritingMapKeys_(payload, stageName, keys) {
+      return (keys || []).filter(function (key) {
+        return !writingSaveStageAlreadyCommitted_(payload, stageName, [key]);
+      });
+    }
+
     function getWritingWorkspaceChangedMapKeys_(current, saved, forced, includeDiff) {
       var keys = [];
       var seen = {};
@@ -5802,7 +5882,13 @@
           ? (JSON.stringify(payload.bookSettings || {}) !== JSON.stringify(payload.savedBookSettings || {}) && !forceDocs.booksettings)
           : (!payload.bookSettingsLoaded && JSON.stringify(payload.bookSettings || {}) !== JSON.stringify(payload.savedBookSettings || {}) && !forceDocs.booksettings)) pendingAreas.push("book settings");
 
-      if (!payload.onlyDocuments && mayAutoSaveDraft && payload.workspaceLoaded && (payload.draftChanged || payload.forceDraft) && isWritingPayloadCurrent_(payload, "draft")) {
+      var shouldSaveDraft = !payload.onlyDocuments && mayAutoSaveDraft && payload.workspaceLoaded &&
+        (payload.draftChanged || payload.forceDraft);
+      if (shouldSaveDraft && !isWritingPayloadCurrent_(payload, "draft")) {
+        stages.push(Promise.resolve({ name: "draft", ok: true, skipped: true, reason: "superseded" }));
+      } else if (shouldSaveDraft && writingSaveStageAlreadyCommitted_(payload, "draft")) {
+        stages.push(Promise.resolve({ name: "draft", ok: true, skipped: true, reason: "already-saved" }));
+      } else if (shouldSaveDraft) {
         stages.push(makeWritingSaveStage_("draft", function () {
           return callAppsScriptJson("saveSupabaseProjectSectionDocumentJsonFromClient", [
             payload.projectId,
@@ -5812,52 +5898,62 @@
             payload.projectRow
           ]);
         }));
-      } else if (!payload.onlyDocuments && payload.draftChanged && !isWritingPayloadCurrent_(payload, "draft")) {
-        stages.push(Promise.resolve({ name: "draft", ok: true, skipped: true, reason: "superseded" }));
       }
 
-      if (!payload.onlyDocuments && mayAutoSaveOutline && payload.outlineLoaded && !payload.syntheticOutline &&
-          (payload.outlineChanged || payload.forceOutline) && isWritingPayloadCurrent_(payload, "outline")) {
+      var shouldSaveOutline = !payload.onlyDocuments && mayAutoSaveOutline && payload.outlineLoaded && !payload.syntheticOutline &&
+        (payload.outlineChanged || payload.forceOutline);
+      if (shouldSaveOutline && !isWritingPayloadCurrent_(payload, "outline")) {
+        stages.push(Promise.resolve({ name: "outline", ok: true, skipped: true, reason: "superseded" }));
+      } else if (shouldSaveOutline && writingSaveStageAlreadyCommitted_(payload, "outline")) {
+        stages.push(Promise.resolve({ name: "outline", ok: true, skipped: true, reason: "already-saved" }));
+      } else if (shouldSaveOutline) {
         stages.push(makeWritingSaveStage_("outline", function () {
           return executePlanOutlineSave(payload.projectId, payload.outlineSnapshot, payload);
         }));
-      } else if (!payload.onlyDocuments && payload.outlineChanged && mayAutoSaveOutline && !isWritingPayloadCurrent_(payload, "outline")) {
-        stages.push(Promise.resolve({ name: "outline", ok: true, skipped: true, reason: "superseded" }));
       }
 
       var noteKeys = getWritingWorkspaceChangedMapKeys_(payload.chapterNotes, payload.savedChapterNotes, forceDocs.notes,
         !payload.onlyDocuments && payload.notesLoaded);
-      if (noteKeys.length && isWritingPayloadCurrent_(payload, "notes")) {
+      var uncommittedNoteKeys = uncommittedWritingMapKeys_(payload, "notes", noteKeys);
+      if (uncommittedNoteKeys.length && isWritingPayloadCurrent_(payload, "notes")) {
         stages.push(makeWritingSaveStage_("notes", function () {
-          return persistWritingWorkspaceMap_(payload, "notes", payload.chapterNotes, payload.savedChapterNotes, noteKeys, false);
+          return persistWritingWorkspaceMap_(payload, "notes", payload.chapterNotes, payload.savedChapterNotes, uncommittedNoteKeys, false);
         }));
-      } else if (noteKeys.length) stages.push(Promise.resolve({ name: "notes", ok: true, skipped: true, reason: "superseded" }));
+      } else if (uncommittedNoteKeys.length) stages.push(Promise.resolve({ name: "notes", ok: true, skipped: true, reason: "superseded" }));
+      else if (noteKeys.length) stages.push(Promise.resolve({ name: "notes", ok: true, skipped: true, reason: "already-saved", savedKeys: noteKeys }));
 
       var fixKeys = getWritingWorkspaceChangedMapKeys_(payload.chapterFixes, payload.savedChapterFixes, forceDocs.fixes,
         !payload.onlyDocuments && payload.fixesLoaded);
-      if (fixKeys.length && isWritingPayloadCurrent_(payload, "fixes")) {
+      var uncommittedFixKeys = uncommittedWritingMapKeys_(payload, "fixes", fixKeys);
+      if (uncommittedFixKeys.length && isWritingPayloadCurrent_(payload, "fixes")) {
         stages.push(makeWritingSaveStage_("fixes", function () {
-          return persistWritingWorkspaceMap_(payload, "fixes", payload.chapterFixes, payload.savedChapterFixes, fixKeys, false);
+          return persistWritingWorkspaceMap_(payload, "fixes", payload.chapterFixes, payload.savedChapterFixes, uncommittedFixKeys, false);
         }));
-      } else if (fixKeys.length) stages.push(Promise.resolve({ name: "fixes", ok: true, skipped: true, reason: "superseded" }));
+      } else if (uncommittedFixKeys.length) stages.push(Promise.resolve({ name: "fixes", ok: true, skipped: true, reason: "superseded" }));
+      else if (fixKeys.length) stages.push(Promise.resolve({ name: "fixes", ok: true, skipped: true, reason: "already-saved", savedKeys: fixKeys }));
 
       var headerKeys = getWritingWorkspaceChangedMapKeys_(payload.chapterHeaderImages, payload.savedChapterHeaderImages, forceDocs.headers,
         !payload.onlyDocuments && payload.headersLoaded);
-      if (headerKeys.length && isWritingPayloadCurrent_(payload, "headers")) {
+      var uncommittedHeaderKeys = uncommittedWritingMapKeys_(payload, "headers", headerKeys);
+      if (uncommittedHeaderKeys.length && isWritingPayloadCurrent_(payload, "headers")) {
         stages.push(makeWritingSaveStage_("headers", function () {
-          return persistWritingWorkspaceMap_(payload, "headers", payload.chapterHeaderImages, payload.savedChapterHeaderImages, headerKeys, false);
+          return persistWritingWorkspaceMap_(payload, "headers", payload.chapterHeaderImages, payload.savedChapterHeaderImages, uncommittedHeaderKeys, false);
         }));
-      } else if (headerKeys.length) stages.push(Promise.resolve({ name: "headers", ok: true, skipped: true, reason: "superseded" }));
+      } else if (uncommittedHeaderKeys.length) stages.push(Promise.resolve({ name: "headers", ok: true, skipped: true, reason: "superseded" }));
+      else if (headerKeys.length) stages.push(Promise.resolve({ name: "headers", ok: true, skipped: true, reason: "already-saved", savedKeys: headerKeys }));
 
       var bookSettingsChanged = !payload.onlyDocuments && JSON.stringify(payload.bookSettings || {}) !== JSON.stringify(payload.savedBookSettings || {});
-      if ((bookSettingsChanged && payload.bookSettingsLoaded || forceDocs.booksettings) && isWritingPayloadCurrent_(payload, "booksettings")) {
+      var shouldSaveBookSettings = (bookSettingsChanged && payload.bookSettingsLoaded || forceDocs.booksettings);
+      if (shouldSaveBookSettings && !isWritingPayloadCurrent_(payload, "booksettings")) {
+        stages.push(Promise.resolve({ name: "booksettings", ok: true, skipped: true, reason: "superseded" }));
+      } else if (shouldSaveBookSettings && writingSaveStageAlreadyCommitted_(payload, "booksettings")) {
+        stages.push(Promise.resolve({ name: "booksettings", ok: true, skipped: true, reason: "already-saved", savedKeys: ["settings"] }));
+      } else if (shouldSaveBookSettings) {
         stages.push(makeWritingSaveStage_("booksettings", function () {
           return callAppsScriptJson("upsertSupabaseProjectSectionNoteFromClient", [
             payload.projectId, "booksettings", "settings", JSON.stringify(payload.bookSettings || {})
           ]).then(function () { return { ok: true, savedKeys: ["settings"] }; });
         }));
-      } else if (bookSettingsChanged && !isWritingPayloadCurrent_(payload, "booksettings")) {
-        stages.push(Promise.resolve({ name: "booksettings", ok: true, skipped: true, reason: "superseded" }));
       }
 
       if (!stages.length) {
@@ -5873,15 +5969,31 @@
         return Promise.resolve({ ok: true, unchanged: !pendingAreas.length, pending: pendingAreas.length > 0, pendingAreas: pendingAreas });
       }
 
-      return Promise.all(stages).then(function (outcomes) {
+      return Promise.all(stages).then(async function (outcomes) {
         var byName = {};
         outcomes.forEach(function (outcome) { byName[outcome.name] = outcome; });
-        if (byName.draft && byName.draft.ok && !byName.draft.skipped) updateSavedWritingWorkspaceSegments_(payload);
-        if (byName.outline && byName.outline.ok && !byName.outline.skipped) updateSavedWritingWorkspaceOutline_(payload);
-        if (byName.notes && byName.notes.savedKeys) updateSavedWritingWorkspaceMap_(payload, "chapterNotes", payload.chapterNotes, byName.notes.savedKeys);
-        if (byName.fixes && byName.fixes.savedKeys) updateSavedWritingWorkspaceMap_(payload, "chapterFixes", payload.chapterFixes, byName.fixes.savedKeys);
-        if (byName.headers && byName.headers.savedKeys) updateSavedWritingWorkspaceMap_(payload, "chapterHeaderImages", payload.chapterHeaderImages, byName.headers.savedKeys);
+        if (byName.draft && byName.draft.ok && !byName.draft.skipped) {
+          rememberWritingSaveStageCommitted_(payload, "draft");
+          updateSavedWritingWorkspaceSegments_(payload);
+        }
+        if (byName.outline && byName.outline.ok && !byName.outline.skipped) {
+          rememberWritingSaveStageCommitted_(payload, "outline");
+          updateSavedWritingWorkspaceOutline_(payload);
+        }
+        if (byName.notes && byName.notes.savedKeys) {
+          rememberWritingSaveStageCommitted_(payload, "notes", byName.notes.savedKeys);
+          updateSavedWritingWorkspaceMap_(payload, "chapterNotes", payload.chapterNotes, byName.notes.savedKeys);
+        }
+        if (byName.fixes && byName.fixes.savedKeys) {
+          rememberWritingSaveStageCommitted_(payload, "fixes", byName.fixes.savedKeys);
+          updateSavedWritingWorkspaceMap_(payload, "chapterFixes", payload.chapterFixes, byName.fixes.savedKeys);
+        }
+        if (byName.headers && byName.headers.savedKeys) {
+          rememberWritingSaveStageCommitted_(payload, "headers", byName.headers.savedKeys);
+          updateSavedWritingWorkspaceMap_(payload, "chapterHeaderImages", payload.chapterHeaderImages, byName.headers.savedKeys);
+        }
         if (byName.booksettings && byName.booksettings.ok) {
+          rememberWritingSaveStageCommitted_(payload, "booksettings");
           var selected = getSelectedProject();
           if (selected && String(selected.project_id || "") === String(payload.projectId || "") &&
               Number(appState.writingWorkspace.projectEpoch || 0) === Number(payload.projectEpoch || 0)) {
@@ -5892,6 +6004,13 @@
         var failures = outcomes.filter(function (outcome) { return !outcome.ok; });
         var wrote = outcomes.some(function (outcome) { return outcome.ok && !outcome.skipped; });
         var superseded = outcomes.some(function (outcome) { return outcome.skipped && outcome.reason === "superseded"; });
+        var autoVersionErrors = [];
+        if (!payload.suppressAutoVersion && !superseded && wrote && typeof recordAutoWritingVersions_ === "function") {
+          autoVersionErrors = await recordAutoWritingVersions_(payload, byName, {
+            fullSaveSucceeded: failures.length === 0 && pendingAreas.length === 0,
+            wrote: wrote
+          });
+        }
         var latestProject = getSelectedProject();
         var stillActive = !!(latestProject && String(latestProject.project_id || "") === String(payload.projectId || "") &&
           String(appState.writingWorkspace.loadedProjectId || "") === String(payload.projectId || "") &&
@@ -5919,8 +6038,12 @@
               kind: target ? "chapter" : "writing",
               key: String(target && target.key || "")
             });
-            setStatus((payload.autosave ? "Writing autosaved" : "Writing saved") +
-              (payload.projectTitle ? ": " + payload.projectTitle : "") + ".", "ok");
+            if (autoVersionErrors.length) {
+              setStatus("Writing saved, but version history could not be updated: " + autoVersionErrors.join("; "), "warn");
+            } else {
+              setStatus((payload.autosave ? "Writing autosaved" : "Writing saved") +
+                (payload.projectTitle ? ": " + payload.projectTitle : "") + ".", "ok");
+            }
           }
           return { ok: true, outcomes: outcomes, unchanged: !wrote };
         }
@@ -6060,8 +6183,16 @@
       backupWorkspaceToLocalStorage(payload);
       return enqueueWritingWorkspaceSave_(payload.projectId, function () {
         if (!isWritingPayloadCurrent_(payload, "outline")) return { ok: true, skipped: true, reason: "superseded" };
-        return executePlanOutlineSave(payload.projectId, payload.outlineSnapshot, payload).then(function (result) {
+        if (writingSaveStageAlreadyCommitted_(payload, "outline")) return { ok: true, unchanged: true, skipped: true, reason: "already-saved" };
+        return executePlanOutlineSave(payload.projectId, payload.outlineSnapshot, payload).then(async function (result) {
           updateSavedWritingWorkspaceOutline_(payload);
+          var versionErrors = [];
+          if (!payload.suppressAutoVersion && typeof recordAutoWritingVersions_ === "function") {
+            versionErrors = await recordAutoWritingVersions_(payload, { outline: { ok: true } }, {
+              fullSaveSucceeded: !writingPayloadHasUnpersistedNonOutlineChanges_(payload),
+              wrote: true
+            });
+          }
           var selected = getSelectedProject();
           if (selected && String(selected.project_id || "") === String(payload.projectId || "") &&
               Number(appState.writingWorkspace.projectEpoch || 0) === Number(payload.projectEpoch || 0)) {
@@ -6069,7 +6200,11 @@
             if (typeof updateAllPlanChapterDots === "function") updateAllPlanChapterDots();
             if (typeof refreshWritingWorkspaceSaveState === "function") refreshWritingWorkspaceSaveState();
             if (typeof updateSidebarSaveBadge === "function") updateSidebarSaveBadge();
-            setStatus("Plan outline saved" + (payload.projectTitle ? ": " + payload.projectTitle : "") + ".", "ok");
+            if (versionErrors.length) {
+              setStatus("Plan outline saved, but manuscript version history could not be updated: " + versionErrors.join("; "), "warn");
+            } else {
+              setStatus("Plan outline saved" + (payload.projectTitle ? ": " + payload.projectTitle : "") + ".", "ok");
+            }
           }
           return result || { ok: true };
         });
@@ -6084,6 +6219,7 @@
     function executePlanOutlineSave(saveProjectId, snapshot, payload) {
       return callAppsScriptJson("saveSupabaseProjectOutlineJsonFromClient", [saveProjectId, snapshot]).then(function (result) {
         if (result && result.ok === false) throw new Error(result.error || "Plan outline save failed.");
+        if (payload) rememberWritingSaveStageCommitted_(payload, "outline");
         var selected = getSelectedProject();
         if (selected && String(selected.project_id || "") === String(saveProjectId || "") &&
             (!payload || Number(appState.writingWorkspace.projectEpoch || 0) === Number(payload.projectEpoch || 0))) {
@@ -14233,6 +14369,10 @@ var notes = result.notes || [];
     <?!= include('scripts/atlas-wonderdraft'); ?>
 
     <?!= include('scripts/resources-editor'); ?>
+
+    <?!= include('scripts/writing-chapter-add'); ?>
+
+    <?!= include('scripts/writing-versions'); ?>
 
     if (typeof saveManager !== "undefined") {
       saveManager

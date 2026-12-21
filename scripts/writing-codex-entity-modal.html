@@ -1,0 +1,206 @@
+    var _writingCodexEntityModalSession_ = null;
+    var _writingCodexEntityModalRequestSeq_ = 0;
+
+    function isWritingCodexEntityModalActive_() {
+      return !!(_writingCodexEntityModalSession_ && el.writingCodexEntityModal &&
+        el.writingCodexEntityModal.classList.contains("is-open"));
+    }
+
+    function isWritingCodexEntityModalCurrent_(requestId) {
+      return isWritingCodexEntityModalActive_() &&
+        Number(_writingCodexEntityModalSession_.requestId) === Number(requestId);
+    }
+
+    function markWritingCodexEntityModalSaved_(entityId) {
+      if (_writingCodexEntityModalSession_) _writingCodexEntityModalSession_.savedEntityId = Number(entityId || 0);
+    }
+
+    function markWritingCodexEntityModalDeleted_(entityId) {
+      if (_writingCodexEntityModalSession_) _writingCodexEntityModalSession_.deletedEntityId = Number(entityId || 0);
+    }
+
+    function setWritingCodexEntityModalTitle_(entity, typeKey) {
+      if (!el.writingCodexEntityModalTitle) return;
+      var typeInfo = entity && entity.codex_entity_types || {};
+      var label = String(typeInfo.name_singular || typeKey || "Codex entry").trim();
+      var name = String(entity && entity.name || "Unnamed").trim();
+      el.writingCodexEntityModalTitle.textContent = label + " · " + name;
+    }
+
+    function openWritingCodexEntityModal_(entity, typeKey) {
+      if (_writingCodexEntityModalSession_) closeWritingCodexEntityModal_();
+      var modal = el.writingCodexEntityModal;
+      var body = el.writingCodexEntityModalBody;
+      var page = el.codexEntityPage;
+      var pageContent = el.codexEntityPageContent;
+      var relPanel = el.codexRelPanel;
+      if (!modal || !body || !page || !pageContent || !page.parentNode || !relPanel || !relPanel.parentNode) return false;
+
+      var relPanelList = el.codexRelPanelList;
+      var categoryOverview = document.getElementById("codexCategoryOverview");
+      var pageClone = page.cloneNode(true);
+      var relPanelClone = relPanel.cloneNode(true);
+      var pagePlaceholder = document.createComment("Codex page mount");
+      var relPanelPlaceholder = document.createComment("Codex relationships mount");
+      var pageParent = page.parentNode;
+      var relPanelParent = relPanel.parentNode;
+
+      var globals = {
+        activeTreeItem: typeof _codexActiveTreeItem !== "undefined" ? _codexActiveTreeItem : undefined,
+        activeEntityId: typeof _codexActiveEntityId !== "undefined" ? _codexActiveEntityId : undefined,
+        activeSections: typeof _codexDetailActiveSections !== "undefined" && Array.isArray(_codexDetailActiveSections)
+          ? _codexDetailActiveSections.slice() : null,
+        codexMode: typeof _codexMode !== "undefined" ? _codexMode : undefined,
+        lastCategoryTypePresent: typeof window !== "undefined" && Object.prototype.hasOwnProperty.call(window, "_codexLastCategoryType"),
+        lastCategoryType: typeof window !== "undefined" ? window._codexLastCategoryType : undefined,
+        lastSelection: typeof skLastSelection !== "undefined" && skLastSelection
+          ? Object.assign({}, skLastSelection) : null
+      };
+
+      pageParent.insertBefore(pagePlaceholder, page);
+      pageParent.removeChild(page);
+      relPanelParent.insertBefore(relPanelPlaceholder, relPanel);
+      relPanelParent.removeChild(relPanel);
+
+      body.innerHTML = "";
+      body.appendChild(pageClone);
+      body.appendChild(relPanelClone);
+      var loading = document.createElement("div");
+      loading.className = "writing-codex-entity-modal-loading";
+      loading.setAttribute("role", "status");
+      loading.textContent = "Loading Codex entry…";
+      body.appendChild(loading);
+
+      el.codexEntityPage = pageClone;
+      el.codexEntityPageContent = pageClone.querySelector("#codexEntityPageContent");
+      el.codexRelPanel = relPanelClone;
+      el.codexRelPanelList = relPanelClone.querySelector("#codexRelPanelList");
+
+      var requestId = ++_writingCodexEntityModalRequestSeq_;
+      _writingCodexEntityModalSession_ = {
+        requestId: requestId,
+        entityId: Number(entity && entity.id || 0),
+        pageOriginal: page,
+        pageParent: pageParent,
+        pagePlaceholder: pagePlaceholder,
+        pageClone: pageClone,
+        relPanelOriginal: relPanel,
+        relPanelParent: relPanelParent,
+        relPanelPlaceholder: relPanelPlaceholder,
+        relPanelClone: relPanelClone,
+        originalRefs: {
+          page: page,
+          pageContent: pageContent,
+          relPanel: relPanel,
+          relPanelList: relPanelList
+        },
+        ui: {
+          dashboardHidden: el.codexDashboard ? el.codexDashboard.hidden : undefined,
+          pageHidden: page.hidden,
+          featurePageHidden: el.codexFeaturePage ? el.codexFeaturePage.hidden : undefined,
+          relPanelHidden: relPanel.hidden,
+          categoryOverviewHidden: categoryOverview ? categoryOverview.hidden : undefined,
+          seriesKnowledgeFormsPanelHidden: el.seriesKnowledgeFormsPanel ? el.seriesKnowledgeFormsPanel.hidden : undefined
+        },
+        globals: globals
+      };
+
+      setWritingCodexEntityModalTitle_(entity, typeKey);
+      modal.classList.add("is-open");
+      modal.setAttribute("aria-hidden", "false");
+      if (el.writingCodexEntityModalCloseButton) el.writingCodexEntityModalCloseButton.focus();
+      return requestId;
+    }
+
+    function renderWritingCodexEntityModal_(entity, typeKey, requestId) {
+      if (!isWritingCodexEntityModalCurrent_(requestId) || !entity) return false;
+      setWritingCodexEntityModalTitle_(entity, typeKey);
+      var loading = el.writingCodexEntityModalBody && el.writingCodexEntityModalBody.querySelector(".writing-codex-entity-modal-loading");
+      if (loading) loading.remove();
+      try {
+        showCodexEntityDetail(entity, typeKey, { writingModal: true });
+        return true;
+      } catch (error) {
+        console.error("Could not render Codex entry modal:", error);
+        if (el.writingCodexEntityModalBody) {
+          var message = document.createElement("div");
+          message.className = "writing-codex-entity-modal-loading";
+          message.setAttribute("role", "alert");
+          message.textContent = "Could not open this Codex entry.";
+          el.writingCodexEntityModalBody.appendChild(message);
+        }
+        return false;
+      }
+    }
+
+    function closeWritingCodexEntityModal_() {
+      var session = _writingCodexEntityModalSession_;
+      if (el.writingCodexEntityModal) {
+        el.writingCodexEntityModal.classList.remove("is-open");
+        el.writingCodexEntityModal.setAttribute("aria-hidden", "true");
+      }
+      _writingCodexEntityModalRequestSeq_++;
+      if (el.writingCodexEntityModalBody) el.writingCodexEntityModalBody.innerHTML = "";
+      if (!session) return;
+
+      if (session.pagePlaceholder.parentNode) {
+        session.pagePlaceholder.parentNode.replaceChild(session.pageOriginal, session.pagePlaceholder);
+      } else if (session.pageParent) {
+        session.pageParent.appendChild(session.pageOriginal);
+      }
+      if (session.relPanelPlaceholder.parentNode) {
+        session.relPanelPlaceholder.parentNode.replaceChild(session.relPanelOriginal, session.relPanelPlaceholder);
+      } else if (session.relPanelParent) {
+        session.relPanelParent.appendChild(session.relPanelOriginal);
+      }
+
+      el.codexEntityPage = session.originalRefs.page;
+      el.codexEntityPageContent = session.originalRefs.pageContent;
+      el.codexRelPanel = session.originalRefs.relPanel;
+      el.codexRelPanelList = session.originalRefs.relPanelList;
+
+      var globals = session.globals || {};
+      if (typeof globals.activeTreeItem !== "undefined") _codexActiveTreeItem = globals.activeTreeItem;
+      if (typeof globals.activeEntityId !== "undefined") _codexActiveEntityId = globals.activeEntityId;
+      if (globals.activeSections && typeof _codexDetailActiveSections !== "undefined") {
+        _codexDetailActiveSections = globals.activeSections.slice();
+      }
+      if (typeof globals.codexMode !== "undefined") _codexMode = globals.codexMode;
+      if (typeof window !== "undefined") {
+        if (globals.lastCategoryTypePresent) window._codexLastCategoryType = globals.lastCategoryType;
+        else delete window._codexLastCategoryType;
+      }
+      if (globals.lastSelection && typeof skLastSelection !== "undefined") {
+        skLastSelection = Object.assign({}, globals.lastSelection);
+      }
+      _writingCodexEntityModalSession_ = null;
+
+      var ui = session.ui || {};
+      var deletedActiveEntity = Number(session.deletedEntityId || 0) &&
+        Number(globals.activeEntityId || 0) === Number(session.deletedEntityId || 0);
+      if (deletedActiveEntity) {
+        if (el.codexEntityPage) el.codexEntityPage.hidden = true;
+        if (el.codexRelPanel) el.codexRelPanel.hidden = true;
+        if (el.codexDashboard) el.codexDashboard.hidden = false;
+        _codexActiveEntityId = 0;
+        _codexActiveTreeItem = "";
+      } else if (session.savedEntityId && ui.pageHidden === false &&
+          Number(globals.activeEntityId || 0) === Number(session.savedEntityId)) {
+        var seriesId = Number(skCurrentSeriesId || 0);
+        var savedEntity = (codexCache.entitiesBySeries[seriesId] || []).find(function (item) {
+          return Number(item.id || 0) === Number(session.savedEntityId);
+        });
+        if (savedEntity) {
+          showCodexEntityDetail(savedEntity, (savedEntity.codex_entity_types || {}).key || savedEntity.entity_type_key || "");
+          if (el.codexDashboard && typeof ui.dashboardHidden === "boolean") el.codexDashboard.hidden = ui.dashboardHidden;
+          if (el.codexEntityPage && typeof ui.pageHidden === "boolean") el.codexEntityPage.hidden = ui.pageHidden;
+          if (el.codexFeaturePage && typeof ui.featurePageHidden === "boolean") el.codexFeaturePage.hidden = ui.featurePageHidden;
+          if (el.codexRelPanel && typeof ui.relPanelHidden === "boolean") el.codexRelPanel.hidden = ui.relPanelHidden;
+          var overview = document.getElementById("codexCategoryOverview");
+          if (overview && typeof ui.categoryOverviewHidden === "boolean") overview.hidden = ui.categoryOverviewHidden;
+          if (el.seriesKnowledgeFormsPanel && typeof ui.seriesKnowledgeFormsPanelHidden === "boolean") {
+            el.seriesKnowledgeFormsPanel.hidden = ui.seriesKnowledgeFormsPanelHidden;
+          }
+        }
+      }
+    }

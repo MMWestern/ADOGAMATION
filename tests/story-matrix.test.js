@@ -1421,6 +1421,7 @@ const openFn = new Function(
   "getSelectedProject", "getCodexEntitiesForType_", "showCodexEntityDetail",
   "switchHubTab", "switchMainTab", "loadSeriesKnowledgeForSelectedProject",
   extractVar(viewModelsSrc, "CODEX_GROUP_TO_TYPE_KEY") + "\n\n" +
+  extractFunction(viewModelsSrc, "codexResolveEntityRef_") + "\n\n" +
   extractFunction(viewModelsSrc, "codexOpenEntityRef_") + "\n" +
   "return codexOpenEntityRef_;"
 );
@@ -1844,8 +1845,8 @@ log("the Ideas | Catalogue | Story Mix switch never captures the mode/scope butt
   /\.sce-panel-view-tab\[data-sce-view\]/.test(coreSrc) &&
   /\.sce-panel-view-tab\[data-sce-view\]/.test(fs.readFileSync(path.join(ROOT, "scripts", "sce-catalogue.html"), "utf8")));
 
-// --- Phase G3: the Writing sidebar quick-edit modal folds into one card ---
-console.log("\n== Phase G3: the quick-edit modal is retired ==");
+// --- Phase G3: Writing presents the canonical Codex editor in a modal ---
+console.log("\n== Phase G3: Writing Codex modal uses the canonical editor ==");
 const goneG3 = [
   "openWritingCodexModal", "saveWritingCodexModal", "openNewCodexModal",
   "populateWritingCodexModal", "closeWritingCodexModal", "scheduleCodexAutoSave",
@@ -1859,14 +1860,21 @@ const g3Src = [clientSrc, bindSrc, viewModelsSrc,
   fs.readFileSync(path.join(ROOT, "scripts", "el-cache.html"), "utf8"),
   fs.readFileSync(path.join(ROOT, "scripts", "app-state.html"), "utf8"),
   fs.readFileSync(path.join(ROOT, "scripts", "series-knowledge.html"), "utf8"),
+  fs.readFileSync(path.join(ROOT, "scripts", "writing-codex-entity-modal.html"), "utf8"),
   indexSrc].join("\n");
-log("the modal machinery, its markup, cache entries and state fields are gone",
+log("the retired quick-edit editor machinery stays removed",
   goneG3.every(function (name) {
     return !new RegExp("\\b" + name.replace(/\$/g, "\\$") + "\\b").test(g3Src);
   }) && g3Src.indexOf("writingCodexModal") === -1);
-log("a Writing sidebar row opens the ONE entity card through the one open path",
-  /codexOpenEntityRef_\(groupKey, codexEntityId\)/.test(bindSrc) &&
-  /var groupKey = \{ character: "characters"/.test(bindSrc));
+log("a Writing sidebar row opens the Codex modal and does not navigate tabs",
+  /codexOpenEntityModalRef_\(groupKey, codexEntityId\)/.test(bindSrc) &&
+  /var groupKey = \{ character: "characters"/.test(bindSrc) &&
+  /writingCodexEntityModal/.test(indexSrc) &&
+  !/switchMainTab\("codex"\)/.test(extractFunction(viewModelsSrc, "codexOpenEntityModalRef_")));
+log("the modal presents cloned canonical Codex controls and routes Save through saveCodexEntity",
+  /page\.cloneNode\(true\)/.test(g3Src) &&
+  /showCodexEntityDetail\(entity, typeKey, \{ writingModal: true \}\)/.test(g3Src) &&
+  /callAppsScriptJson\("saveCodexEntity"/.test(fs.readFileSync(path.join(ROOT, "scripts", "series-knowledge.html"), "utf8")));
 log("New Entry creates in the one entity card (the Resources create path)",
   /showCodexEntityDetail\(newEntryEntity, newTypeKey\)/.test(bindSrc) &&
   /switchMainTab\("codex"\)/.test(bindSrc));
@@ -1903,17 +1911,21 @@ log("colorless chips stay colorless (guards + var fallbacks, never blank)",
 console.log("\n== Phase G4: integrity pins ==");
 // Landmine #2: migrations are additive - 347 projects of real data may never
 // be deleted or rewritten. Sweeps EVERY migration file: no DELETE / TRUNCATE /
-// DROP TABLE / DROP COLUMN anywhere except the one prototype-tables cleanup
-// that predates the schema (it dropped the prototype tables by design), and
-// the story-spine era (2026-12) migrations must be purely additive - not even
-// a backfill UPDATE, only new columns/tables.
+// DROP TABLE / DROP COLUMN anywhere except the prototype cleanup and the
+// explicit, typed, scope-limited Writing-version test reset. The original
+// story-spine migrations remain additive; Writing's version-history upgrade
+// has a scoped backfill and the reset RPC is checked separately below.
 const migrationNames = fs.readdirSync(path.join(ROOT, "migrations")).filter(function (f) { return /\.sql$/i.test(f); });
 const lossyMigrations = migrationNames.filter(function (f) {
-  if (f === "20260605_drop_prototype_tables.sql") return false;
+  if (f === "20260605_drop_prototype_tables.sql" || f === "20261222_add_manual_writing_version_numbers.sql" ||
+      f === "20261223_add_writing_version_test_reset.sql") return false;
   const sql = fs.readFileSync(path.join(ROOT, "migrations", f), "utf8");
   return /\b(DELETE\s+FROM|TRUNCATE|DROP\s+TABLE|DROP\s+COLUMN)\b/i.test(sql);
 });
-const spineMigrations = migrationNames.filter(function (f) { return /^202612/.test(f); });
+const spineMigrations = migrationNames.filter(function (f) {
+  return /^202612/.test(f) && f !== "20261222_add_manual_writing_version_numbers.sql" &&
+    f !== "20261223_add_writing_version_test_reset.sql";
+});
 const spineRewrites = spineMigrations.filter(function (f) {
   const sql = fs.readFileSync(path.join(ROOT, "migrations", f), "utf8");
   // Runtime RPC bodies may contain UPDATE statements that execute only
@@ -1922,10 +1934,20 @@ const spineRewrites = spineMigrations.filter(function (f) {
   const ddlOnly = sql.replace(/CREATE OR REPLACE FUNCTION[\s\S]*?\bAS\s+(\$[A-Za-z_0-9]*\$)[\s\S]*?\1\s*;/gi, "");
   return /\b(UPDATE\s+(?!SET\b)[a-z_]+|DELETE\s+FROM|TRUNCATE|DROP\s+(TABLE|COLUMN)|ALTER\s+TABLE[^\n]*\bDROP\s+COLUMN)\b/i.test(ddlOnly);
 });
-log("no migration deletes rows or drops live tables (only the old prototype cleanup may)",
+log("no migration deletes application rows or drops live tables (except the scoped Writing test reset)",
   migrationNames.length > 0 && lossyMigrations.length === 0, lossyMigrations.join(", "));
 log("the story-spine migrations are purely additive (no rewrites at all)",
   spineMigrations.length > 0 && spineRewrites.length === 0, spineRewrites.join(", "));
+const versionUpgradeSql = fs.readFileSync(path.join(ROOT, "migrations", "20261222_add_manual_writing_version_numbers.sql"), "utf8");
+const versionResetSql = fs.readFileSync(path.join(ROOT, "migrations", "20261223_add_writing_version_test_reset.sql"), "utf8");
+log("the Writing-version upgrade backfills only the new history numbering",
+  /UPDATE\s+public\.writing_versions/i.test(versionUpgradeSql) &&
+  !/UPDATE\s+public\.(projects|documents|document_sections)/i.test(versionUpgradeSql));
+log("the destructive Writing test reset is project/scope/key limited and requires an exact RESET token",
+  [versionUpgradeSql, versionResetSql].every(function (sql) {
+    return /p_confirmation IS DISTINCT FROM 'RESET'/.test(sql) &&
+      /DELETE FROM public\.writing_versions[\s\S]*?project_id = p_project_id[\s\S]*?scope = p_scope[\s\S]*?section_key = safe_section_key/.test(sql);
+  }));
 // Landmine #1: the export goldens' pins guard byte-identical exports; the
 // guard itself must never shrink quietly.
 const bookTypPinSites = (fs.readFileSync(path.join(ROOT, "tests", "book-typography.test.js"), "utf8").match(/\b(assert|equal|check|log|is)\(/g) || []).length;

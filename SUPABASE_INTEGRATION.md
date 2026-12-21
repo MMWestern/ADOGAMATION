@@ -106,6 +106,28 @@ Unique constraint: `(project_id, doc_type)` and `(series_id, doc_type)`
 
 Unique constraint: `(project_id, doc_type, section_key)`
 
+#### `writing_versions`
+Immutable snapshots of a chapter or whole manuscript. Manual snapshots are locked; automatic snapshots are soft-pruned to the configured per-scope limit.
+
+| Column | Type | Notes |
+|---|---|---|
+| id | BIGSERIAL PK | |
+| project_id | BIGINT FK → projects(id) | |
+| scope | TEXT | `chapter` or `manuscript` |
+| section_key | TEXT | Chapter key; empty for a manuscript snapshot |
+| version_number | INTEGER | Monotonic internal revision per project/scope/section, including autosaves and deleted history |
+| manual_version_number | INTEGER | Monotonic visible V1/V2 checkpoint number; NULL on autosaves, never reused |
+| label | TEXT | Optional checkpoint name |
+| kind | TEXT | `auto` or `manual` |
+| is_locked | BOOLEAN | Manual checkpoints are protected from automatic pruning |
+| payload | JSONB | Chapter snapshot or full manuscript snapshot |
+| word_count | INTEGER | Snapshot word count |
+| created_at, updated_at | TIMESTAMPTZ | |
+| created_by | UUID FK → auth.users(id) | |
+| deleted_at | TIMESTAMPTZ | Soft delete; version numbers are never reused |
+
+Unique constraint: `(project_id, scope, section_key, version_number)`
+
 #### `image_assets`
 | Column | Type |
 |---|---|
@@ -474,3 +496,6 @@ All migrations are in `/migrations/` and should be run in order via Supabase SQL
 4. **`add_new_codex_types.sql`** — Creates objects, lore, subplots, other tables + link tables
 5. **`enable_rls_new_types.sql`** — Enables RLS on new codex tables
 6. **`fix_continuity_schema.sql`** — Adds sort_order/scope/color to continuity + creates link tables
+7. **`20261221_create_writing_versions.sql`** — Adds immutable chapter/manuscript snapshots, auto-version retention, and protected manual checkpoints
+8. **`20261222_add_manual_writing_version_numbers.sql`** — Run after the create migration on every install; adds/backfills manual V numbers for older tables, updates create/delete RPCs, and adds the confirmation-gated test reset RPC
+9. **`20261223_add_writing_version_test_reset.sql`** — Standalone idempotent install/refresh of the test reset RPC and PostgREST schema cache

@@ -195,15 +195,9 @@
       return html;
     }
 
-    // Phase F4: ONE entity card wherever an entity is referenced. Every codex
-    // chip click in the app routes through HERE - the reference is resolved to
-    // its entity and opened in the one card (showCodexEntityDetail) on the
-    // Codex page. Group keys ("characters") normalize to entity type keys
-    // ("character") for the card. Returns false when the reference cannot be
-    // resolved, so callers can report it instead of failing silently.
-    function codexOpenEntityRef_(type, id, seriesId) {
+    function codexResolveEntityRef_(type, id, seriesId) {
       var entityId = Number(id || 0);
-      if (!entityId) return false;
+      if (!entityId) return null;
       var rawType = String(type || "").trim();
       var typeKey = CODEX_GROUP_TO_TYPE_KEY[rawType] || rawType;
       var sid = Number(seriesId || 0);
@@ -211,7 +205,7 @@
         var project = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
         sid = Number(project && project.series_id || 0);
       }
-      if (!sid || typeof getCodexEntitiesForType_ !== "function") return false;
+      if (!sid || typeof getCodexEntitiesForType_ !== "function") return null;
       var ent = null;
       [typeKey, rawType, "subplots", "characters"].forEach(function (t) {
         if (ent || !t) return;
@@ -219,11 +213,46 @@
           return Number(e.id || 0) === entityId;
         }) || null;
       });
-      if (!ent || typeof showCodexEntityDetail !== "function") return false;
+      if (!ent) return null;
+      return { entity: ent, typeKey: typeKey, seriesId: sid };
+    }
+
+    // Phase F4: entity chips continue to open the canonical detail page.
+    // Writing's sidebar uses the modal presentation below, but resolves the
+    // same entity and shares showCodexEntityDetail/saveCodexEntity.
+    function codexOpenEntityRef_(type, id, seriesId) {
+      var resolved = codexResolveEntityRef_(type, id, seriesId);
+      if (!resolved || typeof showCodexEntityDetail !== "function") return false;
+      var ent = resolved.entity;
+      var typeKey = resolved.typeKey;
       if (typeof switchHubTab === "function") switchHubTab("studio");
       if (typeof switchMainTab === "function") switchMainTab("codex");
       var open = function () {
         try { showCodexEntityDetail(ent, typeKey); } catch (e) {}
+      };
+      if (typeof loadSeriesKnowledgeForSelectedProject === "function") {
+        loadSeriesKnowledgeForSelectedProject(false).then(open, open);
+      } else {
+        open();
+      }
+      return true;
+    }
+
+    // Writing Codex rows stay in the Writing workspace and present the same
+    // Codex detail editor in a modal. The modal host clones the canonical page
+    // nodes so edits/save behavior are shared without disturbing the Codex tab.
+    function codexOpenEntityModalRef_(type, id, seriesId) {
+      var resolved = codexResolveEntityRef_(type, id, seriesId);
+      if (!resolved || typeof showCodexEntityDetail !== "function" ||
+          typeof openWritingCodexEntityModal_ !== "function" ||
+          typeof renderWritingCodexEntityModal_ !== "function") return false;
+      var requestId = openWritingCodexEntityModal_(resolved.entity, resolved.typeKey);
+      if (!requestId) return false;
+      var open = function () {
+        if (typeof isWritingCodexEntityModalCurrent_ === "function" &&
+            !isWritingCodexEntityModalCurrent_(requestId)) return;
+        var current = codexResolveEntityRef_(type, id, resolved.seriesId) || resolved;
+        renderWritingCodexEntityModal_(current.entity, current.typeKey, requestId);
       };
       if (typeof loadSeriesKnowledgeForSelectedProject === "function") {
         loadSeriesKnowledgeForSelectedProject(false).then(open, open);

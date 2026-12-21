@@ -39,6 +39,10 @@ const coreCode = [
   extractFunction(clientSrc, "writingBackupHasPendingMap_"),
   extractFunction(clientSrc, "writingBackupPendingMapDiffers_"),
   extractFunction(clientSrc, "enqueueWritingWorkspaceSave_"),
+  extractFunction(clientSrc, "getWritingProjectSaveLedger_"),
+  extractFunction(clientSrc, "writingSaveStageAlreadyCommitted_"),
+  extractFunction(clientSrc, "rememberWritingSaveStageCommitted_"),
+  extractFunction(clientSrc, "uncommittedWritingMapKeys_"),
   extractFunction(clientSrc, "getWritingWorkspaceChangedMapKeys_"),
   extractFunction(clientSrc, "writingWorkspaceHasUnforcedMapChanges_"),
   extractFunction(clientSrc, "isWritingPayloadCurrent_"),
@@ -251,6 +255,21 @@ async function main() {
   try { await state.sandbox.api.executeWritingWorkspaceSavePayload_(notePayload); }
   catch (error) { noteFailed = /notes/.test(error.message); }
   log("note-save failure is surfaced and keeps recovery data", noteFailed && state.calls.cleared === 0 && state.calls.statuses.some((entry) => entry[1] === "error"));
+
+  state = buildSaveSandbox();
+  const duplicatePayload = makePayload();
+  state.appState.writingWorkspace.segments = duplicatePayload.segments;
+  state.appState.writingWorkspace.outline = duplicatePayload.outline;
+  state.appState.writingWorkspace.savedSnapshot = duplicatePayload.savedSnapshot;
+  state.appState.writingWorkspace.outlineSnapshot = duplicatePayload.savedOutlineSnapshot;
+  await state.sandbox.api.executeWritingWorkspaceSavePayload_(duplicatePayload);
+  const firstWriteCount = state.calls.db.filter((call) => call[0] === "saveSupabaseProjectSectionDocumentJsonFromClient").length;
+  const firstStatusCount = state.calls.statuses.length;
+  const duplicateResult = await state.sandbox.api.executeWritingWorkspaceSavePayload_(duplicatePayload);
+  const finalWriteCount = state.calls.db.filter((call) => call[0] === "saveSupabaseProjectSectionDocumentJsonFromClient").length;
+  log("repeated queued snapshots don't rewrite unchanged draft or duplicate save notices",
+    firstWriteCount === 1 && finalWriteCount === 1 && duplicateResult.unchanged &&
+    state.calls.statuses.length === firstStatusCount);
 
   state = buildSaveSandbox();
   const order = [];

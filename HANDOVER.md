@@ -24,7 +24,7 @@ All 14 phases of the CODEX engine rebuild are complete.
 - Dev server `processIncludes` fixed to recursive
 
 **Phase 5-6 (Save Switch & Plan Integration):**
-- `saveWritingCodexModal()` routes through `saveCodexEntity` when flag is on
+- The Writing Codex sidebar presents the canonical Codex detail editor in a modal; saves use `saveCodexEntity`
 - `mapLegacySavePayloadToCodex_()` converts legacy payload
 - Plan outline codex tag rendering, tag modal, POV popup use `getCodexEntitiesForType_()`
 

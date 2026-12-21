@@ -197,12 +197,43 @@ WRITING: Chapter title blur
   → renderPlanOutline()
   → schedulePlanOutlineSave() + scheduleWritingWorkspaceAutoSave()
 
+WRITING sidebar: + Add Chapter
+  → choose an Act and insertion position
+  → addPlanChapter(actId, insertIndex)
+  → initializes notes/fixes, creates the Story placement, syncs Writing sections
+
 WRITING: saveWritingWorkspaceDraft()
   → captures an immutable project-bound snapshot
   → serializes writes per project
   → saves changed draft, outline, notes, fixes, and header-image references
   → keeps a local recovery copy until required writes succeed
   → document_sections (draft/notes/fixes/headers) + projects.outline
+  → after committed changes, creates deduplicated chapter autosaves and a whole-manuscript autosave
+
+WRITING: Lock chapter / Lock manuscript
+  → saves the current snapshot first
+  → create_writing_version(kind="manual", is_locked=true)
+  → writing_versions (per-chapter history or whole-book checkpoint)
+  → visible manual V1/V2 numbering is separate from hidden auto revisions
+
+WRITING: restore a version
+  → stores the pre-restore content as an auto version
+  → applies the chosen snapshot inside the project save chain
+  → whole-book restore keeps chapters added after the checkpoint
+
+WRITING: Lock chapter / Lock manuscript
+  → flushes the editor and saves the current snapshot
+  → create_writing_version(kind="manual", is_locked=true)
+  → writing_versions (per-chapter history or whole-manuscript checkpoint)
+
+WRITING: successful content save
+  → create_writing_version(kind="auto") when the saved snapshot changed
+  → retain latest 20 auto versions per chapter/manuscript; never prune manual locks
+
+WRITING: restore version
+  → locks the pre-restore snapshot as an auto version
+  → applies the selected snapshot inside the per-project save chain
+  → preserves chapters added after a whole-manuscript version
 ```
 
 ### CODEX → WRITING (Read)
@@ -215,10 +246,10 @@ WRITING sidebar "codex" tab:
   → renderWritingCodexList(project)
 
 WRITING codex modal (click entry):
-  → openWritingCodexModal(key)
-    → Loads entity data from codexCache or skCache
-    → Displays details, research, relations, mentions, tracking tabs
-    → scheduleCodexAutoSave() on edits
+  → codexOpenEntityModalRef_(groupKey, entityId)
+    → resolves the canonical entity from codexCache
+    → displays showCodexEntityDetail() in a modal without changing tabs
+    → saves through the Codex editor's existing saveCodexEntity path
 ```
 
 ### CODEX → PLAN (Read)
@@ -284,6 +315,8 @@ CODEX: Series Knowledge tab
 | `resources` | 2000ms | `saveResourceEditor()` → general_resources |
 | `seriesKnowledge` | 2000ms | Series knowledge save → documents |
 | `writingCodex` | 1000ms | Codex entity save → codex_entities |
+
+Writing version history is stored separately in `writing_versions`: chapter autosaves retain the newest 20 per chapter, manuscript autosaves retain the newest 20 per project, and manual locks are not auto-pruned.
 
 Config stored in localStorage: `writing_dashboard_auto_save_v1`
 

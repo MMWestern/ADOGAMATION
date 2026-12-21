@@ -3891,6 +3891,12 @@
       function afterDelete() {
         return loadCodexEntities(seriesId).then(function () {
           setStatus("Deleted.", "ok");
+          if (isWritingCodexEntityModalActive_()) {
+            renderCodexTree(seriesId);
+            if (typeof markWritingCodexEntityModalDeleted_ === "function") markWritingCodexEntityModalDeleted_(entityId);
+            closeWritingCodexEntityModal_();
+            return;
+          }
           _codexActiveEntityId = 0;
           if (typeof closeSkCodexInspector === "function") closeSkCodexInspector();
           if (el.codexEntityPage) el.codexEntityPage.hidden = true;
@@ -7174,27 +7180,31 @@
       return def ? def.label : key;
     }
 
-    function showCodexEntityDetail(entity, entityTypeKey) {
+    function showCodexEntityDetail(entity, entityTypeKey, options) {
       console.log('[showCodexEntityDetail] called with', entityTypeKey, entity && entity.id);
       if (!entity) return;
-      if (el.codexDashboard) el.codexDashboard.hidden = true;
-      if (el.codexEntityPage) el.codexEntityPage.hidden = true;
-      if (el.codexFeaturePage) el.codexFeaturePage.hidden = true;
-      // Hide old inspector form (entity detail is in center column now)
-      if (el.seriesKnowledgeFormsPanel) el.seriesKnowledgeFormsPanel.hidden = true;
-      // Show category overview cards
-      var _catOv = document.getElementById("codexCategoryOverview");
-      if (_catOv) _catOv.hidden = false;
-      if (_catOv) {
-        _catOv.querySelectorAll(".codex-category-card").forEach(function(c) {
-          c.classList.toggle("is-active", Number(c.getAttribute("data-entity-id")) === Number(entity.id));
-        });
-      }
-      // Highlight active card
-      if (_catOv) {
-        _catOv.querySelectorAll(".codex-category-card").forEach(function(c) {
-          c.classList.toggle("is-active", Number(c.getAttribute("data-entity-id")) === Number(entity.id));
-        });
+      var isWritingModal = !!(options && options.writingModal) ||
+        (typeof isWritingCodexEntityModalActive_ === "function" && isWritingCodexEntityModalActive_());
+      if (!isWritingModal) {
+        if (el.codexDashboard) el.codexDashboard.hidden = true;
+        if (el.codexEntityPage) el.codexEntityPage.hidden = true;
+        if (el.codexFeaturePage) el.codexFeaturePage.hidden = true;
+        // Hide old inspector form (entity detail is in center column now)
+        if (el.seriesKnowledgeFormsPanel) el.seriesKnowledgeFormsPanel.hidden = true;
+        // Show category overview cards
+        var _catOv = document.getElementById("codexCategoryOverview");
+        if (_catOv) _catOv.hidden = false;
+        if (_catOv) {
+          _catOv.querySelectorAll(".codex-category-card").forEach(function(c) {
+            c.classList.toggle("is-active", Number(c.getAttribute("data-entity-id")) === Number(entity.id));
+          });
+        }
+        // Highlight active card
+        if (_catOv) {
+          _catOv.querySelectorAll(".codex-category-card").forEach(function(c) {
+            c.classList.toggle("is-active", Number(c.getAttribute("data-entity-id")) === Number(entity.id));
+          });
+        }
       }
       window._codexLastCategoryType = entityTypeKey;
       var isNew = !Number(entity.id);
@@ -7617,9 +7627,11 @@
       // Show relationships panel in right column
       if (el.codexRelPanel) el.codexRelPanel.hidden = false;
 
-      el.codexTreeContainer.querySelectorAll(".codex-entity-entry.is-active").forEach(function (c) { c.classList.remove("is-active"); });
-      var treeEntry = el.codexTreeContainer.querySelector(".codex-entity-entry[data-entity-id='" + entity.id + "']");
-      if (treeEntry) treeEntry.classList.add("is-active");
+      if (!isWritingModal && el.codexTreeContainer) {
+        el.codexTreeContainer.querySelectorAll(".codex-entity-entry.is-active").forEach(function (c) { c.classList.remove("is-active"); });
+        var treeEntry = el.codexTreeContainer.querySelector(".codex-entity-entry[data-entity-id='" + entity.id + "']");
+        if (treeEntry) treeEntry.classList.add("is-active");
+      }
 
       _codexActiveTreeItem = pluralKey;
       _codexActiveEntityId = Number(entity.id);
@@ -8289,6 +8301,7 @@
         }
         performSave(entityTypeId, entityTypeKey);
         function performSave(eTypeId, eTypeKey) {
+          var savedId = currentEntityId;
           var sections = {};
           document.querySelectorAll(".codex-section-textarea").forEach(function (ta) {
             var k = ta.getAttribute("data-section-key") || "";
@@ -8378,7 +8391,7 @@
           callAppsScriptJson("saveCodexEntity", [seriesId, eTypeId, JSON.stringify(codexPayload)])
             .then(function (result) {
               var saved = result && result.entity ? result.entity : {};
-              var savedId = Number(saved.id || 0);
+              savedId = Number(saved.id || 0);
               touchProjectRecency(Number(project && project.rowNumber || 0), "planning", editLabel, { kind: "codex", type: pluralKey || entityTypeKey, id: Number(savedId || currentEntityId || 0) });
               if (savedId) {
                 currentEntityId = savedId;
@@ -8407,6 +8420,13 @@
               saveBtn.setAttribute("data-saving", "0");
               refreshCurrentCodexView();
               if (typeof renderCodexCategoryOverview === "function" && entityTypeKey) { renderCodexCategoryOverview(entityTypeKey, skCurrentSeriesId, savedId || currentEntityId); }
+              if (isWritingCodexEntityModalActive_() && typeof markWritingCodexEntityModalSaved_ === "function") {
+                markWritingCodexEntityModalSaved_(savedId || currentEntityId);
+                var savedEntity = (codexCache.entitiesBySeries[seriesId] || []).find(function (item) {
+                  return Number(item.id || 0) === Number(savedId || currentEntityId);
+                });
+                if (savedEntity) setWritingCodexEntityModalTitle_(savedEntity, entityTypeKey);
+              }
             })
             .catch(function (error) {
               var errorMsg = error && error.message ? error.message : String(error);
@@ -8475,6 +8495,12 @@
             })
             .then(function () {
               setStatus("Deleted.", "ok");
+              if (isWritingCodexEntityModalActive_()) {
+                renderCodexTree(seriesId);
+                if (typeof markWritingCodexEntityModalDeleted_ === "function") markWritingCodexEntityModalDeleted_(entity.id);
+                closeWritingCodexEntityModal_();
+                return;
+              }
               _codexActiveEntityId = 0;
               if (typeof closeSkCodexInspector === "function") closeSkCodexInspector();
               if (el.codexEntityPage) el.codexEntityPage.hidden = true;

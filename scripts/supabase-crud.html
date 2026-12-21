@@ -312,6 +312,164 @@
         });
     });
 
+    _sbDefine('createWritingVersionJsonFromClient', function (projectId, scope, sectionKey, label, kind, payloadJson, wordCount, autoLimit) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: 'Supabase not configured' }));
+      var payload;
+      try { payload = JSON.parse(String(payloadJson || 'null')); }
+      catch (e) { return Promise.resolve(JSON.stringify({ ok: false, error: 'Invalid Writing version payload' })); }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: 'Writing version payload must be an object' }));
+      }
+      var safeScope = String(scope || '');
+      var safeKey = String(sectionKey || '');
+      var safeKind = String(kind || '');
+      if (!Number(projectId) || ['chapter', 'manuscript'].indexOf(safeScope) === -1 ||
+          (safeScope === 'chapter' && !safeKey) || (safeScope === 'manuscript' && safeKey) ||
+          ['auto', 'manual'].indexOf(safeKind) === -1) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: 'Writing version scope or metadata is invalid' }));
+      }
+      return sbClient.rpc('create_writing_version', {
+        p_project_id: Number(projectId),
+        p_scope: safeScope,
+        p_section_key: safeKey,
+        p_label: String(label || '').trim().slice(0, 160),
+        p_kind: safeKind,
+        p_payload: payload,
+        p_word_count: Math.max(0, Math.floor(Number(wordCount) || 0)),
+        p_auto_limit: Math.max(1, Math.min(100, Math.floor(Number(autoLimit) || 20)))
+      }).then(function (res) {
+        if (res.error) throw res.error;
+        return JSON.stringify(res.data || { ok: true });
+      });
+    });
+
+    _sbDefine('listWritingVersionsJsonFromClient', function (projectId, scope, sectionKey, limit) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: 'Supabase not configured' }));
+      var safeScope = String(scope || '');
+      var safeKey = String(sectionKey || '');
+      if (!Number(projectId) || ['chapter', 'manuscript'].indexOf(safeScope) === -1 ||
+          (safeScope === 'chapter' && !safeKey) || (safeScope === 'manuscript' && safeKey)) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: 'Writing version scope is invalid' }));
+      }
+      return sbClient.from('writing_versions')
+        .select('id,project_id,scope,section_key,version_number,manual_version_number,label,kind,is_locked,payload,word_count,created_at,created_by')
+        .eq('project_id', Number(projectId))
+        .eq('scope', safeScope)
+        .eq('section_key', safeKey)
+        .is('deleted_at', null)
+        .order('version_number', { ascending: false })
+        .limit(Math.max(1, Math.min(500, Math.floor(Number(limit) || 200))) )
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, versions: res.data || [] });
+        });
+    });
+
+    _sbDefine('getLatestWritingManualVersionJsonFromClient', function (projectId, scope, sectionKey) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: 'Supabase not configured' }));
+      var safeScope = String(scope || '');
+      var safeKey = String(sectionKey || '');
+      if (!Number(projectId) || ['chapter', 'manuscript'].indexOf(safeScope) === -1 ||
+          (safeScope === 'chapter' && !safeKey) || (safeScope === 'manuscript' && safeKey)) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: 'Writing version scope is invalid' }));
+      }
+      return sbClient.from('writing_versions')
+        .select('id,manual_version_number,label,created_at,deleted_at')
+        .eq('project_id', Number(projectId))
+        .eq('scope', safeScope)
+        .eq('section_key', safeKey)
+        .eq('kind', 'manual')
+        .eq('is_locked', true)
+        // Include soft-deleted locks so the working version number is never reused.
+        .order('manual_version_number', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, version: res.data || null });
+        });
+    });
+
+    _sbDefine('listWritingManualVersionHeadsJsonFromClient', function (projectId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: 'Supabase not configured' }));
+      if (!Number(projectId)) return Promise.resolve(JSON.stringify({ ok: false, error: 'Project id is required' }));
+      return sbClient.from('writing_versions')
+        .select('section_key,manual_version_number')
+        .eq('project_id', Number(projectId))
+        .eq('scope', 'chapter')
+        .eq('kind', 'manual')
+        .eq('is_locked', true)
+        // Include deleted manual locks: their visible V numbers are never reused.
+        .order('manual_version_number', { ascending: false })
+        .limit(5000)
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, rows: res.data || [] });
+        });
+    });
+
+    _sbDefine('listWritingManualVersionHeadsJsonFromClient', function (projectId) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: 'Supabase not configured' }));
+      if (!Number(projectId)) return Promise.resolve(JSON.stringify({ ok: false, error: 'Project id is required' }));
+      return sbClient.from('writing_versions')
+        .select('section_key,manual_version_number')
+        .eq('project_id', Number(projectId))
+        .eq('scope', 'chapter')
+        .eq('kind', 'manual')
+        .eq('is_locked', true)
+        // Include soft-deleted locks so the working V number is never reused.
+        .order('manual_version_number', { ascending: false })
+        .limit(5000)
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, rows: res.data || [] });
+        });
+    });
+
+    _sbDefine('renameWritingVersionJsonFromClient', function (projectId, versionId, label) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: 'Supabase not configured' }));
+      var safeLabel = String(label || '').trim().slice(0, 160);
+      if (!Number(projectId) || !Number(versionId) || !safeLabel) {
+        return Promise.resolve(JSON.stringify({ ok: false, error: 'Project, version, and a non-empty label are required' }));
+      }
+      return sbClient.from('writing_versions')
+        .update({ label: safeLabel, updated_at: new Date().toISOString() })
+        .eq('id', Number(versionId))
+        .eq('project_id', Number(projectId))
+        .is('deleted_at', null)
+        .select('id,label')
+        .single()
+        .then(function (res) {
+          if (res.error) throw res.error;
+          return JSON.stringify({ ok: true, version: res.data });
+        });
+    });
+
+    _sbDefine('deleteWritingVersionJsonFromClient', function (versionId, confirmationName) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: 'Supabase not configured' }));
+      if (!Number(versionId)) return Promise.resolve(JSON.stringify({ ok: false, error: 'Writing version id is required' }));
+      return sbClient.rpc('delete_writing_version', {
+        p_version_id: Number(versionId),
+        p_confirmation_name: String(confirmationName || '')
+      }).then(function (res) {
+        if (res.error) throw res.error;
+        return JSON.stringify(res.data || { ok: true });
+      });
+    });
+
+    _sbDefine('resetWritingVersionsForTestJsonFromClient', function (projectId, scope, sectionKey, confirmation) {
+      if (!sbClient) return Promise.resolve(JSON.stringify({ ok: false, error: 'Supabase not configured' }));
+      return sbClient.rpc('reset_writing_versions_for_test', {
+        p_project_id: Number(projectId) || 0,
+        p_scope: String(scope || ''),
+        p_section_key: String(sectionKey || ''),
+        p_confirmation: String(confirmation || '')
+      }).then(function (res) {
+        if (res.error) throw res.error;
+        return JSON.stringify(res.data || { ok: true });
+      });
+    });
+
     _sbDefine('saveSupabaseProjectDocumentJsonFromClient', function (projectId, docType, title, markdownText) {
       var text = String(markdownText || '');
       var payload = {

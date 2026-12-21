@@ -172,20 +172,31 @@
           appState.writingWorkspace.selectedCodexKey = codexKey;
           renderWritingCodexList(getSelectedProject());
           updateWritingInspectorCodex(getSelectedProject());
-          // Phase G: the quick-edit modal is retired - every entity reference
-          // opens the ONE entity card through the one open path (F4). Keys are
-          // "<type>::<id>"; the synthetic "lore::series" key is not an entity -
-          // series lore keeps its home in the Resources editor.
+          // Keys are "<type>::<id>"; the synthetic "lore::series" key is not
+          // an entity - series lore keeps its home in the Resources editor.
           var codexKeyParts = codexKey.split("::");
           var codexEntityId = Number(codexKeyParts[1] || 0);
-          if (codexEntityId && typeof codexOpenEntityRef_ === "function") {
+          if (codexEntityId && typeof codexOpenEntityModalRef_ === "function") {
             var groupKey = { character: "characters", location: "locations", object: "objects", subplot: "subplots" }[codexKeyParts[0]] || codexKeyParts[0];
-            if (!codexOpenEntityRef_(groupKey, codexEntityId) && typeof setStatus === "function") {
+            if (!codexOpenEntityModalRef_(groupKey, codexEntityId) && typeof setStatus === "function") {
               setStatus("This entry has no codex page in this series yet.", "warn");
             }
           }
         });
       }
+      bindUiOnce(el.writingCodexEntityModalCloseButton, "writing-codex-entity-modal-close", "click", closeWritingCodexEntityModal_);
+      if (el.writingCodexEntityModal) {
+        bindUiOnce(el.writingCodexEntityModal, "writing-codex-entity-modal-backdrop", "click", function (event) {
+          if (event.target === el.writingCodexEntityModal) closeWritingCodexEntityModal_();
+        });
+      }
+      bindUiOnce(document, "writing-codex-entity-modal-escape", "keydown", function (event) {
+        if (event.key !== "Escape" || !isWritingCodexEntityModalActive_()) return;
+        var openModals = Array.prototype.slice.call(document.querySelectorAll(".modal.is-open"));
+        if (openModals.length && openModals[openModals.length - 1] !== el.writingCodexEntityModal) return;
+        event.preventDefault();
+        closeWritingCodexEntityModal_();
+      });
       if (el.skCharacterColorPicker) {
         el.skCharacterColorPicker.addEventListener("click", function (event) {
           var option = event.target && event.target.classList && event.target.classList.contains("sk-color-option") ? event.target : null;
@@ -234,6 +245,47 @@
         if (typeof saveManager !== "undefined") { saveManager.saveImmediate("workspace", { autosave: false }); return; }
         saveWritingWorkspaceDraft({ autosave: false }).catch(function () {});
       });
+
+      bindUiOnce(el.writingWorkspaceLockChapterButton, "writing-version-lock-chapter", "click", function () {
+        lockWritingVersion_("chapter");
+      });
+      bindUiOnce(el.writingWorkspaceLockManuscriptButton, "writing-version-lock-manuscript", "click", function () {
+        lockWritingVersion_("manuscript");
+      });
+      bindUiOnce(el.writingWorkspaceVersionsButton, "writing-version-history-open", "click", function () {
+        openWritingVersionsModal_("chapter");
+      });
+      if (el.writingVersionsScopeTabs) {
+        Array.prototype.slice.call(el.writingVersionsScopeTabs).forEach(function (button) {
+          bindUiOnce(button, "writing-version-scope", "click", function () {
+            loadWritingVersions_(button.getAttribute("data-writing-version-scope") || "chapter");
+          });
+        });
+      }
+      [el.writingVersionsCloseButton, el.writingVersionsCloseFooterButton].forEach(function (button) {
+        bindUiOnce(button, "writing-version-history-close", "click", closeWritingVersionsModal_);
+      });
+      if (el.writingVersionsModal) {
+        bindUiOnce(el.writingVersionsModal, "writing-version-history-backdrop", "click", function (event) {
+          if (event.target === el.writingVersionsModal) closeWritingVersionsModal_();
+        });
+      }
+      bindUiOnce(el.writingVersionsList, "writing-version-history-actions", "click", handleWritingVersionsListClick_);
+      bindUiOnce(el.writingVersionsResetButton, "writing-version-history-reset-test", "click", resetWritingVersionsForTest_);
+      bindUiOnce(el.writingVersionPreviewBackButton, "writing-version-preview-back", "click", function () {
+        if (el.writingVersionsPreview) el.writingVersionsPreview.hidden = true;
+        if (el.writingVersionsList) el.writingVersionsList.hidden = false;
+      });
+
+      bindUiOnce(el.writingChapterAddButton, "writing-chapter-add-open", "click", openWritingAddChapterModal_);
+      bindUiOnce(el.writingAddChapterActSelect, "writing-chapter-add-act", "change", populateWritingAddChapterPositions_);
+      bindUiOnce(el.writingAddChapterConfirmButton, "writing-chapter-add-confirm", "click", confirmWritingAddChapter_);
+      bindUiOnce(el.writingAddChapterCancelButton, "writing-chapter-add-cancel", "click", closeWritingAddChapterModal_);
+      if (el.writingAddChapterModal) {
+        bindUiOnce(el.writingAddChapterModal, "writing-chapter-add-backdrop", "click", function (event) {
+          if (event.target === el.writingAddChapterModal) closeWritingAddChapterModal_();
+        });
+      }
 
       if (el.writingWorkspaceChapterTitle) {
         bindUiOnce(el.writingWorkspaceChapterTitle, "writing-chapter-title-blur", "blur", function () {
