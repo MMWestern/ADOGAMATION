@@ -1,0 +1,53 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+
+const ROOT = path.resolve(__dirname, "..");
+const indexSrc = fs.readFileSync(path.join(ROOT, "Index.html"), "utf8");
+const stylesSrc = fs.readFileSync(path.join(ROOT, "Styles.html"), "utf8");
+const bindEventsSrc = fs.readFileSync(path.join(ROOT, "scripts", "bind-events.html"), "utf8");
+const clientSrc = fs.readFileSync(path.join(ROOT, "Client.html"), "utf8");
+
+let passed = 0;
+let failed = 0;
+function log(name, ok) {
+  if (ok) { passed++; console.log("PASS: " + name); }
+  else { failed++; console.log("FAIL: " + name); }
+}
+
+console.log("== iPad / compact app layout ==");
+
+const compactStyles = stylesSrc.slice(stylesSrc.lastIndexOf("/* Compact tablet/narrow-screen shell"));
+const detailsMarkup = indexSrc.indexOf('id="detailsErrorLogPanel"');
+const backdropMarkup = indexSrc.indexOf('id="tabletPanelBackdrop"');
+const modalMarkup = indexSrc.indexOf('id="snippetModal"');
+
+log("the app shell offers accessible sidebar/details drawer toggles",
+  /id="tabletSidebarToggle"[^>]*aria-controls="sidebarPanel"[^>]*aria-expanded="false"/.test(indexSrc) &&
+  /id="tabletDetailsToggle"[^>]*aria-controls="detailsPanel"[^>]*aria-expanded="false"/.test(indexSrc) &&
+  detailsMarkup >= 0 && backdropMarkup > detailsMarkup && modalMarkup > backdropMarkup);
+
+log("tablet widths keep one full-height workspace instead of stacking the shell columns",
+  /@media \(max-width: 1440px\)/.test(compactStyles) &&
+  /\.app\s*\{[^}]*display:\s*flex;[^}]*height:\s*100dvh;/.test(compactStyles) &&
+  /\.layout\s*\{[^}]*display:\s*block;[^}]*min-width:\s*0;[^}]*height:\s*auto;/.test(compactStyles) &&
+  /\.layout\s*>\s*main\.panel\s*\{[^}]*min-width:\s*0;[^}]*min-height:\s*0;/.test(compactStyles));
+
+log("sidebars open as overlay drawers while the remaining workspace stays visible",
+  /#sidebarPanel\s*\{[^}]*display:\s*none;/.test(compactStyles) &&
+  /body\.tablet-sidebar-open #sidebarPanel\s*\{\s*display:\s*flex;\s*\}/.test(compactStyles) &&
+  /body\.tablet-details-open #detailsPanel:not\(\[hidden\]\)\s*\{\s*display:\s*flex;\s*\}/.test(compactStyles) &&
+  /\.tablet-panel-toggle\[hidden\]\s*\{\s*display:\s*none !important;\s*\}/.test(compactStyles) &&
+  /#tabletPanelBackdrop\s*\{[^}]*z-index:\s*10;/.test(compactStyles));
+
+log("drawer controls close by tapping outside or pressing Escape, and track panel availability",
+  /function toggleTabletPanelDrawer_\(panel\)/.test(bindEventsSrc) &&
+  /tablet-panel-backdrop[\s\S]*?closeTabletPanelDrawers_/.test(bindEventsSrc) &&
+  /tablet-panel-escape[\s\S]*?event\.key === "Escape"/.test(bindEventsSrc) &&
+  /el\.tabletDetailsToggle\.hidden = !detailsAvailable/.test(bindEventsSrc) &&
+  /syncTabletPanelDrawerControls_\(\)/.test(clientSrc));
+
+console.log("");
+console.log(passed + " passed, " + failed + " failed");
+if (failed) process.exit(1);

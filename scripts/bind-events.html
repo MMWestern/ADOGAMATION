@@ -1,4 +1,54 @@
+    function syncTabletPanelDrawerControls_() {
+      if (!document.body) return;
+      var detailsAvailable = !!(el.hubDetailsPanel && !el.hubDetailsPanel.hidden);
+      if (!detailsAvailable) document.body.classList.remove("tablet-details-open");
+      var sidebarOpen = document.body.classList.contains("tablet-sidebar-open");
+      var detailsOpen = document.body.classList.contains("tablet-details-open");
+      if (el.tabletSidebarToggle) el.tabletSidebarToggle.setAttribute("aria-expanded", String(sidebarOpen));
+      if (el.tabletDetailsToggle) {
+        el.tabletDetailsToggle.hidden = !detailsAvailable;
+        el.tabletDetailsToggle.setAttribute("aria-expanded", String(detailsOpen));
+      }
+      if (el.tabletPanelBackdrop) el.tabletPanelBackdrop.hidden = !(sidebarOpen || detailsOpen);
+    }
+
+    function closeTabletPanelDrawers_() {
+      if (document.body) document.body.classList.remove("tablet-sidebar-open", "tablet-details-open");
+      syncTabletPanelDrawerControls_();
+    }
+
+    function toggleTabletPanelDrawer_(panel) {
+      if (!document.body) return;
+      if (panel === "details" && (!el.hubDetailsPanel || el.hubDetailsPanel.hidden)) {
+        syncTabletPanelDrawerControls_();
+        return;
+      }
+      var className = panel === "details" ? "tablet-details-open" : "tablet-sidebar-open";
+      var shouldOpen = !document.body.classList.contains(className);
+      document.body.classList.remove("tablet-sidebar-open", "tablet-details-open");
+      if (shouldOpen) document.body.classList.add(className);
+      syncTabletPanelDrawerControls_();
+    }
+
     function bindEvents() {
+      bindUiOnce(el.tabletSidebarToggle, "tablet-sidebar-drawer", "click", function () {
+        toggleTabletPanelDrawer_("sidebar");
+      });
+      bindUiOnce(el.tabletDetailsToggle, "tablet-details-drawer", "click", function () {
+        toggleTabletPanelDrawer_("details");
+      });
+      bindUiOnce(el.tabletPanelBackdrop, "tablet-panel-backdrop", "click", closeTabletPanelDrawers_);
+      bindUiOnce(document, "tablet-panel-escape", "keydown", function (event) {
+        if (event.key === "Escape" && document.body && (document.body.classList.contains("tablet-sidebar-open") || document.body.classList.contains("tablet-details-open"))) {
+          closeTabletPanelDrawers_();
+        }
+      });
+      bindUiOnce(window, "tablet-panel-resize", "resize", function () {
+        if (window.innerWidth > 1440) closeTabletPanelDrawers_();
+        else syncTabletPanelDrawerControls_();
+      });
+      syncTabletPanelDrawerControls_();
+
       [el.mainTabWriting, el.mainTabLifecycle, el.mainTabPlan, el.mainTabSce, el.mainTabWorkspace, el.mainTabCodex, el.mainTabAtlas, el.mainTabChat].forEach(function (btn) {
         if (!btn) return;
         bindUiOnce(btn, "main-tab-switch", "click", function () {
