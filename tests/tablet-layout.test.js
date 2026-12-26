@@ -31,6 +31,10 @@ log("the app shell offers accessible sidebar/details drawer toggles",
   /id="tabletDetailsToggle"[^>]*aria-controls="detailsPanel"[^>]*aria-expanded="false"/.test(indexSrc) &&
   detailsMarkup >= 0 && backdropMarkup > detailsMarkup && modalMarkup > backdropMarkup);
 
+log("the app suppresses touch double-tap zoom without disabling user scaling",
+  /html,\s*body\s*\{[^}]*touch-action:\s*manipulation;/.test(stylesSrc) &&
+  !/name="viewport"[^>]*user-scalable\s*=\s*no/i.test(indexSrc));
+
 log("tablet widths keep one full-height workspace instead of stacking the shell columns",
   /@media \(max-width: 1440px\)/.test(compactStyles) &&
   /\.app\s*\{[^}]*display:\s*flex;[^}]*height:\s*100dvh;/.test(compactStyles) &&
