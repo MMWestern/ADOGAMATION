@@ -36,8 +36,8 @@ log("tablet widths keep one full-height workspace instead of stacking the shell 
 
 log("sidebars open as overlay drawers while the remaining workspace stays visible",
   /#sidebarPanel\s*\{[^}]*display:\s*none;/.test(compactStyles) &&
-  /body\.tablet-sidebar-open #sidebarPanel\s*\{\s*display:\s*flex;\s*\}/.test(compactStyles) &&
-  /body\.tablet-details-open #detailsPanel:not\(\[hidden\]\)\s*\{\s*display:\s*flex;\s*\}/.test(compactStyles) &&
+  /body\.tablet-sidebar-open #sidebarPanel\s*\{[^}]*display:\s*flex;[^}]*animation:\s*tablet-drawer-enter-left/.test(compactStyles) &&
+  /body\.tablet-details-open #detailsPanel:not\(\[hidden\]\)\s*\{[^}]*display:\s*flex;[^}]*animation:\s*tablet-drawer-enter-right/.test(compactStyles) &&
   /\.tablet-panel-toggle\[hidden\]\s*\{\s*display:\s*none !important;\s*\}/.test(compactStyles) &&
   /#tabletPanelBackdrop\s*\{[^}]*z-index:\s*10;/.test(compactStyles));
 
@@ -47,6 +47,11 @@ log("drawer controls close by tapping outside or pressing Escape, and track pane
   /tablet-panel-escape[\s\S]*?event\.key === "Escape"/.test(bindEventsSrc) &&
   /el\.tabletDetailsToggle\.hidden = !detailsAvailable/.test(bindEventsSrc) &&
   /syncTabletPanelDrawerControls_\(\)/.test(clientSrc));
+
+log("selecting a series automatically opens the wider, animated Details drawer on tablets",
+  /function homeSelectSeries\(seriesId\)\s*\{[\s\S]*?homeShowInspector\("series"\);[\s\S]*?openTabletPanelDrawer_\("details"\)/.test(clientSrc) &&
+  /#detailsPanel\s*\{\s*width:\s*min\(440px, calc\(100vw - 32px\)\);\s*\}/.test(compactStyles) &&
+  /body\.tablet-details-open #detailsPanel:not\(\[hidden\]\)\s*\{[^}]*animation:\s*tablet-drawer-enter-right/.test(compactStyles));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
