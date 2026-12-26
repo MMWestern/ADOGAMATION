@@ -117,6 +117,8 @@
           <div class="writing-sidebar-tabs">
             <button id="writingSidebarTabChapters" type="button" class="writing-sidebar-tab is-active">&#128214; Chapters</button>
             <button id="writingSidebarTabCodex" type="button" class="writing-sidebar-tab">&#128196; Codex</button>
+            <button id="writingSidebarTabChats" type="button" class="writing-sidebar-tab">Chats</button>
+            <button id="writingSidebarTabSnippets" type="button" class="writing-sidebar-tab">Snippets</button>
           </div>
           <div id="writingCodexView" class="writing-sidebar-view">
             <div class="writing-codex-search-row">
@@ -176,6 +178,20 @@
             <div id="writingChapterList" class="writing-codex-list">
               <div class="landing-empty" style="padding:10px 12px;color:#777884;background:transparent;border-color:#303038;">No chapter sections loaded yet.</div>
             </div>
+          </div>
+          <div id="writingChatsView" class="writing-sidebar-view" hidden>
+            <div class="chat-sidebar-header">
+              <strong>Chats</strong>
+              <button id="writingChatNewButton" type="button" class="chat-sidebar-new-btn" title="New Chat">+ New</button>
+            </div>
+            <div id="writingChatList" class="chat-sidebar-list"></div>
+          </div>
+          <div id="writingSnippetsView" class="writing-sidebar-view" hidden>
+            <div class="chat-sidebar-header">
+              <strong>Snippets</strong>
+              <button id="writingSnippetNewButton" type="button" class="chat-sidebar-new-btn" title="New Snippet">+ New</button>
+            </div>
+            <div id="writingSnippetList" class="chat-sidebar-list"></div>
           </div>
         </div>
 
@@ -650,11 +666,13 @@
           <div class="writing-workspace-topbar">
             <div class="writing-workspace-title-block">
               <div class="tiny">Writing Workspace</div>
-              <h2 id="writingWorkspaceTitle">Select a project to begin writing</h2>
+              <div class="writing-workspace-title-row">
+                <h2 id="writingWorkspaceTitle">Select a project to begin writing</h2>
+                <select id="writingWorkspaceScopeSelect" class="writing-workspace-scope" aria-label="Select chapter"></select>
+              </div>
               <div id="writingWorkspaceMeta" class="muted">Choose a book in Projects mode, then switch back here.</div>
             </div>
             <div class="writing-workspace-controls">
-              <select id="writingWorkspaceScopeSelect" class="writing-workspace-scope"></select>
               <div id="writingWorkspaceSaveState" class="writing-workspace-save-state is-idle">No draft loaded</div>
               <span id="writingWorkspaceWordCount" class="writing-workspace-word-count">0w</span>
               <div class="writing-controls-right">
@@ -738,7 +756,11 @@
                 <div class="plan-empty-state" id="planOutlineEmpty">
                   <div class="plan-empty-icon">&#128196;</div>
                   <div class="plan-empty-title">No outline yet</div>
-                  <div class="plan-empty-body">Select a project to view or create an outline. Outlines can be imported from your outline template or built scene-by-scene.</div>
+                  <div class="plan-empty-body">Create a new act or start from an outline template.</div>
+                  <div id="planOutlineEmptyActions" class="plan-empty-actions" hidden>
+                    <button type="button" class="plan-toolbar-btn" id="planOutlineEmptyAddAct">+ New Act</button>
+                    <button type="button" class="plan-toolbar-btn plan-toolbar-btn-primary" id="planOutlineEmptyCreateFromOutline">Create from Outline</button>
+                  </div>
                 </div>
                 <div id="planOutlineContent" class="plan-editor-area" hidden>
                   <div class="plan-editor-toolbar">
@@ -2412,6 +2434,15 @@
       </div>
     </div>
   </div>
+  <div id="chatModal" class="chat-modal" aria-hidden="true">
+    <div class="chat-modal-card" role="dialog" aria-modal="true" aria-labelledby="chatModalTitle">
+      <div class="chat-modal-header">
+        <div id="chatModalTitle" class="chat-modal-title">Chat</div>
+        <button id="chatModalCloseButton" class="chat-modal-close" type="button" aria-label="Close chat">&times;</button>
+      </div>
+      <div id="chatModalContentSlot" class="chat-modal-content"></div>
+    </div>
+  </div>
 
   <div id="writingVersionsModal" class="modal" aria-hidden="true">
     <div class="modal-card writing-versions-modal-card" role="dialog" aria-modal="true" aria-labelledby="writingVersionsTitle">
@@ -2456,15 +2487,141 @@
   </div>
 
   <div id="writingCodexEntityModal" class="modal writing-codex-entity-modal" aria-hidden="true">
-    <div class="modal-card writing-codex-entity-modal-card" role="dialog" aria-modal="true" aria-labelledby="writingCodexEntityModalTitle">
-      <div class="writing-codex-entity-modal-header">
-        <div>
-          <div class="writing-codex-entity-modal-eyebrow">Codex Entry</div>
-          <h2 id="writingCodexEntityModalTitle">Loading entry…</h2>
+    <div class="modal-card writing-codex-entity-modal-card" role="dialog" aria-modal="true" aria-label="Edit Codex entry">
+      <div id="writingCodexEntityModalSeriesBanner" class="writing-codex-modal-series-banner" hidden></div>
+      <div id="writingCodexEntityModalBody" class="modal-body writing-codex-modal-body">
+        <div class="writing-codex-modal-top">
+          <div class="writing-codex-modal-kicker"><span class="writing-codex-modal-kicker-icon">&#9673;</span><span id="writingCodexEntityModalType">Codex Entry</span></div>
+          <div class="writing-codex-modal-hero">
+            <div class="writing-codex-modal-hero-copy">
+              <input id="writingCodexEntityModalTitle" class="writing-codex-modal-title-input" type="text" placeholder="Entry title" aria-label="Entry name" />
+              <div id="writingCodexEntityModalBadgeWrap" class="writing-codex-modal-badge-wrap">
+                <div id="writingCodexEntityModalRolePill" class="sk-entity-role-badge" style="display:none;"></div>
+                <div id="writingCodexEntityModalArchetypePill" class="sk-entity-role-badge" style="display:none;"></div>
+                <input id="writingCodexEntityModalBadgeInput" class="writing-codex-modal-badge-input" type="text" placeholder="Tag / role / type" />
+                <div id="writingCodexEntityModalRoleArchetypeRow" class="writing-codex-modal-role-archetype-row" hidden>
+                  <select id="writingCodexEntityModalRoleSelect" class="writing-codex-modal-badge-select"></select>
+                  <select id="writingCodexEntityModalArchetypeSelect" class="writing-codex-modal-badge-select"></select>
+                </div>
+                <select id="writingCodexEntityModalSeveritySelect" class="writing-codex-modal-badge-select" hidden>
+                  <option value="minor">minor</option>
+                  <option value="moderate">moderate</option>
+                  <option value="major">major</option>
+                  <option value="critical">critical</option>
+                </select>
+              </div>
+              <div id="writingCodexEntityModalScopeWrap" class="writing-codex-modal-scope-wrap">
+                <select id="writingCodexEntityModalScopeSelect" class="writing-codex-modal-scope-select" aria-label="Entry scope"></select>
+              </div>
+            </div>
+            <div class="writing-codex-modal-avatar-shell" id="writingCodexEntityModalAvatarShell" title="Click to set image">
+              <img id="writingCodexEntityModalImage" class="writing-codex-modal-image" alt="" />
+              <div id="writingCodexEntityModalAvatarFallback" class="writing-codex-modal-avatar-fallback">CE</div>
+            </div>
+          </div>
+          <div class="writing-codex-modal-tabs" role="tablist" aria-label="Codex entry sections">
+            <button type="button" class="writing-codex-modal-tab is-active" data-writing-codex-modal-tab="details">Details</button>
+            <button type="button" class="writing-codex-modal-tab" data-writing-codex-modal-tab="research">Research</button>
+            <button id="writingCodexEntityModalRelationsTab" type="button" class="writing-codex-modal-tab" data-writing-codex-modal-tab="relations" hidden>Relations</button>
+            <button type="button" class="writing-codex-modal-tab" data-writing-codex-modal-tab="mentions">Mentions</button>
+            <button type="button" class="writing-codex-modal-tab" data-writing-codex-modal-tab="tracking">Tracking</button>
+            <div id="writingCodexEntityModalColor" class="codex-detail-color-wrap writing-codex-modal-color" title="Color tag">
+              <button type="button" id="writingCodexEntityModalColorTrigger" class="codex-detail-color-dot" title="Color tag"></button>
+              <div id="writingCodexEntityModalColorDropdown" class="codex-detail-color-dropdown" hidden>
+                <button type="button" class="codex-detail-color-option" data-color="" style="background:#3a3a42;" title="No color"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#ef4444" data-base="#ef4444" style="background:#ef4444;" title="Red"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#f97316" data-base="#f97316" style="background:#f97316;" title="Orange"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#f59e0b" data-base="#f59e0b" style="background:#f59e0b;" title="Amber"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#eab308" data-base="#eab308" style="background:#eab308;" title="Yellow"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#84cc16" data-base="#84cc16" style="background:#84cc16;" title="Lime"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#22c55e" data-base="#22c55e" style="background:#22c55e;" title="Green"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#14b8a6" data-base="#14b8a6" style="background:#14b8a6;" title="Teal"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#06b6d4" data-base="#06b6d4" style="background:#06b6d4;" title="Cyan"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#0ea5e9" data-base="#0ea5e9" style="background:#0ea5e9;" title="Sky"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#3b82f6" data-base="#3b82f6" style="background:#3b82f6;" title="Blue"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#6366f1" data-base="#6366f1" style="background:#6366f1;" title="Indigo"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#8b5cf6" data-base="#8b5cf6" style="background:#8b5cf6;" title="Violet"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#a855f7" data-base="#a855f7" style="background:#a855f7;" title="Purple"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#d946ef" data-base="#d946ef" style="background:#d946ef;" title="Fuchsia"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#ec4899" data-base="#ec4899" style="background:#ec4899;" title="Pink"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#f43f5e" data-base="#f43f5e" style="background:#f43f5e;" title="Rose"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#78716c" data-base="#78716c" style="background:#78716c;" title="Stone"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#64748b" data-base="#64748b" style="background:#64748b;" title="Slate"></button>
+                <button type="button" class="codex-detail-color-option" data-color="#a78bfa" data-base="#a78bfa" style="background:#a78bfa;" title="Lavender"></button>
+                <div id="writingCodexEntityModalColorShades" class="codex-detail-color-shades" hidden></div>
+              </div>
+            </div>
+          </div>
+          <div id="writingCodexEntityModalStatus" class="writing-codex-modal-status muted" role="status">Loading entry…</div>
         </div>
-        <button id="writingCodexEntityModalCloseButton" class="writing-codex-entity-modal-close" type="button" aria-label="Close Codex entry">&times;</button>
+        <div class="writing-codex-modal-content">
+          <div id="writingCodexEntityModalDetailsPanel" class="writing-codex-modal-form" data-writing-codex-modal-panel="details">
+            <div id="writingCodexEntityModalPrimaryGroup" class="writing-codex-modal-group">
+              <label id="writingCodexEntityModalPrimaryLabel" class="label" for="writingCodexEntityModalPrimary">Description</label>
+              <div id="writingCodexEntityModalPrimaryHelp" class="writing-codex-modal-help">Write about all the necessary details. Be specific, but concise.</div>
+              <textarea id="writingCodexEntityModalPrimary" class="writing-codex-modal-textarea" placeholder="Add the core details for this entry..."></textarea>
+            </div>
+            <div id="writingCodexEntityModalSecondaryGroup" class="writing-codex-modal-group">
+              <label id="writingCodexEntityModalSecondaryLabel" class="label" for="writingCodexEntityModalSecondary">Secondary Notes</label>
+              <div id="writingCodexEntityModalSecondaryHelp" class="writing-codex-modal-help">Add supporting detail for this entry.</div>
+              <textarea id="writingCodexEntityModalSecondary" class="writing-codex-modal-textarea is-compact" placeholder=""></textarea>
+              <select id="writingCodexEntityModalSecondarySelect" class="writing-codex-modal-select" hidden></select>
+            </div>
+            <div id="writingCodexEntityModalTertiaryGroup" class="writing-codex-modal-group">
+              <label id="writingCodexEntityModalTertiaryLabel" class="label" for="writingCodexEntityModalTertiary">Additional Notes</label>
+              <div id="writingCodexEntityModalTertiaryHelp" class="writing-codex-modal-help">Any additional history or context that should travel with the entry.</div>
+              <textarea id="writingCodexEntityModalTertiary" class="writing-codex-modal-textarea is-compact" placeholder=""></textarea>
+            </div>
+            <div id="writingCodexEntityModalResolvedGroup" class="writing-codex-modal-checkbox-row" hidden>
+              <label><input id="writingCodexEntityModalResolved" type="checkbox" /> Mark this continuity note as resolved</label>
+            </div>
+          </div>
+          <div id="writingCodexEntityModalRelationsPanel" class="writing-codex-relations-panel" data-writing-codex-modal-panel="relations" hidden>
+            <div id="writingCodexEntityModalRelationsEmpty" class="writing-codex-relations-empty">No relationships linked yet.</div>
+            <div id="writingCodexEntityModalRelationsList" class="writing-codex-relations-list"></div>
+          </div>
+          <div id="writingCodexEntityModalResearchPanel" class="writing-codex-modal-tab-panel" data-writing-codex-modal-panel="research" hidden>
+            <div class="writing-codex-modal-group">
+              <label class="label" for="writingCodexEntityModalResearch">Research Notes</label>
+              <div class="writing-codex-modal-help">Add background research, references, and source material for this entry.</div>
+              <textarea id="writingCodexEntityModalResearch" class="writing-codex-modal-textarea" placeholder="Research notes..."></textarea>
+            </div>
+          </div>
+          <div id="writingCodexEntityModalMentionsPanel" class="writing-codex-modal-tab-panel" data-writing-codex-modal-panel="mentions" hidden>
+            <section class="writing-codex-reference-timeline" aria-label="Reference mentions across this book">
+              <div class="writing-codex-reference-timeline-heading">
+                <strong>Mentions through this book</strong>
+                <span id="writingCodexEntityModalTimelineCount" class="writing-codex-reference-timeline-count">Not scanned</span>
+              </div>
+              <div id="writingCodexEntityModalTimelineGraph" class="writing-codex-reference-timeline-graph" role="img" aria-label="Reference mentions by chapter"></div>
+              <div class="writing-codex-reference-timeline-axis"><span id="writingCodexEntityModalTimelineStart">Start</span><span id="writingCodexEntityModalTimelineEnd">End</span></div>
+            </section>
+            <div class="writing-codex-modal-group">
+              <div class="writing-codex-reference-scan-row">
+                <button id="writingCodexEntityModalScanReferencesButton" type="button" class="writing-codex-reference-scan-button">Find references</button>
+                <span id="writingCodexEntityModalScanReferencesStatus" class="writing-codex-reference-scan-status" role="status"></span>
+              </div>
+              <div id="writingCodexEntityModalReferenceResults" class="writing-codex-reference-results" aria-live="polite"></div>
+            </div>
+          </div>
+          <div id="writingCodexEntityModalTrackingPanel" class="writing-codex-modal-tab-panel" data-writing-codex-modal-panel="tracking" hidden>
+            <div class="writing-codex-modal-group">
+              <label class="label writing-codex-reference-label" for="writingCodexEntityModalReferenceNames">
+                <span>Reference</span>
+                <span class="writing-codex-reference-label-hint">- Comma-separated names or phrases</span>
+              </label>
+              <input id="writingCodexEntityModalReferenceNames" class="writing-codex-modal-reference-input" type="text" placeholder="e.g. Bob, The Guardian" />
+            </div>
+          </div>
+        </div>
       </div>
-      <div id="writingCodexEntityModalBody" class="writing-codex-entity-modal-body"></div>
+      <div class="modal-footer writing-codex-modal-footer">
+        <div id="writingCodexEntityModalWordCount" class="writing-codex-modal-word-count">0 words</div>
+        <div class="writing-codex-modal-footer-actions">
+          <button id="writingCodexEntityModalCopyButton" type="button" class="ghost-button">Copy</button>
+          <button id="writingCodexEntityModalSaveButton" type="button" class="primary-button">Save</button>
+        </div>
+      </div>
     </div>
   </div>
 

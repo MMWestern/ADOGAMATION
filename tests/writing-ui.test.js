@@ -38,6 +38,19 @@ log("the one-line trio is in the bar markup: font, size, line height",
   indexSrc.indexOf('id="writingWorkspaceFontSize"') !== -1 &&
   indexSrc.indexOf('id="writingWorkspaceLineHeight"') !== -1);
 
+const titleRowStart = indexSrc.indexOf('class="writing-workspace-title-row"');
+const titleRowEnd = indexSrc.indexOf("</div>", titleRowStart);
+const controlsStart = indexSrc.indexOf('class="writing-workspace-controls"');
+const controlsEnd = indexSrc.indexOf("</div>", controlsStart);
+log("the chapter selector is right-aligned on the project-title row, not below the title",
+  titleRowStart >= 0 && titleRowEnd > titleRowStart &&
+  indexSrc.indexOf('id="writingWorkspaceScopeSelect"') > titleRowStart &&
+  indexSrc.indexOf('id="writingWorkspaceScopeSelect"') < titleRowEnd &&
+  controlsStart > titleRowStart && controlsEnd > controlsStart &&
+  !indexSrc.slice(controlsStart, controlsEnd).includes('id="writingWorkspaceScopeSelect"') &&
+  /\.writing-workspace-title-row \{[\s\S]{0,250}?display: flex;/.test(stylesSrc) &&
+  /\.writing-workspace-scope \{[\s\S]{0,250}?margin-left: auto;/.test(stylesSrc));
+
 console.log("");
 console.log("== writing tab: inspector panel leak on BACK ==");
 

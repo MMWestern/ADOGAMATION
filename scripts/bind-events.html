@@ -67,6 +67,12 @@
       bindUiOnce(el.writingSidebarTabChapters, "writing-sidebar-chapters", "click", function () {
         setWritingWorkspaceSidebarTab("chapters");
       });
+      bindUiOnce(el.writingSidebarTabChats, "writing-sidebar-chats", "click", function () {
+        setWritingWorkspaceSidebarTab("chats");
+      });
+      bindUiOnce(el.writingSidebarTabSnippets, "writing-sidebar-snippets", "click", function () {
+        setWritingWorkspaceSidebarTab("snippets");
+      });
 
       [el.writingCodexFilterAll, el.writingCodexFilterSeries, el.writingCodexFilterBook, el.writingCodexFilterWiki].forEach(function (button) {
         if (!button) return;
@@ -184,12 +190,21 @@
           }
         });
       }
-      bindUiOnce(el.writingCodexEntityModalCloseButton, "writing-codex-entity-modal-close", "click", closeWritingCodexEntityModal_);
+      if (typeof bindWritingCodexEntityModalEvents_ === "function") bindWritingCodexEntityModalEvents_();
       if (el.writingCodexEntityModal) {
         bindUiOnce(el.writingCodexEntityModal, "writing-codex-entity-modal-backdrop", "click", function (event) {
           if (event.target === el.writingCodexEntityModal) closeWritingCodexEntityModal_();
         });
       }
+      bindUiOnce(document, "writing-codex-entity-modal-outside-close", "click", function (event) {
+        if (!isWritingCodexEntityModalActive_()) return;
+        if (typeof shouldIgnoreWritingCodexEntityModalOutsideClick_ === "function" &&
+            shouldIgnoreWritingCodexEntityModalOutsideClick_()) return;
+        var target = event.target instanceof Element ? event.target : null;
+        if (!target || target.closest("#writingCodexEntityModal .modal-card")) return;
+        if (target.closest("#writingCodexPanel [data-writing-codex-key]")) return;
+        closeWritingCodexEntityModal_();
+      });
       bindUiOnce(document, "writing-codex-entity-modal-escape", "keydown", function (event) {
         if (event.key !== "Escape" || !isWritingCodexEntityModalActive_()) return;
         var openModals = Array.prototype.slice.call(document.querySelectorAll(".modal.is-open"));
@@ -1442,12 +1457,18 @@
       bindUiOnce(el.planOutlineAddAct, "plan-add-act", "click", function () {
         if (typeof addPlanAct === "function") addPlanAct();
       });
+      bindUiOnce(el.planOutlineEmptyAddAct, "plan-empty-add-act", "click", function () {
+        if (typeof addPlanAct === "function") addPlanAct();
+      });
 
       if (el.planOutlineCreateFromOutline) {
         bindUiOnce(el.planOutlineCreateFromOutline, "plan-create-from-outline", "click", function () {
           if (typeof openPlanOutlinePresetModal === "function") openPlanOutlinePresetModal();
         });
       }
+      bindUiOnce(el.planOutlineEmptyCreateFromOutline, "plan-empty-create-from-outline", "click", function () {
+        if (typeof openPlanOutlinePresetModal === "function") openPlanOutlinePresetModal();
+      });
       if (el.planOutlinePresetClose) {
         bindUiOnce(el.planOutlinePresetClose, "plan-preset-close", "click", function () {
           if (typeof closePlanOutlinePresetModal === "function") closePlanOutlinePresetModal();
@@ -1848,8 +1869,47 @@
         });
       }
 
+      if (el.writingChatNewButton) {
+        bindUiOnce(el.writingChatNewButton, "writing-chat-new", "click", function () {
+          var chat = createNewChat();
+          if (chat && openWritingChatModal_(chat.id, el.writingChatList) && el.chatInput) el.chatInput.focus();
+        });
+      }
+      if (el.writingChatList) {
+        bindUiOnce(el.writingChatList, "writing-chat-select", "click", function (event) {
+          var item = event.target.closest(".chat-sidebar-item");
+          var deleteButton = event.target.closest(".chat-sidebar-item-delete");
+          if (!item) return;
+          if (deleteButton) {
+            event.stopPropagation();
+            deleteChat(item.getAttribute("data-chat-id"));
+            return;
+          }
+          openWritingChatModal_(item.getAttribute("data-chat-id"), el.writingChatList);
+        });
+      }
+      if (el.chatModalCloseButton) {
+        bindUiOnce(el.chatModalCloseButton, "writing-chat-modal-close", "click", closeWritingChatModal_);
+      }
+      bindUiOnce(document, "writing-chat-modal-outside-close", "click", function (event) {
+        if (!el.chatModal || !el.chatModal.classList.contains("is-open")) return;
+        if (appState._chatModalOpenedAt && Date.now() - appState._chatModalOpenedAt < 200) return;
+        var target = event.target instanceof Element ? event.target : null;
+        if (!target || target.closest("#chatModal .chat-modal-card")) return;
+        if (target.closest("#writingChatsView") || target.closest(".writing-sidebar-tab")) return;
+        closeWritingChatModal_();
+      });
+      bindUiOnce(document, "writing-chat-modal-escape", "keydown", function (event) {
+        if (event.key !== "Escape" || !el.chatModal || !el.chatModal.classList.contains("is-open")) return;
+        event.preventDefault();
+        closeWritingChatModal_();
+      });
+
       if (el.snippetNewButton) {
         el.snippetNewButton.addEventListener("click", function () { createNewSnippet(); });
+      }
+      if (el.writingSnippetNewButton) {
+        bindUiOnce(el.writingSnippetNewButton, "writing-snippet-new", "click", function () { createNewSnippet(el.writingSnippetList); });
       }
       if (el.snippetModalSave) {
         el.snippetModalSave.addEventListener("click", function () { saveCurrentSnippet(); });
@@ -1864,8 +1924,10 @@
         el.snippetModalTitle.addEventListener("input", function () {
           var snippet = _snippets.find(function (s) { return s.section_key === appState._activeSnippetKey; });
           if (snippet) { snippet.title = el.snippetModalTitle.value.trim() || snippet.section_key; }
-          var item = el.snippetList ? el.snippetList.querySelector("[data-snippet-key='" + appState._activeSnippetKey + "'] .chat-sidebar-item-name") : null;
-          if (item) item.textContent = el.snippetModalTitle.value.trim() || "Untitled";
+          [el.snippetList, el.writingSnippetList].forEach(function (list) {
+            var item = list ? list.querySelector("[data-snippet-key='" + appState._activeSnippetKey + "'] .chat-sidebar-item-name") : null;
+            if (item) item.textContent = el.snippetModalTitle.value.trim() || "Untitled";
+          });
         });
       }
       document.addEventListener("click", function (event) {
@@ -1883,8 +1945,9 @@
           closeSnippetDetail();
         }
       });
-      if (el.snippetList) {
-        el.snippetList.addEventListener("click", function (e) {
+      [el.snippetList, el.writingSnippetList].forEach(function (list, listIndex) {
+        if (!list) return;
+        bindUiOnce(list, "snippet-list-" + listIndex, "click", function (e) {
           var item = e.target.closest(".chat-sidebar-item");
           var del = e.target.closest(".chat-sidebar-item-delete");
           if (del && item) {
@@ -1900,10 +1963,10 @@
             return;
           }
           if (item) {
-            openSnippetDetail(item.getAttribute("data-snippet-key"));
+            openSnippetDetail(item.getAttribute("data-snippet-key"), list);
           }
         });
-      }
+      });
 
       if (el.chatContextButton) {
         el.chatContextButton.addEventListener("click", function (e) {

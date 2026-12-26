@@ -4,6 +4,7 @@
 
     var _sceState = {
       composition: null,
+      rowsLoaded: false,
       states: [],
       layers: [],
       blocks: [],
@@ -44,6 +45,7 @@
     function resetSCEForProject() {
       _sceState.initialized = false;
       _sceState.composition = null;
+      _sceState.rowsLoaded = false;
       _sceState.states = [];
       _sceState.layers = [];
       _sceState.blocks = [];
@@ -692,16 +694,34 @@ var SCE_DEFAULT_LAYERS = [
       var loaded = 0;
       var total = 8;
 
+      function renderAfterLoad_() {
+        var bookId = String(_sceState.bookId || "");
+        if (typeof storyHasPendingOutlineSceSync_ === "function" && storyHasPendingOutlineSceSync_(bookId) &&
+            typeof storySyncPlanOutlineToSce_ === "function") {
+          storySyncPlanOutlineToSce_(bookId).then(function (result) {
+            if (result && result.ok && typeof storyClearOutlineSceSyncPending_ === "function") {
+              storyClearOutlineSceSyncPending_(bookId);
+            }
+            renderSCE(seriesId);
+          }).catch(function (error) {
+            console.warn("[SCE] Pending Plan outline sync failed:", error);
+            renderSCE(seriesId);
+          });
+          return;
+        }
+        renderSCE(seriesId);
+      }
+
       function checkDone() {
         loaded++;
         if (loaded >= total) {
           // If no states exist (e.g., old precomp), create defaults
           if (!_sceState.states.length && _sceState.composition) {
             createDefaultStatesForComposition(_sceState.composition.id, seriesId, function () {
-              renderSCE(seriesId);
+              renderAfterLoad_();
             });
           } else {
-            renderSCE(seriesId);
+            renderAfterLoad_();
           }
         }
       }
@@ -2431,6 +2451,20 @@ var SCE_DEFAULT_LAYERS = [
     function sceCreateLinkedChapter(statePos, title, onDone) {
       var compositionId = _sceState.composition ? _sceState.composition.id : 0;
       if (!compositionId) { if (onDone) onDone(); return; }
+      var selectedProject = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+      var selectedProjectId = String(selectedProject && (selectedProject.project_id || selectedProject.id) || "");
+      var outlineState = appState._outlineLoadState && appState._outlineLoadState[selectedProjectId];
+      if (selectedProjectId && outlineState !== "loaded" && outlineState !== "empty" && typeof loadPlanData === "function") {
+        return loadPlanData().then(function () {
+          var loadedState = appState._outlineLoadState && appState._outlineLoadState[selectedProjectId];
+          if (loadedState !== "loaded" && loadedState !== "empty") {
+            if (typeof setStatus === "function") setStatus("The Plan outline could not be loaded, so the chapter was not added.", "error");
+            if (onDone) onDone();
+            return;
+          }
+          sceCreateLinkedChapter(statePos, title, onDone);
+        });
+      }
       var key = "";
       var sortOrder = (_sceState.chapters || []).filter(function (c) { return c.start_state === statePos; }).length + 1;
       var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
@@ -2458,8 +2492,16 @@ var SCE_DEFAULT_LAYERS = [
         };
         act.children.push(chapter);
         key = String(chapter.id);
+        var planProject = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+        var planProjectId = String(planProject && (planProject.project_id || planProject.id) || "");
+        if (planProjectId) {
+          if (!appState._outlineLoadState) appState._outlineLoadState = {};
+          appState._outlineLoadState[planProjectId] = "loaded";
+          if (appState._syntheticOutlineFor === planProjectId) appState._syntheticOutlineFor = "";
+        }
         if (typeof syncOutlineToSegments === "function") syncOutlineToSegments();
-        if (typeof schedulePlanOutlineSave === "function") schedulePlanOutlineSave();
+        if (typeof renderPlanOutline === "function") renderPlanOutline();
+        if (typeof savePlanOutline === "function") savePlanOutline();
         if (typeof scheduleWritingWorkspaceAutoSave === "function") scheduleWritingWorkspaceAutoSave();
         if (typeof initNotesAndFixesForChapter === "function") {
           var proj = (typeof getSelectedProject === "function") ? getSelectedProject() : null;
@@ -2547,7 +2589,7 @@ var SCE_DEFAULT_LAYERS = [
     function storyEnsureSceComposition_(cb) {
       function withRows(composition) {
         if (!composition) { cb(null); return; }
-        if (_sceState.chapters && _sceState.chapters.length) { cb(composition); return; }
+        if (_sceState.rowsLoaded || (_sceState.chapters && _sceState.chapters.length)) { cb(composition); return; }
         loadSCEChaptersAndScenes(function () { cb(composition); });
       }
       if (_sceState.composition) { withRows(_sceState.composition); return; }
@@ -2568,69 +2610,271 @@ var SCE_DEFAULT_LAYERS = [
     // too (one data spine, three views). Placement: inherit the previous linked
     // chapter's end_state so ordering holds; fall back to state 1.
     function storyCreatePlacementForChapter_(chapterNode) {
-      if (!chapterNode || !chapterNode.id) return;
-      storyEnsureSceComposition_(function (composition) {
-        if (!composition) return;
-        var exists = (_sceState.chapters || []).find(function (c) {
-          return c.chapter_key && String(c.chapter_key) === String(chapterNode.id);
+      if (!chapterNode || !chapterNode.id) return Promise.resolve(null);
+      return new Promise(function (resolve) {
+        storyEnsureSceComposition_(function (composition) {
+          if (!composition) { resolve(null); return; }
+          var exists = (_sceState.chapters || []).find(function (c) {
+            return c.chapter_key && String(c.chapter_key) === String(chapterNode.id);
+          });
+          if (exists) { resolve(exists); return; }
+          // Placement follows the OUTLINE-GLOBAL predecessor (walks across acts):
+          // a chapter opening a new act must land after the previous act's last
+          // chapter on the timeline, or the act order scrambles.
+          var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
+          var flat = [];
+          ((outline && outline.acts) || []).forEach(function (act) {
+            (act.children || []).forEach(function (ch) { if (ch && ch.id) flat.push(ch); });
+          });
+          var idx = -1;
+          for (var fi = 0; fi < flat.length; fi++) {
+            if (String(flat[fi].id) === String(chapterNode.id)) { idx = fi; break; }
+          }
+          var rows = _sceState.chapters || [];
+          var statePos = 1;
+          var prevRow = null;
+          for (var fj = idx - 1; fj >= 0; fj--) {
+            prevRow = rows.find(function (c) {
+              return c.chapter_key && String(c.chapter_key) === String(flat[fj].id);
+            }) || null;
+            if (prevRow) break;
+          }
+          if (prevRow) statePos = Number(prevRow.end_state || prevRow.start_state || 1) || 1;
+          // Territory: the chapter's ACT decides where it lands on the arc.
+          // The predecessor fallback alone placed everything at state 1
+          // whenever the SCE rows weren't loaded yet (fresh tab, async create
+          // races), so every new chapter piled into Act I's states until the
+          // next load's repair re-clamped it. Land in the act's band NOW.
+          var actIdx = -1;
+          ((outline && outline.acts) || []).forEach(function (act, ai) {
+            if ((act.children || []).some(function (ch) { return ch && String(ch.id) === String(chapterNode.id); })) actIdx = ai;
+          });
+          if (actIdx >= 0 && typeof SCE_ACT_FRAMEWORK !== "undefined" && SCE_ACT_FRAMEWORK[actIdx]) {
+            var band0 = SCE_ACT_FRAMEWORK[actIdx];
+            statePos = Math.min(Math.max(statePos, band0.from), band0.to);
+          }
+          var sortOrder = rows.filter(function (c) { return c.start_state === statePos; }).length + 1;
+          supabaseRunner
+            .withSuccessHandler(function (json) {
+              var result = typeof json === 'string' ? JSON.parse(json) : json;
+              if (result.chapter) {
+                sceUndoAddChapter(result.chapter);
+                _sceState.chapters = (_sceState.chapters || []).concat([result.chapter]);
+                if (typeof renderSCETimeline === "function") renderSCETimeline();
+                resolve(result.chapter);
+              } else {
+                resolve(null);
+              }
+            })
+            .withFailureHandler(function (err) {
+              console.error("[SCE] Failed to mirror plan chapter:", err);
+              resolve(null);
+            })
+            .sceSaveChapter(JSON.stringify({
+              composition_id: composition.id,
+              title: String(chapterNode.title || "").trim() || "Untitled Chapter",
+              start_state: statePos,
+              end_state: statePos,
+              sort_order: sortOrder,
+              chapter_key: String(chapterNode.id)
+            }));
         });
-        if (exists) return;
-        // Placement follows the OUTLINE-GLOBAL predecessor (walks across acts):
-        // a chapter opening a new act must land after the previous act's last
-        // chapter on the timeline, or the act order scrambles.
-        var outline = (typeof getPlanOutline === "function") ? getPlanOutline() : null;
-        var flat = [];
-        ((outline && outline.acts) || []).forEach(function (act) {
-          (act.children || []).forEach(function (ch) { if (ch && ch.id) flat.push(ch); });
+      });
+    }
+
+    function storyOutlineSceSyncStorageKey_(projectId) {
+      return "story_outline_sce_sync_pending_" + String(projectId || "");
+    }
+
+    function storyMarkOutlineSceSyncPending_(projectId) {
+      var id = String(projectId || "");
+      if (!id) return;
+      if (!appState._pendingOutlineSceSyncByProject) appState._pendingOutlineSceSyncByProject = {};
+      appState._pendingOutlineSceSyncByProject[id] = true;
+      try { localStorage.setItem(storyOutlineSceSyncStorageKey_(id), "1"); } catch (e) {}
+    }
+
+    function storyHasPendingOutlineSceSync_(projectId) {
+      var id = String(projectId || "");
+      if (!id) return false;
+      if (appState._pendingOutlineSceSyncByProject && appState._pendingOutlineSceSyncByProject[id]) return true;
+      try { return localStorage.getItem(storyOutlineSceSyncStorageKey_(id)) === "1"; } catch (e) { return false; }
+    }
+
+    function storyClearOutlineSceSyncPending_(projectId) {
+      var id = String(projectId || "");
+      if (appState._pendingOutlineSceSyncByProject) delete appState._pendingOutlineSceSyncByProject[id];
+      try { localStorage.removeItem(storyOutlineSceSyncStorageKey_(id)); } catch (e) {}
+    }
+
+    function storyScheduleOutlineSceSync_(projectId) {
+      var id = String(projectId || "");
+      if (!id) return Promise.resolve({ ok: false, error: "Project id is required." });
+      storyMarkOutlineSceSyncPending_(id);
+      if (!_sceState.composition || String(_sceState.bookId || "") !== id || !_sceState.rowsLoaded) {
+        return Promise.resolve({ ok: true, pending: true });
+      }
+      return storySyncPlanOutlineToSce_(id).then(function (result) {
+        if (result && result.ok) storyClearOutlineSceSyncPending_(id);
+        else if (!result || !result.pending) {
+          if (typeof setStatus === "function") setStatus("The outline was applied, but some SCE chapter placements could not be synced.", "warn");
+        }
+        return result;
+      }).catch(function (error) {
+        if (typeof setStatus === "function") setStatus("The outline was applied, but SCE sync failed: " + String(error && error.message || error), "warn");
+        return { ok: false, error: error };
+      });
+    }
+
+    function storySyncPlanOutlineToSce_(projectId) {
+      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+      var id = String(projectId || project && (project.project_id || project.id) || "");
+      var outline = typeof getPlanOutline === "function" ? getPlanOutline() : null;
+      var selectedId = String(project && (project.project_id || project.id) || "");
+      if (!id || selectedId !== id || !_sceState.composition || String(_sceState.bookId || "") !== id || !_sceState.rowsLoaded || !outline) {
+        return Promise.resolve({ ok: false, pending: true });
+      }
+      var chapters = [];
+      (outline.acts || []).forEach(function (act) {
+        (act.children || []).forEach(function (chapter) { if (chapter && chapter.id) chapters.push(chapter); });
+      });
+      if (!chapters.length) {
+        return Promise.resolve({ ok: false, pending: true, reason: "outline-not-loaded" });
+      }
+
+      var chapterByKey = {};
+      chapters.forEach(function (chapter) { chapterByKey[String(chapter.id)] = chapter; });
+      var linkedKeys = {};
+      (_sceState.chapters || []).forEach(function (row) {
+        var key = String(row.chapter_key || "");
+        if (key && chapterByKey[key]) linkedKeys[key] = true;
+      });
+
+      // When a template replaced an outline, reuse old SCE placements where
+      // the title/Chapter N match is unambiguous. Never discard an orphaned
+      // placement; unmatched rows are left for the explicit cleanup flow.
+      var available = chapters.filter(function (chapter) { return !linkedKeys[String(chapter.id)]; });
+      var relinks = [];
+      (_sceState.chapters || []).forEach(function (row) {
+        var key = String(row.chapter_key || "");
+        if (key && chapterByKey[key]) return;
+        var matchedKey = sceChapterMatchKey_({ title: row.title }, available);
+        if (!matchedKey) return;
+        var chapter = available.find(function (item) { return String(item.id) === String(matchedKey); });
+        if (!chapter) return;
+        available = available.filter(function (item) { return String(item.id) !== String(matchedKey); });
+        relinks.push({ row: row, chapter: chapter });
+      });
+
+      var created = 0;
+      var relinked = 0;
+      var scenesCreated = 0;
+      var scenesRelinked = 0;
+      var failed = 0;
+      var chain = relinks.reduce(function (promise, item) {
+        return promise.then(function () {
+          var updated = Object.assign({}, item.row, { chapter_key: String(item.chapter.id) });
+          return new Promise(function (resolve) {
+            sceWriteChapterRow(updated, function (writeFailed) {
+              if (writeFailed) {
+                failed++;
+              } else {
+                item.row.chapter_key = String(item.chapter.id);
+                linkedKeys[String(item.chapter.id)] = true;
+                relinked++;
+              }
+              resolve();
+            });
+          });
         });
-        var idx = -1;
-        for (var fi = 0; fi < flat.length; fi++) {
-          if (String(flat[fi].id) === String(chapterNode.id)) { idx = fi; break; }
-        }
-        var rows = _sceState.chapters || [];
-        var statePos = 1;
-        var prevRow = null;
-        for (var fj = idx - 1; fj >= 0; fj--) {
-          prevRow = rows.find(function (c) {
-            return c.chapter_key && String(c.chapter_key) === String(flat[fj].id);
-          }) || null;
-          if (prevRow) break;
-        }
-        if (prevRow) statePos = Number(prevRow.end_state || prevRow.start_state || 1) || 1;
-        // Territory: the chapter's ACT decides where it lands on the arc.
-        // The predecessor fallback alone placed everything at state 1
-        // whenever the SCE rows weren't loaded yet (fresh tab, async create
-        // races), so every new chapter piled into Act I's states until the
-        // next load's repair re-clamped it. Land in the act's band NOW.
-        var actIdx = -1;
-        ((outline && outline.acts) || []).forEach(function (act, ai) {
-          if ((act.children || []).some(function (ch) { return ch && String(ch.id) === String(chapterNode.id); })) actIdx = ai;
-        });
-        if (actIdx >= 0 && typeof SCE_ACT_FRAMEWORK !== "undefined" && SCE_ACT_FRAMEWORK[actIdx]) {
-          var band0 = SCE_ACT_FRAMEWORK[actIdx];
-          statePos = Math.min(Math.max(statePos, band0.from), band0.to);
-        }
-        var sortOrder = rows.filter(function (c) { return c.start_state === statePos; }).length + 1;
-        supabaseRunner
-          .withSuccessHandler(function (json) {
-            var result = typeof json === 'string' ? JSON.parse(json) : json;
-            if (result.chapter) {
-              sceUndoAddChapter(result.chapter);
-              _sceState.chapters = (_sceState.chapters || []).concat([result.chapter]);
-              if (typeof renderSCETimeline === "function") renderSCETimeline();
-            }
-          })
-          .withFailureHandler(function (err) {
-            console.error("[SCE] Failed to mirror plan chapter:", err);
-          })
-          .sceSaveChapter(JSON.stringify({
-            composition_id: composition.id,
-            title: String(chapterNode.title || "").trim() || "Untitled Chapter",
-            start_state: statePos,
-            end_state: statePos,
-            sort_order: sortOrder,
-            chapter_key: String(chapterNode.id)
-          }));
+      }, Promise.resolve());
+
+      return chain.then(function () {
+        var missing = chapters.filter(function (chapter) { return !linkedKeys[String(chapter.id)]; });
+        return missing.reduce(function (promise, chapter) {
+          return promise.then(function () {
+            return storyCreatePlacementForChapter_(chapter).then(function (row) {
+              if (row) {
+                linkedKeys[String(chapter.id)] = true;
+                created++;
+              } else {
+                failed++;
+              }
+            });
+          });
+        }, Promise.resolve());
+      }).then(function () {
+        return chapters.reduce(function (chapterPromise, planChapter) {
+          return chapterPromise.then(function () {
+            var chapterRow = (_sceState.chapters || []).find(function (row) {
+              return row.chapter_key && String(row.chapter_key) === String(planChapter.id);
+            });
+            if (!chapterRow) return;
+            var planScenes = (planChapter.children || []).filter(function (scene) {
+              return scene && scene.id && scene.type === "scene";
+            });
+            var sceneRows = sceSceneCache()[chapterRow.id] || [];
+            var planSceneByKey = {};
+            planScenes.forEach(function (scene) { planSceneByKey[String(scene.id)] = scene; });
+            var linkedSceneKeys = {};
+            sceneRows.forEach(function (row) {
+              var key = String(row.scene_key || "");
+              if (key && planSceneByKey[key]) linkedSceneKeys[key] = true;
+            });
+            var availableScenes = planScenes.filter(function (scene) { return !linkedSceneKeys[String(scene.id)]; });
+            var sceneRelinks = [];
+            sceneRows.forEach(function (row) {
+              var key = String(row.scene_key || "");
+              if (key && planSceneByKey[key]) return;
+              var matchedKey = sceSceneMatchKey_({ title: row.title }, availableScenes);
+              if (!matchedKey) return;
+              var matched = availableScenes.find(function (scene) { return String(scene.id) === String(matchedKey); });
+              if (!matched) return;
+              availableScenes = availableScenes.filter(function (scene) { return String(scene.id) !== String(matchedKey); });
+              sceneRelinks.push({ row: row, scene: matched });
+            });
+            var sceneChain = sceneRelinks.reduce(function (promise, item) {
+              return promise.then(function () {
+                var updated = Object.assign({}, item.row, { scene_key: String(item.scene.id) });
+                return new Promise(function (resolve) {
+                  sceWriteSceneRow(updated, function (writeFailed) {
+                    if (writeFailed) {
+                      failed++;
+                    } else {
+                      item.row.scene_key = String(item.scene.id);
+                      linkedSceneKeys[String(item.scene.id)] = true;
+                      scenesRelinked++;
+                    }
+                    resolve();
+                  });
+                });
+              });
+            }, Promise.resolve());
+            return sceneChain.then(function () {
+              var missingScenes = planScenes.filter(function (scene) { return !linkedSceneKeys[String(scene.id)]; });
+              return missingScenes.reduce(function (promise, scene) {
+                return promise.then(function () {
+                  return new Promise(function (resolve) {
+                    storyCreatePlacementForScene_(scene, planChapter, function (row) {
+                      if (row) {
+                        linkedSceneKeys[String(scene.id)] = true;
+                        scenesCreated++;
+                      } else {
+                        failed++;
+                      }
+                      resolve();
+                    });
+                  });
+                });
+              }, Promise.resolve());
+            });
+          });
+        }, Promise.resolve());
+      }).then(function () {
+        if (typeof storyRepairChapterPlacement_ === "function") storyRepairChapterPlacement_();
+        if (typeof renderSCETimeline === "function") renderSCETimeline();
+        if (typeof renderSCEInspector === "function") renderSCEInspector();
+        return { ok: failed === 0, created: created, relinked: relinked, scenesCreated: scenesCreated, scenesRelinked: scenesRelinked, failed: failed };
       });
     }
 

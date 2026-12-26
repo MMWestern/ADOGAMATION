@@ -6,6 +6,9 @@ const path = require("path");
 const ROOT = path.resolve(__dirname, "..");
 const clientSrc = fs.readFileSync(path.join(ROOT, "Client.html"), "utf8");
 const planSrc = fs.readFileSync(path.join(ROOT, "scripts", "plan-outline.html"), "utf8");
+const sceCoreSrc = fs.readFileSync(path.join(ROOT, "scripts", "sce-core.html"), "utf8");
+const indexSrc = fs.readFileSync(path.join(ROOT, "Index.html"), "utf8");
+const bindEventsSrc = fs.readFileSync(path.join(ROOT, "scripts", "bind-events.html"), "utf8");
 
 function extractFunction(src, name) {
   const marker = "function " + name + "(";
@@ -122,7 +125,7 @@ function buildSandbox() {
     renderWritingWorkspaceScopeOptions: () => {},
     renderWritingWorkspaceInspector: () => {},
     setStatus: (msg, mode) => { calls.setStatus.push([msg, mode]); },
-    flushCurrentWorkspaceEdits: () => {},
+    flushCurrentWorkspaceEdits: () => { calls.flushCurrentWorkspaceEdits = (calls.flushCurrentWorkspaceEdits || 0) + 1; },
     renderWritingChapterList: () => {},
     renderWritingWorkspaceScopeOptions: () => {},
     renderWritingWorkspaceEditor: () => {},
@@ -373,6 +376,12 @@ async function main() {
   s.api.syncOutlineToSegments();
   log("sync: delete all drops ol-* segments", s.appState.writingWorkspace.segments.length === 0);
 
+  s = buildSandbox();
+  s.appState.writingWorkspace.outline.acts = [{ id: "a1", children: [{ id: "ol-new", title: "Imported Chapter" }] }];
+  s.appState.writingWorkspace.segments = [];
+  s.api.syncOutlineToSegments({ skipFlush: true });
+  log("template sync can skip flushing a stale hidden Writing editor", !s.calls.flushCurrentWorkspaceEdits && s.appState.writingWorkspace.segments[0].title === "Imported Chapter");
+
   console.log("\n== reconcileLegacyKeysIfNeeded (Phase 2c) ==");
 
   s = buildSandbox();
@@ -433,6 +442,91 @@ async function main() {
   log("display: chapter with dash subtitle", s.api.chapterDisplayLabel(0, "Chapter 3 - Intro") === "CHAPTER 1 - Intro");
   log("display: custom title no prefix", s.api.chapterDisplayLabel(1, "My Title") === "CHAPTER 2 - My Title");
   log("display: empty title", s.api.chapterDisplayLabel(0, "") === "CHAPTER 1");
+
+  console.log("\n== Plan template import refreshes Writing and SCE ==");
+  const importHelperStart = planSrc.indexOf("function applyOutlineTemplateToCurrentProject_(");
+  const importHelperEnd = planSrc.indexOf("function applyGenreGuideTemplate(", importHelperStart);
+  const importHelperSrc = planSrc.slice(importHelperStart, importHelperEnd);
+  log("quick, manual, and pasted templates share the Plan/Writing/SCE import finalizer",
+    /return applyOutlineTemplateToCurrentProject_\(acts, null\)/.test(planSrc) &&
+    /return applyOutlineTemplateToCurrentProject_\(acts, genreGuide/.test(planSrc));
+  log("template import refreshes chapter scopes and views and force-saves the new outline and draft",
+    /loadWritingWorkspaceDraft\(true\)/.test(importHelperSrc) &&
+    /syncOutlineToSegments\(\{ skipFlush: skipInitialFlush \}\)/.test(importHelperSrc) &&
+    /renderWritingChapterList\(project\)/.test(importHelperSrc) &&
+    /renderWritingWorkspaceScopeOptions\(\)/.test(importHelperSrc) &&
+    /saveWritingWorkspaceDraft\(\{ autosave: false, forceDraft: true, forceOutline: true \}\)/.test(importHelperSrc));
+  log("template import schedules SCE sync only after the Plan/Writing save succeeds",
+    importHelperSrc.indexOf("saveWritingWorkspaceDraft(") < importHelperSrc.indexOf("storyScheduleOutlineSceSync_(projectId)") &&
+    /storySyncPlanOutlineToSce_\(id\)/.test(sceCoreSrc) &&
+    /storyCreatePlacementForChapter_\(chapter\)/.test(sceCoreSrc) &&
+    /storyCreatePlacementForScene_\(scene, planChapter/.test(sceCoreSrc) &&
+    /storyHasPendingOutlineSceSync_\(bookId\)/.test(sceCoreSrc));
+
+  const importedOutline = { acts: [{ id: "act-new", children: [
+    { id: "chapter-new-1", type: "chapter", title: "Chapter 1: Arrival", children: [{ id: "scene-new-1", type: "scene", title: "Scene 1: Arrival" }] },
+    { id: "chapter-new-2", type: "chapter", title: "Chapter 2: Choice", children: [] }
+  ] }] };
+  const importedSceState = {
+    composition: { id: 8 },
+    bookId: 12345,
+    rowsLoaded: true,
+    chapters: [{ id: 81, chapter_key: "old-chapter-key", title: "Chapter 1: Arrival", start_state: 1, end_state: 1 }],
+    sceneCache: { 81: [{ id: 91, scene_key: "old-scene-key", title: "Scene 1: Arrival", chapter_id: 81 }] }
+  };
+  let scePlacementId = 100;
+  let sceRenders = 0;
+  const syncImportedOutlineToSce = new Function(
+    "getSelectedProject", "_sceState", "getPlanOutline", "sceChapterMatchKey_", "sceSceneMatchKey_",
+    "sceSceneCache", "sceWriteChapterRow", "storyCreatePlacementForChapter_", "sceWriteSceneRow",
+    "storyCreatePlacementForScene_", "storyRepairChapterPlacement_", "renderSCETimeline", "renderSCEInspector",
+    extractFunction(sceCoreSrc, "storySyncPlanOutlineToSce_") + "\nreturn storySyncPlanOutlineToSce_;"
+  )(
+    () => ({ project_id: 12345 }),
+    importedSceState,
+    () => importedOutline,
+    (row, chapters) => {
+      const match = chapters.find((chapter) => chapter.title === row.title);
+      return match && match.id;
+    },
+    (row, scenes) => {
+      const match = scenes.find((scene) => scene.title === row.title);
+      return match && match.id;
+    },
+    () => importedSceState.sceneCache,
+    (row, callback) => callback(),
+    (chapter) => {
+      const row = { id: ++scePlacementId, chapter_key: chapter.id, title: chapter.title, start_state: 1, end_state: 1 };
+      importedSceState.chapters.push(row);
+      return Promise.resolve(row);
+    },
+    (row, callback) => callback(),
+    (scene, chapter, callback) => callback({ id: 92, scene_key: scene.id, title: scene.title, chapter_id: 81 }),
+    () => {},
+    () => { sceRenders++; },
+    () => {}
+  );
+  const sceImportResult = await syncImportedOutlineToSce(12345);
+  log("SCE template sync relinks matching rows and creates missing chapter placements without dropping legacy rows",
+    sceImportResult.ok && sceImportResult.relinked === 1 && sceImportResult.created === 1 &&
+    importedSceState.chapters.length === 2 && importedSceState.chapters[0].chapter_key === "chapter-new-1" &&
+    importedSceState.chapters[1].chapter_key === "chapter-new-2");
+  log("SCE template sync also relinks matching scene rows and re-renders the timeline",
+    sceImportResult.scenesRelinked === 1 && importedSceState.sceneCache[81][0].scene_key === "scene-new-1" && sceRenders > 0);
+
+  console.log("\n== fresh Plan outline actions and SCE-created chapters ==");
+  const planEmptyStart = indexSrc.indexOf('id="planOutlineEmpty"');
+  const planEmptyEnd = indexSrc.indexOf('id="planOutlineContent"', planEmptyStart);
+  const planEmptyMarkup = indexSrc.slice(planEmptyStart, planEmptyEnd);
+  log("fresh projects can create an act or import a template from the empty Plan state",
+    planEmptyMarkup.includes('id="planOutlineEmptyAddAct"') &&
+    planEmptyMarkup.includes('id="planOutlineEmptyCreateFromOutline"') &&
+    /planOutlineEmptyAddAct/.test(bindEventsSrc) && /planOutlineEmptyCreateFromOutline/.test(bindEventsSrc) &&
+    /planOutlineEmptyActions\.hidden = !project \|\| acts\.length > 0/.test(planSrc));
+  const sceCreateChapter = extractFunction(sceCoreSrc, "sceCreateLinkedChapter");
+  log("an SCE-created chapter marks the outline loaded, refreshes Plan, and saves the Plan node",
+    /appState\._outlineLoadState\[planProjectId\] = "loaded"/.test(sceCreateChapter) &&
+    /syncOutlineToSegments\(\);[\s\S]*?renderPlanOutline\(\);[\s\S]*?savePlanOutline\(\);/.test(sceCreateChapter));
 
   console.log("\n" + passed + " passed, " + failed + " failed");
   if (failed > 0) process.exit(1);

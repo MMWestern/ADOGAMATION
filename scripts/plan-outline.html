@@ -100,8 +100,8 @@
       });
     }
 
-    function syncOutlineToSegments() {
-      if (typeof flushCurrentWorkspaceEdits === "function") flushCurrentWorkspaceEdits();
+    function syncOutlineToSegments(options) {
+      if (!(options && options.skipFlush) && typeof flushCurrentWorkspaceEdits === "function") flushCurrentWorkspaceEdits();
       renumberOutlineChapters();
       var outline = getPlanOutline();
       var existingSegments = Array.isArray(appState.writingWorkspace.segments) ? appState.writingWorkspace.segments : [];
@@ -719,13 +719,14 @@
         }
       }
       var acts = outline.acts || [];
+      if (el.planOutlineEmptyActions) el.planOutlineEmptyActions.hidden = !project || acts.length > 0;
       if (!acts.length) {
         empty.hidden = false;
         content.hidden = true;
         grid.innerHTML = "";
         if (empty.querySelector(".plan-empty-body")) {
           empty.querySelector(".plan-empty-body").textContent = project
-            ? "No chapters created yet. Use the \"Create from Outline\" button above to get started, or add acts and chapters manually."
+            ? "No chapters created yet. Import an outline template or create a new act to get started."
             : "Select a project to view or create an outline. Outlines can be imported from your outline template or built scene-by-scene.";
         }
         return;
@@ -1467,6 +1468,120 @@
       return groups;
     }
 
+    function applyOutlineTemplateToCurrentProject_(acts, genreGuide, afterApply) {
+      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+      var projectId = String(project && project.project_id || "");
+      if (!project || !Number(projectId)) {
+        setStatus("Select a book before applying an outline template.", "error");
+        return Promise.resolve(false);
+      }
+
+      var ws = appState.writingWorkspace || {};
+      var sameProject = String(ws.loadedProjectId || "") === projectId &&
+        Number(ws.projectRow || 0) === Number(project.rowNumber || 0);
+      var fullWorkspaceLoaded = sameProject && !!ws.writingDataLoaded;
+      var skipInitialFlush = false;
+      var needsWorkspaceLoad = !fullWorkspaceLoaded;
+      var applyButton = el.planOutlinePresetApplyBtn;
+      var buttonLabel = applyButton ? applyButton.textContent : "";
+      if (applyButton) { applyButton.disabled = true; applyButton.textContent = "Applying..."; }
+      if (needsWorkspaceLoad) setStatus("Loading the current manuscript before applying the outline...", "warn");
+
+      var frameworkAskedMap = appState._actFrameworkAsked || (appState._actFrameworkAsked = {});
+      var hadFrameworkAnswer = Object.prototype.hasOwnProperty.call(frameworkAskedMap, projectId);
+      var previousFrameworkAnswer = frameworkAskedMap[projectId];
+      if (needsWorkspaceLoad) frameworkAskedMap[projectId] = true;
+      function restoreFrameworkAskState_() {
+        if (!needsWorkspaceLoad) return;
+        if (hadFrameworkAnswer) frameworkAskedMap[projectId] = previousFrameworkAnswer;
+        else delete frameworkAskedMap[projectId];
+      }
+      var preparation = needsWorkspaceLoad
+        ? (typeof loadWritingWorkspaceDraft === "function"
+          ? Promise.resolve(loadWritingWorkspaceDraft(true)).then(function () {
+            restoreFrameworkAskState_();
+            if (!appState.writingWorkspace.writingDataLoaded ||
+                String(appState.writingWorkspace.loadedProjectId || "") !== projectId) {
+              throw new Error("The current manuscript could not be loaded. The template was not applied.");
+            }
+          }, function (error) {
+            restoreFrameworkAskState_();
+            throw error;
+          })
+          : Promise.reject(new Error("The current manuscript is not loaded.")))
+        : Promise.resolve();
+      return Promise.resolve(preparation).then(function () {
+        var currentProject = typeof getSelectedProject === "function" ? getSelectedProject() : null;
+        if (!currentProject || String(currentProject.project_id || "") !== projectId) {
+          throw new Error("The selected book changed before the outline could be applied.");
+        }
+
+        var outline = getPlanOutline();
+        outline.acts = acts;
+        if (genreGuide) outline.genreGuide = genreGuide;
+        else delete outline.genreGuide;
+        if (!appState._outlineLoadState) appState._outlineLoadState = {};
+        appState._outlineLoadState[projectId] = "loaded";
+        if (appState._syntheticOutlineFor === projectId) appState._syntheticOutlineFor = "";
+
+        closePlanGenreGuidePanel();
+        closePlanOutlinePresetModal();
+        syncOutlineToSegments({ skipFlush: skipInitialFlush });
+        appState.writingWorkspace.loadedProjectId = projectId;
+        appState.writingWorkspace.projectRow = Number(project.rowNumber || 0);
+        appState.writingWorkspace.writingDataLoaded = true;
+        if (typeof renderWritingWorkspaceEditor === "function") renderWritingWorkspaceEditor(project);
+        renderPlanOutline();
+        // The universal-act prompt may repartition the chapters while Plan
+        // renders. Re-sync after that decision so Writing gets the final order.
+        syncOutlineToSegments();
+        if (typeof renderWritingWorkspaceScopeOptions === "function") renderWritingWorkspaceScopeOptions();
+        if (typeof renderWritingWorkspaceEditor === "function") renderWritingWorkspaceEditor(project);
+        if (typeof renderWritingWorkspaceInspector === "function") renderWritingWorkspaceInspector(project);
+        if (typeof renderWritingChapterList === "function") renderWritingChapterList(project);
+        if (typeof refreshWorkspaceTabDisabledState === "function") refreshWorkspaceTabDisabledState();
+        if (typeof buildWritingWorkspaceTextFromSections === "function") {
+          appState.writingWorkspace.draftText = buildWritingWorkspaceTextFromSections(appState.writingWorkspace.segments || []);
+        }
+        if (typeof cacheWritingWorkspaceDraft === "function") cacheWritingWorkspaceDraft(project);
+
+        if (Number(project.project_id || 0)) {
+          (acts || []).forEach(function (act) {
+            (act.children || []).forEach(function (chapter) {
+              if (chapter.id && typeof initNotesAndFixesForChapter === "function") initNotesAndFixesForChapter(project.project_id, chapter.id);
+            });
+          });
+        }
+
+        var writingSave = typeof saveWritingWorkspaceDraft === "function"
+          ? saveWritingWorkspaceDraft({ autosave: false, forceDraft: true, forceOutline: true })
+          : Promise.resolve({ ok: true, skipped: true });
+        return Promise.resolve(writingSave).then(function (saveResult) {
+          if (saveResult && saveResult.ok === false) throw saveResult.error || new Error("The imported outline could not be saved.");
+          var sceSync = typeof storyScheduleOutlineSceSync_ === "function"
+            ? storyScheduleOutlineSceSync_(projectId)
+            : Promise.resolve({ ok: true, pending: true });
+          return Promise.resolve(sceSync).then(function (sceResult) {
+            if (typeof afterApply === "function") afterApply();
+            if (sceResult && !sceResult.ok && !sceResult.pending) {
+              setStatus("Template applied to Plan and Writing, but some SCE placements could not be synced.", "warn");
+            } else {
+              setStatus(sceResult && sceResult.pending
+                ? "Template applied to Plan and Writing. SCE will sync when opened."
+                : "Template applied to Plan, Writing, and SCE.", "ok");
+            }
+            return true;
+          });
+        });
+      }).catch(function (error) {
+        setStatus("Could not apply outline template: " + String(error && error.message || error), "error");
+        return false;
+      }).then(function (applied) {
+        if (applyButton) { applyButton.disabled = false; applyButton.textContent = buttonLabel || "Apply"; }
+        return applied;
+      });
+    }
+
     function applyGenreGuideTemplate(text, numActs) {
       var chapters = parseGenreGuideMarkdown(text);
       if (!chapters || !chapters.length) { setStatus("Could not parse any chapters. Check the format.", "error"); return false; }
@@ -1474,8 +1589,8 @@
       var actLabels = (typeof SCE_ACT_FRAMEWORK !== "undefined")
         ? SCE_ACT_FRAMEWORK.map(function (b) { return b.roman + " \u2014 " + b.name; })
         : ["Act 1", "Act 2", "Act 3", "Act 4"];
-      var outline = getPlanOutline();
-      var hasExisting = (outline.acts || []).some(function (act) { return (act.children || []).length > 0; });
+      var currentOutline = getPlanOutline();
+      var hasExisting = (currentOutline.acts || []).some(function (act) { return (act.children || []).length > 0; });
       if (hasExisting && !confirm("Replace existing outline? This will remove all existing acts, chapters, and scenes.")) return false;
       var acts = [];
       var actSort = 0, chapterSort = 0;
@@ -1523,39 +1638,12 @@
           children: chapters
         });
       });
-      outline.acts = acts;
-      outline.genreGuide = { name: "", byChapterId: guideByChapterId };
-      var _applyProj = typeof getSelectedProject === "function" ? getSelectedProject() : null;
-      var _applyPid = _applyProj ? String(_applyProj.project_id || "") : "";
-      if (_applyPid) {
-        if (!appState._outlineLoadState) appState._outlineLoadState = {};
-        appState._outlineLoadState[_applyPid] = "loaded";
-        if (appState._syntheticOutlineFor === _applyPid) appState._syntheticOutlineFor = "";
-      }
       var nameMatch = text.match(/^#{1,3}\s+(.+?)(?:\s*Plot\s*Template)?\s*$/m);
-      outline.genreGuide.name = nameMatch ? nameMatch[1].trim() : "Imported Genre Guide";
-      closePlanOutlinePresetModal();
-      syncOutlineToSegments();
-      renderPlanOutline();
-      if (typeof savePlanOutline === "function") savePlanOutline();
-      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
-      if (project && Number(project.project_id || 0)) {
-        acts.forEach(function (act) {
-          (act.children || []).forEach(function (chapter) {
-            if (chapter.id && typeof initNotesAndFixesForChapter === "function") initNotesAndFixesForChapter(project.project_id, chapter.id);
-          });
-        });
-        if (typeof callAppsScriptJson === "function") {
-          callAppsScriptJson("saveSupabaseProjectSectionDocumentJsonFromClient", [
-            project.project_id, "draft",
-            String(project.title || "Project").trim() + " - Draft",
-            JSON.stringify(appState.writingWorkspace.segments || [])
-          ]);
-        }
-      }
+      var genreGuide = { name: nameMatch ? nameMatch[1].trim() : "Imported Genre Guide", byChapterId: guideByChapterId };
       var firstChapterId = acts.length && acts[0].children && acts[0].children.length ? acts[0].children[0].id : null;
-      if (firstChapterId) openPlanGenreGuidePanel(firstChapterId);
-      return true;
+      return applyOutlineTemplateToCurrentProject_(acts, genreGuide, function () {
+        if (firstChapterId) openPlanGenreGuidePanel(firstChapterId);
+      });
     }
 
     function renderGenreGuidePreview(text, numActs) {
@@ -2258,7 +2346,6 @@
     }
 
     function applyCurrentTemplate() {
-      var outline = getPlanOutline();
       if (_activeTab === "paste") {
         var text = el.planOutlinePresetPasteText ? String(el.planOutlinePresetPasteText.value || "").trim() : "";
         if (!text) { setStatus("Paste a genre guide first.", "error"); return; }
@@ -2278,38 +2365,10 @@
         acts = generateOutlineFromShorthand(shorthand);
         if (!acts) { setStatus("Invalid shorthand. Use acts:chapters:scenes:wordsPerChapter (e.g. 3:4:3:2500).", "error"); return; }
       }
-      var hasExisting = (outline.acts || []).some(function (act) { return (act.children || []).length > 0; });
+      var currentOutline = getPlanOutline();
+      var hasExisting = (currentOutline.acts || []).some(function (act) { return (act.children || []).length > 0; });
       if (hasExisting && !confirm("Replace existing outline? This will remove all existing acts, chapters, and scenes.")) return;
-      outline.acts = acts;
-      delete outline.genreGuide;
-      var _applyProj2 = typeof getSelectedProject === "function" ? getSelectedProject() : null;
-      var _applyPid2 = _applyProj2 ? String(_applyProj2.project_id || "") : "";
-      if (_applyPid2) {
-        if (!appState._outlineLoadState) appState._outlineLoadState = {};
-        appState._outlineLoadState[_applyPid2] = "loaded";
-        if (appState._syntheticOutlineFor === _applyPid2) appState._syntheticOutlineFor = "";
-      }
-      closePlanGenreGuidePanel();
-      closePlanOutlinePresetModal();
-      syncOutlineToSegments();
-      renderPlanOutline();
-      if (typeof savePlanOutline === "function") savePlanOutline();
-      var project = typeof getSelectedProject === "function" ? getSelectedProject() : null;
-      if (project && Number(project.project_id || 0)) {
-        (acts || []).forEach(function (act) {
-          (act.children || []).forEach(function (chapter) {
-            if (chapter.id && typeof initNotesAndFixesForChapter === "function") initNotesAndFixesForChapter(project.project_id, chapter.id);
-          });
-        });
-        if (typeof callAppsScriptJson === "function") {
-          callAppsScriptJson("saveSupabaseProjectSectionDocumentJsonFromClient", [
-            project.project_id,
-            "draft",
-            String(project.title || "Project").trim() + " - Draft",
-            JSON.stringify(appState.writingWorkspace.segments || [])
-          ]);
-        }
-      }
+      return applyOutlineTemplateToCurrentProject_(acts, null);
     }
 
     function openPlanOutlinePresetModal() {

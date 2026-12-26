@@ -3891,12 +3891,6 @@
       function afterDelete() {
         return loadCodexEntities(seriesId).then(function () {
           setStatus("Deleted.", "ok");
-          if (isWritingCodexEntityModalActive_()) {
-            renderCodexTree(seriesId);
-            if (typeof markWritingCodexEntityModalDeleted_ === "function") markWritingCodexEntityModalDeleted_(entityId);
-            closeWritingCodexEntityModal_();
-            return;
-          }
           _codexActiveEntityId = 0;
           if (typeof closeSkCodexInspector === "function") closeSkCodexInspector();
           if (el.codexEntityPage) el.codexEntityPage.hidden = true;
@@ -7180,31 +7174,27 @@
       return def ? def.label : key;
     }
 
-    function showCodexEntityDetail(entity, entityTypeKey, options) {
+    function showCodexEntityDetail(entity, entityTypeKey) {
       console.log('[showCodexEntityDetail] called with', entityTypeKey, entity && entity.id);
       if (!entity) return;
-      var isWritingModal = !!(options && options.writingModal) ||
-        (typeof isWritingCodexEntityModalActive_ === "function" && isWritingCodexEntityModalActive_());
-      if (!isWritingModal) {
-        if (el.codexDashboard) el.codexDashboard.hidden = true;
-        if (el.codexEntityPage) el.codexEntityPage.hidden = true;
-        if (el.codexFeaturePage) el.codexFeaturePage.hidden = true;
-        // Hide old inspector form (entity detail is in center column now)
-        if (el.seriesKnowledgeFormsPanel) el.seriesKnowledgeFormsPanel.hidden = true;
-        // Show category overview cards
-        var _catOv = document.getElementById("codexCategoryOverview");
-        if (_catOv) _catOv.hidden = false;
-        if (_catOv) {
-          _catOv.querySelectorAll(".codex-category-card").forEach(function(c) {
-            c.classList.toggle("is-active", Number(c.getAttribute("data-entity-id")) === Number(entity.id));
-          });
-        }
-        // Highlight active card
-        if (_catOv) {
-          _catOv.querySelectorAll(".codex-category-card").forEach(function(c) {
-            c.classList.toggle("is-active", Number(c.getAttribute("data-entity-id")) === Number(entity.id));
-          });
-        }
+      if (el.codexDashboard) el.codexDashboard.hidden = true;
+      if (el.codexEntityPage) el.codexEntityPage.hidden = true;
+      if (el.codexFeaturePage) el.codexFeaturePage.hidden = true;
+      // Hide old inspector form (entity detail is in center column now)
+      if (el.seriesKnowledgeFormsPanel) el.seriesKnowledgeFormsPanel.hidden = true;
+      // Show category overview cards
+      var _catOv = document.getElementById("codexCategoryOverview");
+      if (_catOv) _catOv.hidden = false;
+      if (_catOv) {
+        _catOv.querySelectorAll(".codex-category-card").forEach(function(c) {
+          c.classList.toggle("is-active", Number(c.getAttribute("data-entity-id")) === Number(entity.id));
+        });
+      }
+      // Highlight active card
+      if (_catOv) {
+        _catOv.querySelectorAll(".codex-category-card").forEach(function(c) {
+          c.classList.toggle("is-active", Number(c.getAttribute("data-entity-id")) === Number(entity.id));
+        });
       }
       window._codexLastCategoryType = entityTypeKey;
       var isNew = !Number(entity.id);
@@ -7305,9 +7295,13 @@
       html += "</div>";
       html += "</div>"; // close header-top
       html += "<div class='codex-detail-field-group'>";
-      html += "<div class='codex-detail-field-wrap' style='grid-column:1/-1;'>";
+      html += "<div class='codex-detail-field-wrap codex-detail-name-wrap'>";
       html += "<label class='codex-detail-field-label'>Name</label>";
       html += "<textarea id='codexDetailName' class='codex-detail-text name-field' rows='1'>" + escapeHtml(name) + "</textarea>";
+      html += "</div>";
+      html += "<div class='codex-detail-field-wrap codex-detail-reference-wrap'>";
+      html += "<label class='codex-detail-field-label' for='codexDetailReferenceNames'>Reference</label>";
+      html += "<input id='codexDetailReferenceNames' class='codex-detail-reference-input' type='text' value='" + escapeHtml(String(customData.reference_names || "")) + "' placeholder='Comma-separated aliases' title='Names this entry may be referred to by across Codex, manuscripts, and notes' />";
       html += "</div>";
       // Sub-type / Category field
       var subTypeValue = String(customData.sub_type || customData.role_archetype || "").trim();
@@ -7521,15 +7515,17 @@
       html += "<div class='codex-sub-section' id='codexSectionAppearances' hidden>";
       html += "<div class='codex-sub-section-header'>";
       html += "<span class='codex-sub-section-title'>Appearances</span>";
-      html += "<div style='display:flex;gap:6px;'>";
-      html += "<button type='button' id='codexAppearanceBackfillBtn' class='codex-sub-section-add-btn' style='font-size:11px;padding:2px 8px;color:var(--muted);'>Backfill from Books</button>";
-      html += "<button type='button' id='codexAppearanceAddBtn' class='codex-sub-section-add-btn' style='font-size:11px;padding:2px 8px;'>+ Add</button>";
-      html += "</div>";
+      html += "<button type='button' id='codexAppearanceScanBtn' class='codex-sub-section-add-btn' style='font-size:11px;padding:2px 8px;'>Find references</button>";
       html += "</div>";
       html += "<div class='codex-sub-section-body'>";
-      html += "<div id='codexAppearanceList' class='codex-appearance-list'>";
-      html += "<div class='tiny' style='color:var(--muted);'>Loading appearances...</div>";
-      html += "</div>";
+      html += "<section class='writing-codex-reference-timeline' aria-label='Reference mentions across this book'>";
+      html += "<div class='writing-codex-reference-timeline-heading'><strong>Mentions through this book</strong>";
+      html += "<span id='codexAppearanceTimelineCount' class='writing-codex-reference-timeline-count'>Not scanned</span></div>";
+      html += "<div id='codexAppearanceTimelineGraph' class='writing-codex-reference-timeline-graph' role='img' aria-label='Reference mentions by chapter'></div>";
+      html += "<div class='writing-codex-reference-timeline-axis'><span id='codexAppearanceTimelineStart'>Start</span><span id='codexAppearanceTimelineEnd'>End</span></div>";
+      html += "</section>";
+      html += "<div id='codexAppearanceScanStatus' class='writing-codex-reference-scan-status' role='status'>Add reference names above, then find references.</div>";
+      html += "<div id='codexAppearanceReferenceResults' class='writing-codex-reference-results' aria-live='polite'></div>";
       html += "</div>";
       html += "</div>";
 
@@ -7627,7 +7623,7 @@
       // Show relationships panel in right column
       if (el.codexRelPanel) el.codexRelPanel.hidden = false;
 
-      if (!isWritingModal && el.codexTreeContainer) {
+      if (el.codexTreeContainer) {
         el.codexTreeContainer.querySelectorAll(".codex-entity-entry.is-active").forEach(function (c) { c.classList.remove("is-active"); });
         var treeEntry = el.codexTreeContainer.querySelector(".codex-entity-entry[data-entity-id='" + entity.id + "']");
         if (treeEntry) treeEntry.classList.add("is-active");
@@ -7843,6 +7839,27 @@
       if (!container) return;
       var tabs = container.querySelector(".codex-entity-sub-tabs");
       if (!tabs) return;
+      var referenceInput = container.querySelector("#codexDetailReferenceNames");
+      if (referenceInput && !referenceInput._codexAppearanceScanWired) {
+        referenceInput._codexAppearanceScanWired = true;
+        referenceInput.addEventListener("input", function () {
+          _codexAppearanceScanRequestSeq_++;
+          var results = document.getElementById("codexAppearanceReferenceResults");
+          var status = document.getElementById("codexAppearanceScanStatus");
+          var button = document.getElementById("codexAppearanceScanBtn");
+          var aliases = typeof splitCodexReferenceNames_ === "function"
+            ? splitCodexReferenceNames_(referenceInput.value)
+            : String(referenceInput.value || "").split(",").map(function (value) { return value.trim(); }).filter(Boolean);
+          if (results) results.innerHTML = "";
+          if (status) status.textContent = aliases.length
+            ? "Reference names changed. Find references to refresh results."
+            : "Add reference names above, then find references.";
+          if (button) { button.disabled = false; button.textContent = "Find references"; }
+          if (typeof renderCodexReferenceTimeline_ === "function") {
+            renderCodexReferenceTimeline_([], 0, false, codexAppearanceTimelineTargets_());
+          }
+        });
+      }
       tabs.addEventListener("click", function (e) {
         var remove = e.target.closest(".codex-sub-tab-remove");
         if (remove) {
@@ -7867,37 +7884,9 @@
             s.hidden = s.id !== "codexSection" + section.charAt(0).toUpperCase() + section.slice(1);
           }
         });
-        // Master Codex v2: Load appearances when Appearances tab is selected
+        // Scan alias matches when the Appearances tab is selected
         if (section === "appearances" && _codexActiveEntityId && skCurrentSeriesId) {
-          loadCodexAppearances(skCurrentSeriesId, _codexActiveEntityId);
-          // Wire backfill button
-          var backfillBtn = document.getElementById("codexAppearanceBackfillBtn");
-          if (backfillBtn && !backfillBtn._wired) {
-            backfillBtn._wired = true;
-            backfillBtn.addEventListener("click", function () {
-              if (!skCurrentSeriesId) return;
-              backfillBtn.disabled = true;
-              backfillBtn.textContent = "Backfilling...";
-              if (typeof codexV2BackfillAppearances === "function") {
-                codexV2BackfillAppearances(skCurrentSeriesId).then(function (result) {
-                  backfillBtn.textContent = "Done (" + result.success + " added)";
-                  setTimeout(function () {
-                    backfillBtn.textContent = "Backfill from Books";
-                    backfillBtn.disabled = false;
-                  }, 2000);
-                  // Reload appearances
-                  loadCodexAppearances(skCurrentSeriesId, _codexActiveEntityId);
-                }).catch(function (err) {
-                  console.error("[codexV2] Backfill error:", err);
-                  backfillBtn.textContent = "Error";
-                  setTimeout(function () {
-                    backfillBtn.textContent = "Backfill from Books";
-                    backfillBtn.disabled = false;
-                  }, 2000);
-                });
-              }
-            });
-          }
+          scanCodexAppearanceReferences_(skCurrentSeriesId, _codexActiveEntityId);
         }
         // Master Codex v2: Load state/events when State tab is selected
         if (section === "state" && _codexActiveEntityId && skCurrentSeriesId) {
@@ -8312,6 +8301,10 @@
           var mergedCustom = {};
           for (var ck in existingCustom) { if (existingCustom.hasOwnProperty(ck)) mergedCustom[ck] = existingCustom[ck]; }
           mergedCustom.sections = sections;
+          var referenceInput = document.getElementById("codexDetailReferenceNames");
+          mergedCustom.reference_names = typeof normalizeCodexReferenceNames_ === "function"
+            ? normalizeCodexReferenceNames_(referenceInput && referenceInput.value)
+            : String(referenceInput && referenceInput.value || "").trim();
           if (backstoryNotes) mergedCustom.backstory = backstoryNotes;
           else delete mergedCustom.backstory;
           var roleSelect = document.getElementById("codexDetailRole");
@@ -8418,15 +8411,7 @@
               isNew = false;
               setTimeout(function () { saveBtn.textContent = "Save"; }, 1500);
               saveBtn.setAttribute("data-saving", "0");
-              refreshCurrentCodexView();
-              if (typeof renderCodexCategoryOverview === "function" && entityTypeKey) { renderCodexCategoryOverview(entityTypeKey, skCurrentSeriesId, savedId || currentEntityId); }
-              if (isWritingCodexEntityModalActive_() && typeof markWritingCodexEntityModalSaved_ === "function") {
-                markWritingCodexEntityModalSaved_(savedId || currentEntityId);
-                var savedEntity = (codexCache.entitiesBySeries[seriesId] || []).find(function (item) {
-                  return Number(item.id || 0) === Number(savedId || currentEntityId);
-                });
-                if (savedEntity) setWritingCodexEntityModalTitle_(savedEntity, entityTypeKey);
-              }
+              refreshSavedCodexEntityView_(entityTypeKey, savedId || currentEntityId);
             })
             .catch(function (error) {
               var errorMsg = error && error.message ? error.message : String(error);
@@ -8495,12 +8480,6 @@
             })
             .then(function () {
               setStatus("Deleted.", "ok");
-              if (isWritingCodexEntityModalActive_()) {
-                renderCodexTree(seriesId);
-                if (typeof markWritingCodexEntityModalDeleted_ === "function") markWritingCodexEntityModalDeleted_(entity.id);
-                closeWritingCodexEntityModal_();
-                return;
-              }
               _codexActiveEntityId = 0;
               if (typeof closeSkCodexInspector === "function") closeSkCodexInspector();
               if (el.codexEntityPage) el.codexEntityPage.hidden = true;
@@ -8733,6 +8712,13 @@
           return;
         }
       }
+    }
+
+    function refreshSavedCodexEntityView_(entityTypeKey, entityId) {
+      if (typeof renderCodexCategoryOverview === "function" && entityTypeKey) {
+        renderCodexCategoryOverview(entityTypeKey, skCurrentSeriesId, entityId);
+      }
+      refreshCurrentCodexView();
     }
 
     function refreshCurrentCodexView() {
@@ -9554,180 +9540,83 @@
     // MASTER CODEX v2 ” Phase 2: Read-only v2 views
     // ============================================================
 
-    function loadCodexAppearances(seriesId, entityId) {
-      var list = document.getElementById("codexAppearanceList");
-      if (!list) return;
-      list.innerHTML = "<div class='tiny' style='color:var(--muted);'>Loading appearances...</div>";
-      supabaseRunner
-        .withSuccessHandler(function (json) {
-          try {
-            var result = JSON.parse(json);
-            if (!result.ok || !result.appearances.length) {
-              list.innerHTML = "<div class='tiny' style='color:var(--muted);'>No appearances recorded.</div>";
-            } else {
-              // Build book lookup map from appState.projects
-              var bookMap = {};
-              if (typeof appState !== "undefined" && Array.isArray(appState.projects)) {
-                appState.projects.forEach(function (p) {
-                  var pid = Number(p.project_id || p.id || 0);
-                  if (pid) bookMap[pid] = p;
-                });
-              }
-              var html = "";
-              result.appearances.forEach(function (app) {
-                html += "<div class='codex-appearance-item' style='padding:6px 8px;border-bottom:1px solid var(--border);font-size:12px;display:flex;align-items:center;gap:8px;'>";
-                html += "<div style='flex:1;'>";
-                html += "<span style='font-weight:600;'>" + escapeHtml(app.appearance_type || "appears") + "</span>";
-                if (app.book_id) {
-                  var book = bookMap[Number(app.book_id)];
-                  if (book) {
-                    var seriesName = book.series ? String(book.series).trim() : "";
-                    var bookTitle = book.title ? String(book.title).trim() : "Untitled";
-                    html += " <span style='color:var(--muted);'>in " + escapeHtml(bookTitle);
-                    if (seriesName) html += " <span style='font-size:10px;'>(" + escapeHtml(seriesName) + ")</span>";
-                    html += "</span>";
-                  } else {
-                    html += " <span style='color:var(--muted);'>in book #" + app.book_id + "</span>";
-                  }
-                }
-                if (app.chapter_id) {
-                  var chapters = (typeof skCache !== "undefined" && skCache.chapters && skCache.chapters[Number(app.book_id)]) ? skCache.chapters[Number(app.book_id)] : [];
-                  var chapterLabel = typeof codexV2GetChapterLabel === "function" ? codexV2GetChapterLabel(chapters, Number(app.chapter_id)) : "Ch." + app.chapter_id;
-                  html += " <span style='color:var(--muted);font-size:10px;'>” " + escapeHtml(chapterLabel) + "</span>";
-                }
-                if (app.notes) html += " <span style='color:var(--muted);'>” " + escapeHtml(app.notes) + "</span>";
-                html += "</div>";
-                html += "<button type='button' class='codex-appearance-edit' data-appearance-id='" + app.id + "' style='font-size:10px;padding:2px 6px;background:transparent;border:1px solid #3a3a42;border-radius:4px;color:#a5a5ad;cursor:pointer;' title='Edit'>&#9998;</button>";
-                html += "<button type='button' class='codex-appearance-delete' data-appearance-id='" + app.id + "' style='font-size:10px;padding:2px 6px;background:transparent;border:none;color:#ef4444;cursor:pointer;' title='Delete'>&times;</button>";
-                html += "</div>";
-              });
-              list.innerHTML = html;
-              // Wire edit/delete buttons
-              list.querySelectorAll(".codex-appearance-edit").forEach(function (btn) {
-                btn.addEventListener("click", function () {
-                  var appId = Number(btn.getAttribute("data-appearance-id"));
-                  var app = result.appearances.find(function (a) { return Number(a.id) === appId; });
-                  if (app) showAppearanceEditForm(seriesId, entityId, app);
-                });
-              });
-              list.querySelectorAll(".codex-appearance-delete").forEach(function (btn) {
-                btn.addEventListener("click", function () {
-                  var appId = Number(btn.getAttribute("data-appearance-id"));
-                  if (confirm("Delete this appearance?")) {
-                    supabaseRunner
-                      .withSuccessHandler(function () { loadCodexAppearances(seriesId, entityId); })
-                      .withFailureHandler(function (err) { console.error("[codexV2] Delete appearance failed:", err); })
-                      .deleteCodexEntityAppearance(appId);
-                  }
-                });
-              });
-            }
-            // Wire Add button
-            var addBtn = document.getElementById("codexAppearanceAddBtn");
-            if (addBtn && !addBtn._wired) {
-              addBtn._wired = true;
-              addBtn.addEventListener("click", function () {
-                showAppearanceEditForm(seriesId, entityId, null);
-              });
-            }
-          } catch (e) {
-            list.innerHTML = "<div class='tiny' style='color:var(--muted);'>Error loading appearances.</div>";
-          }
-        })
-        .withFailureHandler(function () {
-          list.innerHTML = "<div class='tiny' style='color:var(--muted);'>Error loading appearances.</div>";
-        })
-        .listCodexEntityAppearances(seriesId, entityId);
+    var _codexAppearanceScanRequestSeq_ = 0;
+
+    function codexAppearanceTimelineTargets_() {
+      return {
+        graph: document.getElementById("codexAppearanceTimelineGraph"),
+        count: document.getElementById("codexAppearanceTimelineCount"),
+        start: document.getElementById("codexAppearanceTimelineStart"),
+        end: document.getElementById("codexAppearanceTimelineEnd")
+      };
     }
 
-    function showAppearanceEditForm(seriesId, entityId, existingAppearance) {
-      var list = document.getElementById("codexAppearanceList");
-      if (!list) return;
-      var existing = document.getElementById("codexAppearanceEditForm");
-      if (existing) existing.remove();
-      var isEdit = !!existingAppearance;
-      var APPEARANCE_TYPES = ["appears", "mentioned", "pov", "introduced", "flashback", "dies", "returns", "other"];
-      var html = "<div id='codexAppearanceEditForm' style='margin:8px 0;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);'>";
-      html += "<div style='font-size:11px;font-weight:700;margin-bottom:8px;'>" + (isEdit ? "Edit Appearance" : "Add Appearance") + "</div>";
-      html += "<div style='display:grid;grid-template-columns:1fr 1fr;gap:8px;'>";
-      // Appearance type
-      html += "<div><label style='font-size:10px;color:var(--muted);display:block;'>Type</label>";
-      html += "<select id='appearanceEditType' style='width:100%;font-size:12px;padding:4px 6px;background:#1a1a20;border:1px solid #3a3a42;border-radius:4px;color:#f2f2f4;'>";
-      APPEARANCE_TYPES.forEach(function (opt) {
-        var sel = isEdit && existingAppearance.appearance_type === opt ? " selected" : "";
-        html += "<option value='" + opt + "'" + sel + ">" + opt + "</option>";
+    function scanCodexAppearanceReferences_(seriesId, entityId) {
+      seriesId = Number(seriesId || 0);
+      entityId = Number(entityId || 0);
+      if (!seriesId || !entityId) return Promise.resolve([]);
+
+      var requestId = ++_codexAppearanceScanRequestSeq_;
+      var targets = codexAppearanceTimelineTargets_();
+      var button = document.getElementById("codexAppearanceScanBtn");
+      var status = document.getElementById("codexAppearanceScanStatus");
+      var resultsHost = document.getElementById("codexAppearanceReferenceResults");
+      if (!targets.graph || !resultsHost) return Promise.resolve([]);
+
+      function isCurrentRequest_() {
+        return requestId === _codexAppearanceScanRequestSeq_ &&
+          Number(_codexActiveEntityId || 0) === entityId && Number(skCurrentSeriesId || 0) === seriesId;
+      }
+
+      if (button && !button._codexAppearanceScanWired) {
+        button._codexAppearanceScanWired = true;
+        button.addEventListener("click", function () { scanCodexAppearanceReferences_(seriesId, entityId); });
+      }
+      if (button) { button.disabled = false; button.textContent = "Find references"; }
+      resultsHost.innerHTML = "";
+      if (typeof renderCodexReferenceTimeline_ === "function") renderCodexReferenceTimeline_([], 0, false, targets);
+
+      var entity = (codexCache.entitiesBySeries[seriesId] || []).find(function (item) {
+        return Number(item.id || 0) === entityId;
       });
-      html += "</select></div>";
-      // Book
-      html += "<div><label style='font-size:10px;color:var(--muted);display:block;'>Book</label>";
-      html += "<select id='appearanceEditBook' style='width:100%;font-size:12px;padding:4px 6px;background:#1a1a20;border:1px solid #3a3a42;border-radius:4px;color:#f2f2f4;'>";
-      html += "<option value=''>” Select book ”</option>";
-      var projects = (typeof appState !== "undefined" && Array.isArray(appState.projects)) ? appState.projects.filter(function (p) { return Number(p.series_id) === seriesId; }) : [];
-      projects.forEach(function (p) {
-        var pid = Number(p.project_id || p.id || 0);
-        var sel = isEdit && existingAppearance.book_id && pid === Number(existingAppearance.book_id) ? " selected" : "";
-        html += "<option value='" + pid + "'" + sel + ">" + escapeHtml(p.title || "Book #" + pid) + "</option>";
-      });
-      html += "</select></div>";
-      // Chapter
-      html += "<div><label style='font-size:10px;color:var(--muted);display:block;'>Chapter</label>";
-      html += "<select id='appearanceEditChapter' style='width:100%;font-size:12px;padding:4px 6px;background:#1a1a20;border:1px solid #3a3a42;border-radius:4px;color:#f2f2f4;'>";
-      html += "<option value=''>” Select book first ”</option>";
-      html += "</select></div>";
-      // Notes
-      html += "<div><label style='font-size:10px;color:var(--muted);display:block;'>Notes</label>";
-      html += "<input id='appearanceEditNotes' type='text' value='" + escapeHtml(isEdit ? existingAppearance.notes || "" : "") + "' placeholder='Optional notes' style='width:100%;font-size:12px;padding:4px 6px;background:#1a1a20;border:1px solid #3a3a42;border-radius:4px;color:#f2f2f4;' /></div>";
-      html += "</div>";
-      // Buttons
-      html += "<div style='display:flex;gap:8px;margin-top:10px;'>";
-      html += "<button id='appearanceEditSaveBtn' type='button' class='primary' style='font-size:11px;padding:4px 12px;'>Save</button>";
-      html += "<button id='appearanceEditCancelBtn' type='button' style='font-size:11px;padding:4px 12px;'>Cancel</button>";
-      html += "</div></div>";
-      list.insertAdjacentHTML("afterbegin", html);
-      // Load chapters when book is selected
-      var bookSel = document.getElementById("appearanceEditBook");
-      var chapterSel = document.getElementById("appearanceEditChapter");
-      bookSel.addEventListener("change", function () {
-        var bookId = Number(bookSel.value || 0);
-        if (!bookId) { chapterSel.innerHTML = "<option value=''>” Select book first ”</option>"; return; }
-        chapterSel.innerHTML = "<option value=''>Loading...</option>";
-        codexV2LoadChapters(bookId).then(function (chapters) {
-          chapterSel.innerHTML = codexV2BuildChapterDropdown("appearanceEditChapter", chapters, isEdit ? existingAppearance.chapter_id : 0).replace(/<select[^>]*>/, "").replace(/<\/select>/, "");
-        });
-      });
-      if (isEdit && existingAppearance.book_id) bookSel.dispatchEvent(new Event("change"));
-      // Wire buttons
-      document.getElementById("appearanceEditCancelBtn").addEventListener("click", function () {
-        document.getElementById("codexAppearanceEditForm").remove();
-      });
-      document.getElementById("appearanceEditSaveBtn").addEventListener("click", function () {
-        var appearanceType = document.getElementById("appearanceEditType").value;
-        var bookId = Number(document.getElementById("appearanceEditBook").value || 0);
-        var chapterId = Number(document.getElementById("appearanceEditChapter").value || 0);
-        var notes = document.getElementById("appearanceEditNotes").value.trim();
-        if (!bookId) { alert("Book is required."); return; }
-        var payload = {
-          entity_id: entityId,
-          series_id: seriesId,
-          book_id: bookId,
-          chapter_id: chapterId || null,
-          appearance_type: appearanceType,
-          notes: notes || null,
-          source: "manual"
-        };
-        if (isEdit) payload.id = existingAppearance.id;
-        var saveBtn = document.getElementById("appearanceEditSaveBtn");
-        saveBtn.disabled = true; saveBtn.textContent = "Saving...";
-        supabaseRunner
-          .withSuccessHandler(function () {
-            document.getElementById("codexAppearanceEditForm").remove();
-            loadCodexAppearances(seriesId, entityId);
-          })
-          .withFailureHandler(function (err) {
-            console.error("[codexV2] Save appearance failed:", err);
-            saveBtn.disabled = false; saveBtn.textContent = "Save";
-          })
-          .saveCodexEntityAppearance(seriesId, JSON.stringify(payload));
+      var referenceInput = document.getElementById("codexDetailReferenceNames");
+      var custom = entity && entity.custom_data && typeof entity.custom_data === "object" ? entity.custom_data : {};
+      var aliasValue = referenceInput ? referenceInput.value : String(custom.reference_names || "");
+      var aliases = typeof splitCodexReferenceNames_ === "function"
+        ? splitCodexReferenceNames_(aliasValue)
+        : String(aliasValue || "").split(",").map(function (value) { return value.trim(); }).filter(Boolean);
+      if (!aliases.length) {
+        if (status) status.textContent = "Add reference names in the Reference field above, then find references.";
+        var empty = document.createElement("div");
+        empty.className = "writing-codex-reference-empty";
+        empty.textContent = "Add reference aliases in the Reference field above to chart appearances.";
+        resultsHost.appendChild(empty);
+        return Promise.resolve([]);
+      }
+
+      if (button) { button.disabled = true; button.textContent = "Scanning..."; }
+      if (status) status.textContent = "Scanning Codex, manuscripts, notes, and fixes...";
+      var selectedProject = getSelectedProject();
+      var currentProjectId = Number(selectedProject && (selectedProject.project_id || selectedProject.id) || 0);
+      if (selectedProject && Number(selectedProject.series_id || seriesId) !== seriesId) currentProjectId = 0;
+
+      return collectCodexReferenceSources_(seriesId).then(function (sources) {
+        if (!isCurrentRequest_()) return [];
+        var scan = findCodexReferenceScanResults_(sources, aliases, currentProjectId);
+        renderCodexReferenceMatches_(scan.matches, resultsHost);
+        renderCodexReferenceTimeline_(scan.timelinePoints, scan.timelineTotal, true, targets);
+        if (status) {
+          status.textContent = scan.total
+            ? "Found " + scan.total + " occurrence" + (scan.total === 1 ? "" : "s") + " in " + scan.matches.length + (scan.matches.length === 1 ? " place" : " places") + "; " + scan.timelineTotal + " in this book."
+            : "No matching references found.";
+        }
+        return scan.matches;
+      }).catch(function (error) {
+        if (isCurrentRequest_() && status) status.textContent = "Reference scan failed: " + String(error && error.message || error);
+        return [];
+      }).then(function (matches) {
+        if (isCurrentRequest_() && button) { button.disabled = false; button.textContent = "Find references"; }
+        return matches;
       });
     }
 

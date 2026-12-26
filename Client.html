@@ -2080,6 +2080,12 @@
         appState.imagePicker.targetMode = "project";
         return;
       }
+      if (appState.imagePicker.targetMode === "writingCodexEntityModal") {
+        if (typeof setWritingCodexEntityModalAvatar_ === "function") setWritingCodexEntityModalAvatar_(imageUrl);
+        closeImagePickerModal();
+        appState.imagePicker.targetMode = "project";
+        return;
+      }
       if (appState.imagePicker.targetMode === "codexDetail") {
         var detailEntity = appState.imagePicker._codexDetailEntity;
         if (detailEntity) detailEntity.image_url = imageUrl;
@@ -3111,6 +3117,7 @@
       if (!project) return;
       const isSameProject = appState.selectedRowNumber === nextRow;
       const prevSelectedProject = getSelectedProject();
+      if (!isSameProject && el.chatModal && el.chatModal.classList.contains("is-open")) closeWritingChatModal_();
       if (!isSameProject && prevSelectedProject && Number(prevSelectedProject.project_id || 0)) {
         flushCurrentWorkspaceEdits(prevSelectedProject);
         if (writingAutosaveEnabled_("workspace")) {
@@ -3278,6 +3285,10 @@
         getPlanOutline();
         appState.writingWorkspace.outlineSnapshot = JSON.stringify(appState.writingWorkspace.outline || {});
         snapshotOutlineChapterStates();
+        if (typeof storyHasPendingOutlineSceSync_ === "function" && storyHasPendingOutlineSceSync_(projectId) &&
+            typeof storyScheduleOutlineSceSync_ === "function") {
+          storyScheduleOutlineSceSync_(projectId);
+        }
         refreshWorkspaceTabDisabledState();
         // Story Matrix Phase 3: once the outline is known, link any unlinked
         // SCE chapter placements to their plan chapters.
@@ -3320,11 +3331,25 @@
 
     function setWritingWorkspaceSidebarTab(tabKey) {
       var nextTab = String(tabKey || "chapters").trim() || "chapters";
+      if (["chapters", "codex", "chats", "snippets"].indexOf(nextTab) === -1) nextTab = "chapters";
       appState.writingWorkspace.sidebarTab = nextTab;
-      if (el.writingSidebarTabChapters) el.writingSidebarTabChapters.classList.toggle("is-active", nextTab === "chapters");
-      if (el.writingSidebarTabCodex) el.writingSidebarTabCodex.classList.toggle("is-active", nextTab === "codex");
+      var tabs = {
+        chapters: el.writingSidebarTabChapters,
+        codex: el.writingSidebarTabCodex,
+        chats: el.writingSidebarTabChats,
+        snippets: el.writingSidebarTabSnippets
+      };
+      Object.keys(tabs).forEach(function (key) {
+        if (tabs[key]) tabs[key].classList.toggle("is-active", nextTab === key);
+      });
       if (el.writingChaptersView) el.writingChaptersView.hidden = nextTab !== "chapters";
       if (el.writingCodexView) el.writingCodexView.hidden = nextTab !== "codex";
+      if (el.writingChatsView) el.writingChatsView.hidden = nextTab !== "chats";
+      if (el.writingSnippetsView) el.writingSnippetsView.hidden = nextTab !== "snippets";
+      if (nextTab !== "chats" && el.chatModal && el.chatModal.classList.contains("is-open")) closeWritingChatModal_();
+      if (nextTab !== "snippets" && el.snippetModal && el.snippetModal.classList.contains("is-open")) closeSnippetDetail();
+      if (nextTab === "chats") renderChatList();
+      if (nextTab === "snippets") loadSnippets();
     }
 
     function getWritingCodexEntries(project) {
@@ -7255,6 +7280,7 @@
       }
       var safeTab = String(tabName || "writing").trim().toLowerCase();
       if (["writing", "lifecycle", "plan", "sce", "workspace", "publishing", "marketing", "codex", "atlas", "chat"].indexOf(safeTab) === -1) safeTab = "writing";
+      if (safeTab !== "workspace" && el.chatModal && el.chatModal.classList.contains("is-open")) closeWritingChatModal_();
       refreshWorkspaceTabDisabledState();
       if (safeTab === "workspace" && el.mainTabWorkspace && el.mainTabWorkspace.classList.contains("is-disabled")) {
         safeTab = "plan";
@@ -8898,6 +8924,7 @@ var notes = result.notes || [];
     function switchHubTab(tabName) {
       var safeTab = String(tabName || "studio").trim().toLowerCase();
       if (["home", "studio", "inbox", "publishing", "marketing", "resources"].indexOf(safeTab) === -1) safeTab = "studio";
+      if (safeTab !== "studio" && el.chatModal && el.chatModal.classList.contains("is-open")) closeWritingChatModal_();
       // Mirror the active hub on <body> so the CSS hub guards (Styles.html)
       // can hard-hide studio-only panels over HOME / INBOX even if a stray
       // switchMainTab() un-hides them. Must run BEFORE the early return.
@@ -9275,9 +9302,12 @@ var notes = result.notes || [];
     }
 
     function renderChatList() {
-      if (!el.chatList) return;
+      var lists = [el.chatList, el.writingChatList].filter(Boolean);
+      if (!lists.length) return;
       if (!appState.chats.length) {
-        el.chatList.innerHTML = "<div class='chat-sidebar-empty'>No chats yet.<br>Start typing to create one.</div>";
+        lists.forEach(function (list) {
+          list.innerHTML = "<div class='chat-sidebar-empty'>No chats yet.<br>Click + New to start a chat.</div>";
+        });
         return;
       }
       var html = "";
@@ -9307,10 +9337,11 @@ var notes = result.notes || [];
         html += "</div>";
         html += "</div>";
       });
-      el.chatList.innerHTML = html;
+      lists.forEach(function (list) { list.innerHTML = html; });
     }
 
     var _snippets = [];
+    var _writingSnippetModalAnchorList_ = null;
     var _snippetStorageKey = function () { var p = getSelectedProject(); return p ? "snippets_" + p.project_id : null; };
 
     function _saveSnippetsToStorage() {
@@ -9385,9 +9416,10 @@ var notes = result.notes || [];
     }
 
     function renderSnippetList() {
-      if (!el.snippetList) return;
+      var lists = [el.snippetList, el.writingSnippetList].filter(Boolean);
+      if (!lists.length) return;
       if (!_snippets.length) {
-        el.snippetList.innerHTML = "<div class='chat-sidebar-empty'>No snippets yet.<br>Click + New to create one.</div>";
+        lists.forEach(function (list) { list.innerHTML = "<div class='chat-sidebar-empty'>No snippets yet.<br>Click + New to create one.</div>"; });
         return;
       }
       var html = "";
@@ -9414,17 +9446,18 @@ var notes = result.notes || [];
         html += "</div>";
         html += "</div>";
       });
-      el.snippetList.innerHTML = html;
+      lists.forEach(function (list) { list.innerHTML = html; });
     }
 
-    function openSnippetDetail(snippetKey) {
+    function openSnippetDetail(snippetKey, anchorList) {
       var snippet = _snippets.find(function (s) { return s.section_key === snippetKey; });
       if (!snippet) return;
       appState._activeSnippetKey = snippetKey;
+      _writingSnippetModalAnchorList_ = anchorList || el.snippetList;
       appState._snippetModalOpenedAt = Date.now();
       appState._snippetEditing = false;
       renderSnippetList();
-      positionSnippetModal();
+      positionSnippetModal(_writingSnippetModalAnchorList_);
       renderSnippetModalContent(snippet);
       el.snippetModal.classList.add("is-open");
       el.snippetModal.setAttribute("aria-hidden", "false");
@@ -9482,14 +9515,15 @@ var notes = result.notes || [];
       if (statusEl) { statusEl.textContent = "Saved"; setTimeout(function () { if (statusEl) statusEl.textContent = ""; }, 2000); }
     }
 
-    function positionSnippetModal() {
+    function positionSnippetModal(anchorList) {
       if (!el.snippetModal) return;
       var sidebar = document.querySelector(".sidebar");
       if (!sidebar) return;
       var sidebarRect = sidebar.getBoundingClientRect();
       var modalWidth = Math.min(500, Math.max(360, window.innerWidth - sidebarRect.right - 28));
       var left = Math.min(window.innerWidth - modalWidth - 24, sidebarRect.right + 12);
-      var listRect = el.snippetList ? el.snippetList.getBoundingClientRect() : sidebarRect;
+      var list = anchorList || _writingSnippetModalAnchorList_ || el.snippetList;
+      var listRect = list ? list.getBoundingClientRect() : sidebarRect;
       var top = Math.max(24, listRect.top);
       var layoutEl = document.querySelector(".layout");
       var bottom = layoutEl ? layoutEl.getBoundingClientRect().bottom - 16 : window.innerHeight - 16;
@@ -9505,6 +9539,7 @@ var notes = result.notes || [];
         el.snippetModal.setAttribute("aria-hidden", "true");
       }
       appState._activeSnippetKey = null;
+      _writingSnippetModalAnchorList_ = null;
       renderSnippetList();
     }
 
@@ -9543,7 +9578,7 @@ var notes = result.notes || [];
       closeSnippetDetail();
     }
 
-    function createNewSnippet() {
+    function createNewSnippet(anchorList) {
       var project = getSelectedProject();
       if (!project) return;
       var key = "snippet_" + Date.now();
@@ -9552,13 +9587,75 @@ var notes = result.notes || [];
       _saveSnippetsToStorage();
       _syncSnippetToSupabase(snippet);
       appState._activeSnippetKey = key;
-      openSnippetDetail(key);
+      openSnippetDetail(key, anchorList || el.snippetList);
     }
 
     function selectChat(chatId) {
       appState.activeChatId = chatId;
       renderChatList();
       renderChatMessages();
+      updateWritingChatModalTitle_();
+    }
+
+    var _writingChatModalHomeParent_ = null;
+    var _writingChatModalHomeNextSibling_ = null;
+
+    function updateWritingChatModalTitle_() {
+      if (!el.chatModalTitle) return;
+      var chat = getActiveChat();
+      el.chatModalTitle.textContent = String(chat && chat.name || "Chat");
+    }
+
+    function positionWritingChatModal_(anchorList) {
+      if (!el.chatModal) return;
+      var sidebar = document.querySelector(".sidebar");
+      if (!sidebar) return;
+      var sidebarRect = sidebar.getBoundingClientRect();
+      var availableWidth = window.innerWidth - sidebarRect.right - 28;
+      var modalWidth = Math.min(720, Math.max(420, availableWidth));
+      var left = Math.min(window.innerWidth - modalWidth - 24, sidebarRect.right + 12);
+      var anchor = anchorList || el.writingChatList || el.chatList;
+      var anchorRect = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : sidebarRect;
+      var layout = document.querySelector(".layout");
+      var bottom = layout ? layout.getBoundingClientRect().bottom - 16 : window.innerHeight - 16;
+      var top = Math.max(24, anchorRect.top || sidebarRect.top);
+      el.chatModal.style.width = modalWidth + "px";
+      el.chatModal.style.height = Math.max(360, bottom - top) + "px";
+      el.chatModal.style.left = Math.max(24, left) + "px";
+      el.chatModal.style.top = top + "px";
+    }
+
+    function openWritingChatModal_(chatId, anchorList) {
+      if (chatId && appState.activeChatId !== chatId) selectChat(chatId);
+      var chat = getActiveChat();
+      if (!chat || !el.chatModal || !el.chatModalContentSlot || !el.chatContainer) return false;
+      if (el.chatContainer.parentNode !== el.chatModalContentSlot) {
+        _writingChatModalHomeParent_ = el.chatContainer.parentNode || el.mainTabContentChat;
+        _writingChatModalHomeNextSibling_ = el.chatContainer.nextSibling;
+        el.chatModalContentSlot.appendChild(el.chatContainer);
+      }
+      appState._chatModalOpenedAt = Date.now();
+      updateWritingChatModalTitle_();
+      positionWritingChatModal_(anchorList);
+      el.chatModal.classList.add("is-open");
+      el.chatModal.setAttribute("aria-hidden", "false");
+      renderChatMessages();
+      updateChatContextSize();
+      return true;
+    }
+
+    function closeWritingChatModal_() {
+      if (!el.chatModal) return;
+      el.chatModal.classList.remove("is-open");
+      el.chatModal.setAttribute("aria-hidden", "true");
+      if (el.chatContainer && _writingChatModalHomeParent_ && el.chatContainer.parentNode !== _writingChatModalHomeParent_) {
+        var next = _writingChatModalHomeNextSibling_ && _writingChatModalHomeNextSibling_.parentNode === _writingChatModalHomeParent_
+          ? _writingChatModalHomeNextSibling_
+          : null;
+        _writingChatModalHomeParent_.insertBefore(el.chatContainer, next);
+      }
+      _writingChatModalHomeParent_ = null;
+      _writingChatModalHomeNextSibling_ = null;
     }
 
     function renderChatMessages() {
@@ -9596,8 +9693,10 @@ var notes = result.notes || [];
       renderChatList();
       if (!appState.activeChatId) {
         if (el.chatMessagesInner) el.chatMessagesInner.innerHTML = "";
+        if (el.chatModal && el.chatModal.classList.contains("is-open")) closeWritingChatModal_();
       } else {
         renderChatMessages();
+        updateWritingChatModalTitle_();
       }
     }
 
@@ -9822,6 +9921,7 @@ var notes = result.notes || [];
       if (chat.name === "New Chat" || !chat.name) {
         chat.name = text.slice(0, 60) + (text.length > 60 ? "..." : "");
       }
+      updateWritingChatModalTitle_();
       saveChats();
       renderChatList();
       renderChatMessage({ role: "user", content: text });
@@ -14016,9 +14116,10 @@ var notes = result.notes || [];
       var p = getSelectedProject() || {};
       var scope = Number(p.series_id || 0) ? { seriesId: Number(p.series_id) } : { projectId: Number(p.rowNumber || 0) };
       var scopeKey = (scope.seriesId ? "s" + scope.seriesId : "p" + scope.projectId);
-      if (!_sceState.plotCtx || _sceState.plotCtx.scopeKey !== scopeKey) {
+      var isNewPlotContext = !_sceState.plotCtx || _sceState.plotCtx.scopeKey !== scopeKey;
+      if (isNewPlotContext) {
         _sceState.plotCtx = { scope: scope, scopeKey: scopeKey, data: null, timer: null, statusEl: statusEl };
-        _sceState.plotView = String(p.rowNumber || "");
+        _sceState.plotView = _sceState.scope === "series" ? "" : String(p.rowNumber || "");
       }
       var books = [{
         key: Number(p.rowNumber || 0),
@@ -14032,8 +14133,13 @@ var notes = result.notes || [];
           };
         });
       }
-      if (_sceState.plotView == null || _sceState.plotView === "") _sceState.plotView = String(p.rowNumber || "");
-      if (!books.some(function (b) { return String(b.key) === String(_sceState.plotView); })) _sceState.plotView = String(p.rowNumber || "");
+      if (typeof _sceState.plotView === "undefined") {
+        _sceState.plotView = _sceState.scope === "series" ? "" : String(p.rowNumber || "");
+      }
+      if (_sceState.plotView != null && _sceState.plotView !== "" &&
+          !books.some(function (b) { return String(b.key) === String(_sceState.plotView); })) {
+        _sceState.plotView = _sceState.scope === "series" ? "" : String(p.rowNumber || "");
+      }
       var ctx = _sceState.plotCtx;
       ctx.statusEl = statusEl;
       var render = function () {

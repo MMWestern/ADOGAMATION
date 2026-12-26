@@ -1240,16 +1240,7 @@
     // MASTER CODEX v2 — Phase 2 CRUD
     // ============================================================
 
-    // --- Entity Appearances ---
-
-    _sbDefine('listCodexEntityAppearances', function (seriesId, entityId) {
-      var safeSeriesId = Number(seriesId || 0);
-      if (!safeSeriesId) throw new Error('Series id is required.');
-      var q = sbClient.from('codex_entity_appearances').select('*').eq('series_id', safeSeriesId).order('book_id').order('chapter_id');
-      if (entityId) q = q.eq('entity_id', Number(entityId));
-      return q.limit(500)
-        .then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true, appearances: res.data || [] }); });
-    });
+    // --- Automatic entity-book link dual-write; the appearances graph reads manuscript text instead ---
 
     _sbDefine('saveCodexEntityAppearance', function (seriesId, appearanceJson) {
       var safeSeriesId = Number(seriesId || 0);
@@ -1272,13 +1263,6 @@
         ? sbClient.from('codex_entity_appearances').update(payload).eq('id', appearanceId).select().single()
         : sbClient.from('codex_entity_appearances').insert([payload]).select().single();
       return op.then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true, appearance: res.data }); });
-    });
-
-    _sbDefine('deleteCodexEntityAppearance', function (appearanceId) {
-      var safeId = Number(appearanceId || 0);
-      if (!safeId) throw new Error('Appearance id is required.');
-      return sbClient.from('codex_entity_appearances').delete().eq('id', safeId)
-        .then(function (res) { if (res.error) throw res.error; return JSON.stringify({ ok: true }); });
     });
 
     // --- Entity State ---

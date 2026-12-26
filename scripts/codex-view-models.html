@@ -217,9 +217,23 @@
       return { entity: ent, typeKey: typeKey, seriesId: sid };
     }
 
+    function splitCodexReferenceNames_(value) {
+      var seen = {};
+      return String(value || "").split(",").map(function (item) { return String(item || "").trim(); }).filter(function (item) {
+        var key = item.toLocaleLowerCase();
+        if (!item || seen[key]) return false;
+        seen[key] = true;
+        return true;
+      });
+    }
+
+    function normalizeCodexReferenceNames_(value) {
+      return splitCodexReferenceNames_(value).join(", ");
+    }
+
     // Phase F4: entity chips continue to open the canonical detail page.
-    // Writing's sidebar uses the modal presentation below, but resolves the
-    // same entity and shares showCodexEntityDetail/saveCodexEntity.
+    // Writing's sidebar uses its compact modal presentation, but resolves the
+    // same canonical entity and saves through saveCodexEntity.
     function codexOpenEntityRef_(type, id, seriesId) {
       var resolved = codexResolveEntityRef_(type, id, seriesId);
       if (!resolved || typeof showCodexEntityDetail !== "function") return false;
@@ -238,15 +252,14 @@
       return true;
     }
 
-    // Writing Codex rows stay in the Writing workspace and present the same
-    // Codex detail editor in a modal. The modal host clones the canonical page
-    // nodes so edits/save behavior are shared without disturbing the Codex tab.
+    // Writing Codex rows stay in the Writing workspace and use its compact
+    // quick editor. Entity lookup and persistence still use the canonical Codex model.
     function codexOpenEntityModalRef_(type, id, seriesId) {
       var resolved = codexResolveEntityRef_(type, id, seriesId);
-      if (!resolved || typeof showCodexEntityDetail !== "function" ||
+      if (!resolved ||
           typeof openWritingCodexEntityModal_ !== "function" ||
           typeof renderWritingCodexEntityModal_ !== "function") return false;
-      var requestId = openWritingCodexEntityModal_(resolved.entity, resolved.typeKey);
+      var requestId = openWritingCodexEntityModal_(resolved.entity, resolved.typeKey, type);
       if (!requestId) return false;
       var open = function () {
         if (typeof isWritingCodexEntityModalCurrent_ === "function" &&

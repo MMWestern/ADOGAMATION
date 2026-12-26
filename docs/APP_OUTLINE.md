@@ -52,6 +52,8 @@ World-building knowledge base. Two systems coexist:
 
 **New Codex engine**: Generic `codex_entities` table with `entity_type_id` pointing to `codex_entity_types`. Supports characters, locations, organisations, families, items, lore, quests, journals, continuity notes, maps, magic systems. Entity-to-entity relationships via `codex_connections`. Tagging via `codex_tags` + `codex_entity_tags`. Chronology via `codex_calendars`/`codex_events`/`codex_timelines`. Mentions tracking, content assets, AI suggestions, continuity findings, and vector embeddings.
 
+**Reference names**: Comma-separated aliases are stored in `codex_entities.custom_data.reference_names`, editable beside Name in the main Codex detail page and in the Writing modal's Tracking tab. The main Codex Appearances section and Writing modal's Mentions tab scan Codex text, manuscripts, chapter notes/fixes, series lore, and available resources; both graph chapter matches across the current book and list matches found across the series.
+
 **Supabase tables:** See [Codex Engine Tables](#codex-engine-tables-new) and [Legacy Codex Tables](#legacy-codex-tables-being-replaced) below.
 
 ### CHAT
@@ -248,8 +250,8 @@ WRITING sidebar "codex" tab:
 WRITING codex modal (click entry):
   → codexOpenEntityModalRef_(groupKey, entityId)
     → resolves the canonical entity from codexCache
-    → displays showCodexEntityDetail() in a modal without changing tabs
-    → saves through the Codex editor's existing saveCodexEntity path
+    → displays the compact Writing editor beside the Codex sidebar
+    → saves the same canonical Codex entity through saveCodexEntity
 ```
 
 ### CODEX → PLAN (Read)

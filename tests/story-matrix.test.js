@@ -388,7 +388,7 @@ log("backfill never touches an existing link", linkState.chapters[3].chapter_key
 log("SCE add-chapter routes through the linked creator (the prompt variant was retired)",
   /function quickCreateChapterFast\(statePos\)[\s\S]*?sceCreateLinkedChapter\(statePos, ""\)/.test(timelineSrc));
 log("the linked creator makes a plan chapter and a placement row",
-  /function sceCreateLinkedChapter\(statePos, title, onDone\)[\s\S]*?act\.children\.push\(chapter\)[\s\S]*?syncOutlineToSegments\(\)[\s\S]*?schedulePlanOutlineSave\(\)[\s\S]*?chapter_key: key \|\| null/.test(coreSrc));
+  /function sceCreateLinkedChapter\(statePos, title, onDone\)[\s\S]*?act\.children\.push\(chapter\)[\s\S]*?syncOutlineToSegments\(\)[\s\S]*?savePlanOutline\(\)[\s\S]*?chapter_key: key \|\| null/.test(coreSrc));
 log("the chapter inspector links to plan/writing chapters",
   /id='sceChapterLink'[\s\S]*?sceChapterLinkOptionsHtml_\(chapter\)/.test(inspector) &&
   /chapter\.chapter_key = document\.getElementById\("sceChapterLink"\)\.value \|\| null/.test(inspector));
@@ -635,8 +635,8 @@ log("repair pulls a reordered chapter into its gap (never moves neighbors)",
 log("SCE drops push the outline move (the retired twin path is pinned as gone)",
   (timelineSrc.match(/storyMoveOutlineChapterBetween_\(String\(/g) || []).length === 1);
 log("mirrored creates stamp the link and never duplicate (idempotent)",
-  /if \(exists\) return;[\s\S]*?chapter_key: String\(chapterNode\.id\)/.test(coreSrc) &&
-  /if \(exists\) return;[\s\S]*?scene_key: String\(sceneNode\.id\)/.test(coreSrc));
+  /if \(exists\) \{ resolve\(exists\); return; \}[\s\S]*?chapter_key: String\(chapterNode\.id\)/.test(coreSrc) &&
+  /if \(exists\) \{ if \(onDone\) onDone\(exists\); return; \}[\s\S]*?scene_key: String\(sceneNode\.id\)/.test(coreSrc));
 log("moves flow Plan -> SCE (chapter and scene order)",
   /function storyMovePushToSce_\(chapterKeysInOrder\)[\s\S]*?row\.sort_order = idx \+ 1/.test(coreSrc) &&
   /function storyMovePushScenesToSce_\(chapterNodeId, sceneKeysInOrder\)/.test(coreSrc) &&
@@ -836,7 +836,7 @@ log("the four acts are structure: add/delete hidden while the framework is activ
   /\(acts4 \? '' : '<button type="button" class="plan-act-action" data-action="delete-act"/.test(planSrc2) &&
   /storyActFrameworkCheck_\(\)/.test(planSrc2));
 log("fresh outlines and imports start on the four framework acts",
-  /function sceCreateLinkedChapter[\s\S]{0,900}?outline\.acts = SCE_ACT_FRAMEWORK\.map\(function \(band, bi\)/.test(coreSrc) &&
+  /function sceCreateLinkedChapter[\s\S]{0,1800}?outline\.acts = SCE_ACT_FRAMEWORK\.map\(function \(band, bi\)/.test(coreSrc) &&
   /function splitIntoFrameworkActs\(chapters\)/.test(planSrc2) &&
   (planSrc2.match(/splitIntoFrameworkActs\(chapters\);/g) || []).length === 2);
 
@@ -1586,6 +1586,25 @@ log("in Plot mode the scope follows the toggle but the plot stays the surface",
   wScope3.wraps.sceTimelineWrap.hidden === true && wScope3.state.plotView === "" &&
   wScope3.calls.indexOf("renderSeriesTrack") === -1 &&
   wScope3.calls.indexOf("renderPlot") !== -1);
+const seriesPlotOptions = [];
+const renderScePlot = new Function(
+  "_sceState", "document", "getSelectedProject", "homeBookNumber", "getProjectsForSeries",
+  "renderPlotGrid", "plotWireAllColButtons", "plotWireAddPointButton", "plotWireResetButton", "plotGridLoad",
+  extractFunction(clientSrc, "sceRenderPlot") + "\nreturn sceRenderPlot;"
+)(
+  wScope3.state,
+  { getElementById: (id) => id === "scePlotGrid" ? { innerHTML: "", _plotCtx: null } : null },
+  () => ({ rowNumber: 7, project_id: "p7", title: "Book One", series: "Saga", series_id: 3 }),
+  (book) => book.rowNumber === 7 ? 1 : 2,
+  () => [{ rowNumber: 7, title: "Book One" }, { rowNumber: 8, title: "Book Two" }],
+  (host, data, options) => seriesPlotOptions.push(options),
+  () => {}, () => {}, () => {}, () => Promise.resolve({})
+);
+wScope3.state.plotCtx = { scopeKey: "s3", data: { columns: [], rows: [], cells: {}, viewPrefs: {}, rowsByScope: {} } };
+renderScePlot();
+log("the SCE Plot renderer keeps all books active when the Series toggle is selected",
+  wScope3.state.plotView === "" && seriesPlotOptions.length === 1 &&
+  seriesPlotOptions[0].activeBook === null && seriesPlotOptions[0].books.length === 2);
 const wScope4 = makeModeWorld();
 wScope4.setScope("bogus");
 log("an unknown scope falls back to Book (never a blank Story tab)",
@@ -1845,8 +1864,8 @@ log("the Ideas | Catalogue | Story Mix switch never captures the mode/scope butt
   /\.sce-panel-view-tab\[data-sce-view\]/.test(coreSrc) &&
   /\.sce-panel-view-tab\[data-sce-view\]/.test(fs.readFileSync(path.join(ROOT, "scripts", "sce-catalogue.html"), "utf8")));
 
-// --- Phase G3: Writing presents the canonical Codex editor in a modal ---
-console.log("\n== Phase G3: Writing Codex modal uses the canonical editor ==");
+// --- Phase G3: Writing presents its compact Codex editor in a modal ---
+console.log("\n== Phase G3: Writing Codex modal uses canonical entities ==");
 const goneG3 = [
   "openWritingCodexModal", "saveWritingCodexModal", "openNewCodexModal",
   "populateWritingCodexModal", "closeWritingCodexModal", "scheduleCodexAutoSave",
@@ -1862,7 +1881,7 @@ const g3Src = [clientSrc, bindSrc, viewModelsSrc,
   fs.readFileSync(path.join(ROOT, "scripts", "series-knowledge.html"), "utf8"),
   fs.readFileSync(path.join(ROOT, "scripts", "writing-codex-entity-modal.html"), "utf8"),
   indexSrc].join("\n");
-log("the retired quick-edit editor machinery stays removed",
+log("the retired parallel quick-edit persistence and mapping functions stay removed",
   goneG3.every(function (name) {
     return !new RegExp("\\b" + name.replace(/\$/g, "\\$") + "\\b").test(g3Src);
   }) && g3Src.indexOf("writingCodexModal") === -1);
@@ -1871,10 +1890,12 @@ log("a Writing sidebar row opens the Codex modal and does not navigate tabs",
   /var groupKey = \{ character: "characters"/.test(bindSrc) &&
   /writingCodexEntityModal/.test(indexSrc) &&
   !/switchMainTab\("codex"\)/.test(extractFunction(viewModelsSrc, "codexOpenEntityModalRef_")));
-log("the modal presents cloned canonical Codex controls and routes Save through saveCodexEntity",
-  /page\.cloneNode\(true\)/.test(g3Src) &&
-  /showCodexEntityDetail\(entity, typeKey, \{ writingModal: true \}\)/.test(g3Src) &&
-  /callAppsScriptJson\("saveCodexEntity"/.test(fs.readFileSync(path.join(ROOT, "scripts", "series-knowledge.html"), "utf8")));
+const writingCodexModalMarkup = indexSrc.slice(indexSrc.indexOf('id="writingCodexEntityModal"'), indexSrc.indexOf('id="writingAddChapterModal"'));
+log("the compact modal has the expected tabs, no right-side Relationship History, and saves through saveCodexEntity",
+  /data-writing-codex-modal-tab="details"/.test(writingCodexModalMarkup) &&
+  /data-writing-codex-modal-tab="relations"/.test(writingCodexModalMarkup) &&
+  !/Relationship History/.test(writingCodexModalMarkup) &&
+  /callAppsScriptJson\("saveCodexEntity"/.test(fs.readFileSync(path.join(ROOT, "scripts", "writing-codex-entity-modal.html"), "utf8")));
 log("New Entry creates in the one entity card (the Resources create path)",
   /showCodexEntityDetail\(newEntryEntity, newTypeKey\)/.test(bindSrc) &&
   /switchMainTab\("codex"\)/.test(bindSrc));
