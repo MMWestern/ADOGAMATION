@@ -3,17 +3,42 @@
       var detailsAvailable = !!(el.hubDetailsPanel && !el.hubDetailsPanel.hidden);
       if (!detailsAvailable) document.body.classList.remove("tablet-details-open");
       var sidebarOpen = document.body.classList.contains("tablet-sidebar-open");
+      if (!sidebarOpen) document.body.classList.remove("tablet-sidebar-pinned");
+      var sidebarPinned = document.body.classList.contains("tablet-sidebar-pinned");
       var detailsOpen = document.body.classList.contains("tablet-details-open");
       if (el.tabletSidebarToggle) el.tabletSidebarToggle.setAttribute("aria-expanded", String(sidebarOpen));
       if (el.tabletDetailsToggle) {
         el.tabletDetailsToggle.hidden = !detailsAvailable;
         el.tabletDetailsToggle.setAttribute("aria-expanded", String(detailsOpen));
       }
-      if (el.tabletPanelBackdrop) el.tabletPanelBackdrop.hidden = !(sidebarOpen || detailsOpen);
+      if (el.tabletPanelBackdrop) el.tabletPanelBackdrop.hidden = !(detailsOpen || (sidebarOpen && !sidebarPinned));
+    }
+
+    function tabletSidebarPresetApplies_() {
+      var currentTab = typeof activeMainTab === "undefined" ? "" : String(activeMainTab || "");
+      return !!(document.body && window.innerWidth >= 720 && window.innerWidth <= 1440 &&
+        document.body.dataset.hubTab === "studio" && ["chat", "sce", "workspace"].indexOf(currentTab) !== -1);
+    }
+
+    function applyTabletSidebarPresetForCurrentView_() {
+      if (!document.body) return;
+      if (tabletSidebarPresetApplies_()) {
+        document.body.classList.add("tablet-sidebar-open", "tablet-sidebar-pinned");
+      } else if (document.body.classList.contains("tablet-sidebar-pinned")) {
+        document.body.classList.remove("tablet-sidebar-open", "tablet-sidebar-pinned");
+      }
+      syncTabletPanelDrawerControls_();
     }
 
     function closeTabletPanelDrawers_() {
-      if (document.body) document.body.classList.remove("tablet-sidebar-open", "tablet-details-open");
+      if (!document.body) return;
+      var detailsOpen = document.body.classList.contains("tablet-details-open");
+      var sidebarPinned = document.body.classList.contains("tablet-sidebar-pinned");
+      if (detailsOpen && sidebarPinned) {
+        document.body.classList.remove("tablet-details-open");
+      } else {
+        document.body.classList.remove("tablet-sidebar-open", "tablet-sidebar-pinned", "tablet-details-open");
+      }
       syncTabletPanelDrawerControls_();
     }
 
@@ -23,8 +48,17 @@
         syncTabletPanelDrawerControls_();
         return;
       }
-      document.body.classList.remove("tablet-sidebar-open", "tablet-details-open");
-      document.body.classList.add(panel === "details" ? "tablet-details-open" : "tablet-sidebar-open");
+      if (panel === "details") {
+        if (!document.body.classList.contains("tablet-sidebar-pinned")) {
+          document.body.classList.remove("tablet-sidebar-open");
+        }
+        document.body.classList.add("tablet-details-open");
+      } else {
+        document.body.classList.remove("tablet-details-open");
+        document.body.classList.add("tablet-sidebar-open");
+        if (tabletSidebarPresetApplies_()) document.body.classList.add("tablet-sidebar-pinned");
+        else document.body.classList.remove("tablet-sidebar-pinned");
+      }
       syncTabletPanelDrawerControls_();
     }
 
@@ -34,10 +68,20 @@
         syncTabletPanelDrawerControls_();
         return;
       }
-      var className = panel === "details" ? "tablet-details-open" : "tablet-sidebar-open";
-      var shouldOpen = !document.body.classList.contains(className);
-      document.body.classList.remove("tablet-sidebar-open", "tablet-details-open");
-      if (shouldOpen) document.body.classList.add(className);
+      if (panel === "details") {
+        if (document.body.classList.contains("tablet-details-open")) {
+          document.body.classList.remove("tablet-details-open");
+        } else {
+          if (!document.body.classList.contains("tablet-sidebar-pinned")) document.body.classList.remove("tablet-sidebar-open");
+          document.body.classList.add("tablet-details-open");
+        }
+      } else if (document.body.classList.contains("tablet-sidebar-open")) {
+        document.body.classList.remove("tablet-sidebar-open", "tablet-sidebar-pinned");
+      } else {
+        document.body.classList.remove("tablet-details-open");
+        document.body.classList.add("tablet-sidebar-open");
+        if (tabletSidebarPresetApplies_()) document.body.classList.add("tablet-sidebar-pinned");
+      }
       syncTabletPanelDrawerControls_();
     }
 
@@ -54,9 +98,26 @@
           closeTabletPanelDrawers_();
         }
       });
+      var tabletSidebarPresetViewport = window.innerWidth >= 720 && window.innerWidth <= 1440;
       bindUiOnce(window, "tablet-panel-resize", "resize", function () {
-        if (window.innerWidth > 1440) closeTabletPanelDrawers_();
-        else syncTabletPanelDrawerControls_();
+        var inPresetViewport = window.innerWidth >= 720 && window.innerWidth <= 1440;
+        if (inPresetViewport !== tabletSidebarPresetViewport) {
+          tabletSidebarPresetViewport = inPresetViewport;
+          if (inPresetViewport) {
+            applyTabletSidebarPresetForCurrentView_();
+          } else if (window.innerWidth > 1440) {
+            document.body.classList.remove("tablet-sidebar-pinned");
+            closeTabletPanelDrawers_();
+          } else {
+            document.body.classList.remove("tablet-sidebar-pinned");
+            syncTabletPanelDrawerControls_();
+          }
+        } else if (window.innerWidth > 1440) {
+          document.body.classList.remove("tablet-sidebar-pinned");
+          closeTabletPanelDrawers_();
+        } else {
+          syncTabletPanelDrawerControls_();
+        }
       });
       syncTabletPanelDrawerControls_();
 

@@ -53,6 +53,16 @@ log("selecting a series automatically opens the wider, animated Details drawer o
   /#detailsPanel\s*\{\s*width:\s*min\(440px, calc\(100vw - 32px\)\);\s*\}/.test(compactStyles) &&
   /body\.tablet-details-open #detailsPanel:not\(\[hidden\]\)\s*\{[^}]*animation:\s*tablet-drawer-enter-right/.test(compactStyles));
 
+log("Chat, SCE, and Writing pin the sidebar left and shift the workspace into the second column",
+  /function tabletSidebarPresetApplies_\(\)[\s\S]*?\["chat", "sce", "workspace"\]/.test(bindEventsSrc) &&
+  /function applyTabletSidebarPresetForCurrentView_\(\)[\s\S]*?tablet-sidebar-pinned/.test(bindEventsSrc) &&
+  /@media \(min-width: 720px\) and \(max-width: 1440px\)[\s\S]*?body\.tablet-sidebar-pinned #appLayout\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*clamp\(240px, 32vw, 340px\) minmax\(0, 1fr\);/.test(compactStyles) &&
+  /body\.tablet-sidebar-pinned #appLayout > main\.panel\s*\{[^}]*grid-column:\s*2;/.test(compactStyles) &&
+  /function switchMainTab\(tabName\)[\s\S]*?applyTabletSidebarPresetForCurrentView_\(\)/.test(clientSrc));
+
+log("a pinned sidebar does not dim the main workspace; Details still uses the backdrop",
+  /tabletPanelBackdrop\.hidden = !\(detailsOpen \|\| \(sidebarOpen && !sidebarPinned\)\)/.test(bindEventsSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
