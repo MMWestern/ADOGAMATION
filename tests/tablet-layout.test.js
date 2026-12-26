@@ -63,6 +63,14 @@ log("Chat, SCE, Writing, and Codex pin the sidebar left and shift the workspace 
 log("a pinned sidebar does not dim the main workspace; Details still uses the backdrop",
   /tabletPanelBackdrop\.hidden = !\(detailsOpen \|\| \(sidebarOpen && !sidebarPinned\)\)/.test(bindEventsSrc));
 
+log("Chat, SCE, Writing, and Codex inner panels fill the remaining tablet workspace width",
+  /body\.tablet-sidebar-pinned #mainTabContentChat \.chat-container\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*none;/.test(compactStyles) &&
+  /body\.tablet-sidebar-pinned #mainTabContentChat \.chat-messages-inner,[\s\S]*?body\.tablet-sidebar-pinned #mainTabContentChat \.chat-panel\s*\{\s*max-width:\s*none;/.test(compactStyles) &&
+  /body\.tablet-sidebar-pinned #mainTabContentSce #sceRoot\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;/.test(compactStyles) &&
+  /body\.tablet-sidebar-pinned #mainTabContentWorkspace \.writing-workspace-editor\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*none;/.test(compactStyles) &&
+  /body\.tablet-sidebar-pinned #mainTabContentCodex \.codex-dashboard,[\s\S]*?\.codex-feature-page-content\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*none;/.test(compactStyles) &&
+  /if \(tabletSidebarPresetApplies_\(\)\) \{\s*document\.body\.classList\.remove\("tablet-details-open"\);/.test(bindEventsSrc));
+
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
 if (failed) process.exit(1);
