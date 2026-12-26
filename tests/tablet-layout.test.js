@@ -21,6 +21,7 @@ function log(name, ok) {
 console.log("== iPad / compact app layout ==");
 
 const compactStyles = stylesSrc.slice(stylesSrc.lastIndexOf("/* Compact tablet/narrow-screen shell"));
+const touchModalStyles = stylesSrc.slice(stylesSrc.lastIndexOf("@media (hover: none) and (pointer: coarse)"));
 const detailsMarkup = indexSrc.indexOf('id="detailsErrorLogPanel"');
 const backdropMarkup = indexSrc.indexOf('id="tabletPanelBackdrop"');
 const modalMarkup = indexSrc.indexOf('id="snippetModal"');
@@ -84,9 +85,14 @@ log("the main dashboard can be added to the iPad Home Screen and launched standa
   dashboardManifest.icons.some(function (icon) { return icon.src === "/icons/icon-192.png"; }) &&
   /"\.json"/.test(buildSrc) && /"\.png"/.test(buildSrc));
 
-log("Chat and Snippet quick modals use safe-area-aware tablet sheets instead of docked coordinates",
-  /@media \(max-width: 1440px\)[\s\S]*?\.snippet-modal\.is-open,[\s\S]*?\.chat-modal\.is-open\s*\{[^}]*position:\s*fixed !important;[^}]*top:\s*max\(8px, env\(safe-area-inset-top\)\) !important;[^}]*display:\s*flex !important;[^}]*pointer-events:\s*auto !important;/.test(compactStyles) &&
-  /\.snippet-modal-card,[\s\S]*?\.chat-modal-card\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;/.test(compactStyles));
+log("Chat and Snippet keep their docked size while Safari tracks the visual viewport",
+  /function isIOSWritingQuickModalSafari_\(\)/.test(clientSrc) &&
+  /function positionWritingQuickModalForSafari_\([\s\S]*?window\.visualViewport/.test(clientSrc) &&
+  /function positionSnippetModal\(anchorList\)\s*\{[^}]*positionWritingQuickModalForSafari_/.test(clientSrc) &&
+  /function positionWritingChatModal_\(anchorList\)\s*\{[^}]*positionWritingQuickModalForSafari_/.test(clientSrc) &&
+  /visualViewport\.addEventListener\("resize"/.test(clientSrc) &&
+  /\.snippet-modal\.is-open,[\s\S]*?\.chat-modal\.is-open\s*\{[^}]*z-index:\s*1100;[^}]*pointer-events:\s*auto;/.test(touchModalStyles) &&
+  !/width:\s*auto !important|height:\s*auto !important|display:\s*flex !important/.test(touchModalStyles));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");

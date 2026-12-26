@@ -9346,6 +9346,7 @@ var notes = result.notes || [];
 
     var _snippets = [];
     var _writingSnippetModalAnchorList_ = null;
+    var _writingQuickModalViewportEventsBound_ = false;
     var _snippetStorageKey = function () { var p = getSelectedProject(); return p ? "snippets_" + p.project_id : null; };
 
     function _saveSnippetsToStorage() {
@@ -9465,6 +9466,7 @@ var notes = result.notes || [];
       renderSnippetModalContent(snippet);
       el.snippetModal.classList.add("is-open");
       el.snippetModal.setAttribute("aria-hidden", "false");
+      if (typeof bindWritingQuickModalViewportEvents_ === "function") bindWritingQuickModalViewportEvents_();
     }
 
     function renderSnippetModalContent(snippet) {
@@ -9519,8 +9521,70 @@ var notes = result.notes || [];
       if (statusEl) { statusEl.textContent = "Saved"; setTimeout(function () { if (statusEl) statusEl.textContent = ""; }, 2000); }
     }
 
+    function isIOSWritingQuickModalSafari_() {
+      var nav = window.navigator || {};
+      var ua = String(nav.userAgent || "");
+      var iOS = /iPad|iPhone|iPod/i.test(ua) ||
+        (String(nav.platform || "") === "MacIntel" && Number(nav.maxTouchPoints || 0) > 1) ||
+        nav.standalone === true;
+      var alternateIOSBrowser = /CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua);
+      return !!(iOS && !alternateIOSBrowser && (/Safari/i.test(ua) || nav.standalone === true));
+    }
+
+    function positionWritingQuickModalForSafari_(modal, anchorList, maxWidth, minWidth) {
+      var visualViewport = window.visualViewport;
+      if (!modal || !isIOSWritingQuickModalSafari_() || !visualViewport) return false;
+      var viewportLeft = Number(visualViewport.offsetLeft || 0);
+      var viewportTop = Number(visualViewport.offsetTop || 0);
+      var viewportWidth = Math.max(1, Number(visualViewport.width || window.innerWidth || 1));
+      var viewportHeight = Math.max(1, Number(visualViewport.height || window.innerHeight || 1));
+      var viewportRight = viewportLeft + viewportWidth;
+      var viewportBottom = viewportTop + viewportHeight;
+      var sidebar = document.querySelector(".sidebar");
+      var sidebarRect = sidebar && sidebar.getBoundingClientRect ? sidebar.getBoundingClientRect() : null;
+      var sidebarRight = sidebarRect ? sidebarRect.right : viewportLeft + 12;
+      var availableWidth = Math.max(0, viewportRight - sidebarRight - 28);
+      var width = Math.min(maxWidth, Math.max(minWidth, availableWidth), Math.max(220, viewportWidth - 24));
+      var left = Math.min(viewportRight - width - 12, Math.max(viewportLeft + 12, sidebarRight + 12));
+      var list = anchorList || _writingSnippetModalAnchorList_ || el.writingChatList || el.chatList || el.snippetList;
+      var listRect = list && list.getBoundingClientRect ? list.getBoundingClientRect() : sidebarRect;
+      var top = Math.max(viewportTop + 12, Number(listRect && listRect.top || viewportTop + 72));
+      var layout = document.querySelector(".layout");
+      var layoutRect = layout && layout.getBoundingClientRect ? layout.getBoundingClientRect() : null;
+      var bottom = Math.min(viewportBottom - 12, layoutRect ? layoutRect.bottom - 12 : viewportBottom - 12);
+      if (top > bottom - 180) top = viewportTop + 12;
+      var height = Math.min(Math.max(180, bottom - top), Math.max(180, viewportHeight - 24));
+      modal.style.position = "fixed";
+      modal.style.left = Math.round(left) + "px";
+      modal.style.right = "auto";
+      modal.style.top = Math.round(top) + "px";
+      modal.style.bottom = "auto";
+      modal.style.width = Math.round(width) + "px";
+      modal.style.height = Math.round(height) + "px";
+      return true;
+    }
+
+    function bindWritingQuickModalViewportEvents_() {
+      if (_writingQuickModalViewportEventsBound_ || !isIOSWritingQuickModalSafari_()) return;
+      _writingQuickModalViewportEventsBound_ = true;
+      var reposition = function () {
+        if (el.snippetModal && el.snippetModal.classList.contains("is-open")) {
+          positionSnippetModal(_writingSnippetModalAnchorList_);
+        }
+        if (el.chatModal && el.chatModal.classList.contains("is-open")) {
+          positionWritingChatModal_(el.writingChatList || el.chatList);
+        }
+      };
+      window.addEventListener("resize", reposition);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", reposition);
+        window.visualViewport.addEventListener("scroll", reposition);
+      }
+    }
+
     function positionSnippetModal(anchorList) {
       if (!el.snippetModal) return;
+      if (positionWritingQuickModalForSafari_(el.snippetModal, anchorList || _writingSnippetModalAnchorList_ || el.snippetList, 500, 360)) return;
       var sidebar = document.querySelector(".sidebar");
       if (!sidebar) return;
       var sidebarRect = sidebar.getBoundingClientRect();
@@ -9612,6 +9676,7 @@ var notes = result.notes || [];
 
     function positionWritingChatModal_(anchorList) {
       if (!el.chatModal) return;
+      if (positionWritingQuickModalForSafari_(el.chatModal, anchorList || el.writingChatList || el.chatList, 720, 420)) return;
       var sidebar = document.querySelector(".sidebar");
       if (!sidebar) return;
       var sidebarRect = sidebar.getBoundingClientRect();
@@ -9643,6 +9708,7 @@ var notes = result.notes || [];
       positionWritingChatModal_(anchorList);
       el.chatModal.classList.add("is-open");
       el.chatModal.setAttribute("aria-hidden", "false");
+      if (typeof bindWritingQuickModalViewportEvents_ === "function") bindWritingQuickModalViewportEvents_();
       renderChatMessages();
       updateChatContextSize();
       return true;
