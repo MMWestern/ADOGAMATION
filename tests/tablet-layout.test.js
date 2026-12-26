@@ -8,6 +8,8 @@ const indexSrc = fs.readFileSync(path.join(ROOT, "Index.html"), "utf8");
 const stylesSrc = fs.readFileSync(path.join(ROOT, "Styles.html"), "utf8");
 const bindEventsSrc = fs.readFileSync(path.join(ROOT, "scripts", "bind-events.html"), "utf8");
 const clientSrc = fs.readFileSync(path.join(ROOT, "Client.html"), "utf8");
+const buildSrc = fs.readFileSync(path.join(ROOT, "build.js"), "utf8");
+const dashboardManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "dashboard-manifest.json"), "utf8"));
 
 let passed = 0;
 let failed = 0;
@@ -70,6 +72,21 @@ log("Chat, SCE, Writing, and Codex inner panels fill the remaining tablet worksp
   /body\.tablet-sidebar-pinned #mainTabContentWorkspace \.writing-workspace-editor\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*none;/.test(compactStyles) &&
   /body\.tablet-sidebar-pinned #mainTabContentCodex \.codex-dashboard,[\s\S]*?\.codex-feature-page-content\s*\{[^}]*width:\s*100%;[^}]*max-width:\s*none;/.test(compactStyles) &&
   /if \(tabletSidebarPresetApplies_\(\)\) \{\s*document\.body\.classList\.remove\("tablet-details-open"\);/.test(bindEventsSrc));
+
+log("the main dashboard can be added to the iPad Home Screen and launched standalone",
+  /name="apple-mobile-web-app-capable" content="yes"/.test(indexSrc) &&
+  /name="apple-mobile-web-app-title" content="Adogamation"/.test(indexSrc) &&
+  /name="apple-mobile-web-app-status-bar-style" content="black-translucent"/.test(indexSrc) &&
+  /name="viewport" content="width=device-width, initial-scale=1\.0, viewport-fit=cover"/.test(indexSrc) &&
+  /rel="manifest" href="\/dashboard-manifest\.json"/.test(indexSrc) &&
+  /rel="apple-touch-icon" href="\/icons\/icon-192\.png"/.test(indexSrc) &&
+  dashboardManifest.start_url === "/" && dashboardManifest.display === "standalone" &&
+  dashboardManifest.icons.some(function (icon) { return icon.src === "/icons/icon-192.png"; }) &&
+  /"\.json"/.test(buildSrc) && /"\.png"/.test(buildSrc));
+
+log("Chat and Snippet quick modals use safe-area-aware tablet sheets instead of docked coordinates",
+  /@media \(max-width: 1440px\)[\s\S]*?\.snippet-modal\.is-open,[\s\S]*?\.chat-modal\.is-open\s*\{[^}]*position:\s*fixed !important;[^}]*top:\s*max\(8px, env\(safe-area-inset-top\)\) !important;[^}]*display:\s*flex !important;[^}]*pointer-events:\s*auto !important;/.test(compactStyles) &&
+  /\.snippet-modal-card,[\s\S]*?\.chat-modal-card\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;/.test(compactStyles));
 
 console.log("");
 console.log(passed + " passed, " + failed + " failed");
